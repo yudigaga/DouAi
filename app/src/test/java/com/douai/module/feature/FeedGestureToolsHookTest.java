@@ -143,9 +143,18 @@ public final class FeedGestureToolsHookTest {
 
     @Test public void configuredLikeRunsAheadOfDisabledNativeDoubleTapOnlyInItsRegion() throws Throwable {
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+        verifyConfiguredLike(true);
+    }
+
+    @Test public void host413ConfiguredLikeRunsOnlyForTheSelectedWork() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        verifyConfiguredLike(false);
+    }
+
+    private void verifyConfiguredLike(boolean modernFixture) throws Throwable {
         Map<String, Object> options = Map.of("double_tap_top_left", "like", "double_tap_top_right", "toggle_components",
                 "disable_double_tap_like", true);
-        try (Fixture f = new Fixture(options, false, true);
+        try (Fixture f = new Fixture(options, false, modernFixture);
              HostBehaviorHooks suppression = f.suppressDoubleTaps(options)) {
             List<String> requests = new ArrayList<>();
             f.holder.aid = "123";

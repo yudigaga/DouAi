@@ -16,4 +16,5 @@ public final class MediaModel implements Serializable {
 
     public String getFilePath() { return filePath; }
     public String LJIILJJIL() { return relativePath; }
+    public String LJIILIIL() { return relativePath; }
 }

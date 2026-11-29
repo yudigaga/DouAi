@@ -1,0 +1,200 @@
+#douai-host-rules	1	com.ss.android.ugc.aweme
+# Exact anchors verified against the original 41.3.0 / 410301 / 41309900 APK.
+# Only unique DEX matches can be resolved as hook targets.
+id	feature	kind	class_descriptor	class_strings	method_name	method_descriptor	method_strings	invoke_owners	field_owners	opcodes	exact_method_count	exact_field_count	field_types	field_names
+feed_view_holder	method_scan	class	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;											
+feed_aweme_accessor	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;		getAweme	()Lcom/ss/android/ugc/aweme/feed/model/Aweme;								
+feed_item_bind_aweme	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;		bind	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)V								
+feed_item_bind_aweme_position	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;		bind	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;I)V								
+aweme_ad_flag	method_scan	method	Lcom/ss/android/ugc/aweme/feed/model/Aweme;		getIsAdAweme	()Z								
+aweme_type	method_scan	method	Lcom/ss/android/ugc/aweme/feed/model/Aweme;		getAwemeType	()I								
+aweme_video	method_scan	method	Lcom/ss/android/ugc/aweme/feed/model/Aweme;		getVideo	()Lcom/ss/android/ugc/aweme/feed/model/Video;								
+aweme_statistics	method_scan	method	Lcom/ss/android/ugc/aweme/feed/model/Aweme;		getStatistics	()Lcom/ss/android/ugc/aweme/feed/model/AwemeStatistics;								
+aweme_is_live	method_scan	method	Lcom/ss/android/ugc/aweme/feed/model/Aweme;		isLive	()Z								
+aweme_is_image	method_scan	method	Lcom/ss/android/ugc/aweme/feed/model/Aweme;		isImage	()Z								
+aweme_feed_attributes	method_scan	class	Lcom/ss/android/ugc/aweme/feed/model/Aweme;										Ljava/lang/String;|Ljava/lang/Integer;|Lcom/ss/android/ugc/aweme/feed/model/AnchorInfo;|Lcom/ss/android/ugc/aweme/feed/model/AwemeStatistics;	anchorInfo|desc|duration|statistics
+aweme_statistics_digg_count	method_scan	class	Lcom/ss/android/ugc/aweme/feed/model/AwemeStatistics;										J	d
+main_feed_api_v1	method_scan	method	Lcom/ss/android/ugc/aweme/feed/api/FeedApi$RetrofitApi;		fetchRecommendFeedImmediate	(IJJILjava/lang/Integer;Ljava/lang/String;DIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;IIILjava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lbolts/Task;								
+retrofit_success_response	method_scan	method	Lcom/bytedance/retrofit2/SsResponse;		success	(Ljava/lang/Object;Lcom/bytedance/retrofit2/client/Response;)Lcom/bytedance/retrofit2/SsResponse;								
+retrofit_response_url	method_scan	method	Lcom/bytedance/retrofit2/client/Response;		getUrl	()Ljava/lang/String;								
+main_feed_response_model	method_scan	class	Lcom/ss/android/ugc/aweme/feed/model/FeedItemList;										Ljava/util/List;	items
+feed_holder_page_selected	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;		onPageSelected	()V								
+feed_holder_quick_root	method_scan	class	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;										Landroid/view/View;	z
+feed_holder_main_root	method_scan	class	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;										Landroid/widget/FrameLayout;	w
+feed_holder_resume	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;		onResume	()V								
+feed_holder_pause	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;		onPause	()V								
+image_holder_page_selected	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/FeedImageViewHolder;		onPageSelected	()V								
+image_holder_main_root	method_scan	class	Lcom/ss/android/ugc/aweme/feed/adapter/FeedImageViewHolder;										Landroid/widget/FrameLayout;	f
+image_holder_resume	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/FeedImageViewHolder;		onResume	()V								
+image_holder_pause	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/FeedImageViewHolder;		LJIJ	()V								
+host_settings_activity	method_scan	class	Lcom/ss/android/ugc/aweme/setting/ui/DouYinSettingNewVersionActivity;										Lcom/ss/android/ugc/aweme/setting/ui/SettingNestedScrollView;	H2
+host_settings_scroll	method_scan	class	Lcom/ss/android/ugc/aweme/setting/ui/SettingNestedScrollView;											
+component_player_pause	method_scan	method	Lcom/ss/android/ugc/aweme/feed/controller/refactor/impl_pm/PMPlayListenerDispatcherV2;		onPausePlay	(Ljava/lang/String;)V	on_pause_play							
+component_player_playing	method_scan	method	Lcom/ss/android/ugc/aweme/feed/controller/refactor/impl_pm/PMPlayListenerDispatcherV2;		onPlaying	(Ljava/lang/String;)V	on_playing							
+home_tab_select_or_refresh	method_scan	method	Lcom/ss/android/ugc/aweme/homepage/tab/HomeTabServiceImpl;		LJJIII	(Ljava/lang/Boolean;Ljava/lang/String;)V	homepage_home							
+feed_holder_selected	method_scan	method	Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewHolder;		onViewHolderSelected	(I)V								
+comment_longpress_bind	method_scan	method	Lcom/ss/android/ugc/aweme/comment/ui/longpress/CommentLongPressItemPresenter;		onBind	(Lcom/ss/android/ugc/aweme/kiwi/model/QModel;)V								
+comment_longpress_item_model	method_scan	class	Lcom/ss/android/ugc/aweme/comment/ui/longpress/CommentLongPressItemModel;										LX/0fS6;	k
+comment_panel_params	method_scan	class	LX/0fS6;										Landroidx/fragment/app/FragmentActivity;|Ljava/lang/String;|Lcom/ss/android/ugc/aweme/comment/model/Comment;	LJFF|LJIIIZ|LJIIIIZZ
+comment_model	method_scan	class	Lcom/ss/android/ugc/aweme/comment/model/Comment;										Ljava/lang/String;|Ljava/util/List;	text|imageList|videoList
+comment_image_model	method_scan	class	Lcom/ss/android/ugc/aweme/comment/model/CommentImageStruct;										Lcom/ss/android/ugc/aweme/base/model/UrlModel;	f
+comment_video_model	method_scan	class	Lcom/ss/android/ugc/aweme/comment/model/CommentVideoStruct;										Lcom/ss/android/ugc/aweme/feed/model/Aweme;	b
+component_top_navigation	method_scan	class	Lcom/ss/android/ugc/aweme/homepage/tab/top/ui/titlebar/MainTitleBar;											
+component_bottom_navigation	method_scan	class	LX/0lkZ;	HsBottomTabVisibility									Lcom/bytedance/dux/image/DuxImageView;	b
+adv_ui_double_tap	interface	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		LLLIILIL	(Landroid/view/MotionEvent;)V								
+adv_ui_big_digg	interface	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		LLLIIIL	(Landroid/view/MotionEvent;Lcom/ss/android/ugc/aweme/feed/adapter/IFeedViewHolder;Lcom/ss/android/ugc/aweme/feed/model/Aweme;)V								
+adv_ui_long_press_speed	interface	method	Lcom/ss/android/ugc/aweme/control/speed/presenter/FeedLongPressFastSpeedPresenter;		LLLLLLLLL	(FFF)V	FeedLongPressFastSpeedPresenter#enterFastSpeedMode|speed_up_play							
+adv_player_set_speed	playback	method	Lcom/ss/android/ugc/aweme/feed/controller/FeedPlayerWrapper;		setSpeed	(F)V								
+adv_player_get_speed	playback	method	Lcom/ss/android/ugc/aweme/feed/controller/FeedPlayerWrapper;		LJFF	(Lcom/ss/android/ugc/aweme/player/sdk/api/PlayerCommand;)Ljava/lang/Object;								
+adv_player_speed_command	playback	class	Lcom/ss/android/ugc/aweme/player/sdk/api/PlayerCommand$Getter$VideoPlaySpeed;										Lcom/ss/android/ugc/aweme/player/sdk/api/PlayerCommand$Getter$VideoPlaySpeed;	f
+adv_player_real_speed_command	playback	class	Lcom/ss/android/ugc/aweme/player/sdk/api/PlayerCommand$Getter$RealVideoPlaySpeed;										Lcom/ss/android/ugc/aweme/player/sdk/api/PlayerCommand$Getter$RealVideoPlaySpeed;	f
+adv_player_engine_set_params	playback	method	Lcom/ss/ttvideoengine/TTVideoEngine;		setPlaybackParams	(Lcom/ss/ttm/player/PlaybackParams;)V			Lcom/ss/ttvideoengine/TTVideoEngine;					a
+adv_player_cached_engine_set_params	playback	method	Lcom/ss/android/ugc/aweme/player/sdk/impl/MTTVideoEngine;		setPlaybackParams	(Lcom/ss/ttm/player/PlaybackParams;)V		Lcom/ss/android/ugc/aweme/player/sdk/impl/util/MBaseTTVideoEngine;						
+adv_player_media_set_params	playback	method	Lcom/ss/ttm/player/TTMediaPlayer;		setPlaybackParams	(Lcom/ss/ttm/player/PlaybackParams;)V		Lcom/ss/ttm/player/MediaPlayerClient;	Lcom/ss/ttm/player/TTMediaPlayer;				Lcom/ss/ttm/player/MediaPlayerClient;	LIZIZ
+adv_player_native_float_option	playback	method	Lcom/ss/ttm/player/TTPlayer;		setFloatOption	(IF)I		Lcom/ss/ttm/player/TTPlayer;	Lcom/ss/ttm/player/TTPlayer;				J	mHandle
+adv_player_sdk_base_params_caller	playback	method	Lcom/ss/android/ugc/aweme/player/sdk/impl/util/MBaseTTVideoEngine;		setPlaybackParams	(Lcom/ss/ttm/player/PlaybackParams;)V		Lcom/ss/ttvideoengine/TTVideoEngine;						
+adv_player_sdk_speed_params_caller	playback	method	Lcom/ss/ttm/player/TTPlayerClient;		LJJJJLL	(Lcom/ss/ttm/player/PlaybackParams;)V		Lcom/ss/ttm/player/TTPlayer;						
+adv_player_sdk_float_option_caller	playback	method	Lcom/ss/ttm/player/TTPlayerClient;		LJJIJIIJI	(IF)I		Lcom/ss/ttm/player/TTPlayer;						
+adv_player_sdk_media_params_caller	playback	method	LX/0EdI;		setPlaybackParams	(Lcom/ss/ttm/player/PlaybackParams;)V		Lcom/ss/ttm/player/MediaPlayer;	LX/0EdI;				Lcom/ss/ttm/player/MediaPlayer;	f
+adv_player_resume	playback	method	Lcom/ss/android/ugc/aweme/feed/controller/FeedPlayerWrapper;		resumePlay	()V								
+adv_player_play	playback	method	Lcom/ss/android/ugc/aweme/feed/controller/FeedPlayerWrapper;		LJJIJIIJI	(Lcom/ss/android/ugc/aweme/feed/model/Video;Lcom/ss/android/ugc/aweme/player/sdk/api/OnUIPlayListener;ILjava/lang/String;ZLjava/lang/String;ZZII)Ljava/lang/String;								
+adv_player_manager_set_speed	playback	method	Lcom/ss/android/ugc/aweme/video/PlayerManager;		setSpeed	(F)V								
+adv_player_manager_get_speed	playback	method	Lcom/ss/android/ugc/aweme/video/PlayerManager;		LJFF	(Lcom/ss/android/ugc/aweme/player/sdk/api/PlayerCommand;)Ljava/lang/Object;								
+adv_player_manager_resume	playback	method	Lcom/ss/android/ugc/aweme/video/PlayerManager;		resumePlay	()V								
+adv_player_manager_play	playback	method	Lcom/ss/android/ugc/aweme/video/PlayerManager;		LJJIJIIJI	(Lcom/ss/android/ugc/aweme/feed/model/Video;Lcom/ss/android/ugc/aweme/player/sdk/api/OnUIPlayListener;ILjava/lang/String;ZLjava/lang/String;ZZII)Ljava/lang/String;								
+adv_player_can_auto_next	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/business/pad/palycontrol/autoplay/component/PadAutoNextComponent;		checkCanMoveToNext	()Z								
+adv_player_comments_showing	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/business/pad/palycontrol/autoplay/component/PadAutoNextComponent;		isCommentPanelShowing	()Z	compilation_comment_split_container							
+adv_player_scroll	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/business/contentconsumption/autonext/AutoNextBaseComponent;		onPageScrolled	(IFI)V							I|Ljava/lang/String;	k|l
+adv_player_selected	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/business/pad/palycontrol/autoplay/component/PadAutoNextComponent;		onPageSelected	(I)V								
+adv_player_try_next	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/business/pad/palycontrol/autoplay/component/PadAutoNextComponent;		tryMoveToNext	()V	PadAutoNextComponent	Lcom/ss/android/ugc/aweme/feed/plato/core/FeedViewPagerContext;						
+adv_player_next_boundary	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/business/pad/palycontrol/autoplay/component/PadAutoNextComponent;		notLastAweme	()Z								
+adv_player_move_next	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/core/FeedViewPagerContext;		LJIILL	(Ljava/lang/String;Z)Z	moveViewPagerToNext, source=							
+adv_player_move_previous	playback	method	Lcom/ss/android/ugc/aweme/feed/plato/core/FeedViewPagerContext;		LJIILLIIL	(Ljava/lang/String;Z)Z	moveViewPagerToPrevious, source=							
+adv_gesture_touch_layout	interface	class	Lcom/ss/android/ugc/aweme/feed/ui/LongPressLayout;										F|Z|Ljava/lang/Runnable;	lastRawX|lastRawY|enableLongClick|longPressRunnable
+adv_gesture_native_touch_detector	interface	method	LX/1hhQ;		LIZ	(Landroid/view/MotionEvent;)V		Lcom/ss/android/ugc/aweme/o/oplayer/client/gesture/detector/DIVideoGestureListener;	LX/1hhQ;				Landroid/view/GestureDetector;|Lcom/ss/android/ugc/aweme/o/oplayer/client/gesture/detector/DIVideoGestureListener;	LIZ|LIZLLL
+adv_gesture_video_container_detector	interface	method	Lcom/ss/android/ugc/aweme/o/oplayer/client/gesture/detector/DVideoGestureContainer;		getDetector	()LX/1hhQ;			Lcom/ss/android/ugc/aweme/o/oplayer/client/gesture/detector/DVideoGestureContainer;				LX/1hhQ;	a
+adv_gesture_legacy_container_detector	interface	method	LX/0uk9;		getDetector	()LX/1hhQ;			LX/0uk9;				LX/1hhQ;	detector
+auto_slide_completed	playback	method	Lcom/ss/android/ugc/aweme/feed/controller/refactor/impl_pm/PMPlayListenerDispatcherV2;		onPlayCompleted	(Ljava/lang/String;)V	on_play_completed							
+auto_slide_panel_context	playback	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		feedViewPagerContext	()Lcom/ss/android/ugc/aweme/feed/plato/core/FeedViewPagerContext;							Lcom/ss/android/ugc/aweme/feed/plato/core/FeedViewPagerContext;|Lcom/ss/android/ugc/aweme/common/widget/VerticalViewPager;|LX/1agb;	o3|f|L0
+auto_slide_current_holder	playback	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		getCurrentViewHolderP	()Lcom/ss/android/ugc/aweme/feed/adapter/IFeedViewHolder;								
+auto_slide_pager_touch	playback	method	Lcom/ss/android/ugc/aweme/common/widget/VerticalViewPager;		dispatchTouchEvent	(Landroid/view/MotionEvent;)Z								
+auto_slide_scroll_state	playback	method	Lcom/ss/android/ugc/aweme/common/widget/VerticalViewPager;		getScrollState	()I								
+auto_slide_comments_showing	playback	method	LX/1agb;		LJIILIIL	(Z)Z	comment_panel							
+adv_gesture_long_press	interface	method	LX/1OJO;		run	()V		LX/1P8D;					Lcom/ss/android/ugc/aweme/feed/ui/LongPressLayout;	a
+adv_gesture_item_params	interface	class	Lcom/ss/android/ugc/aweme/feed/model/VideoItemParams;										Lcom/ss/android/ugc/aweme/feed/plato/core/IFeedContext;	mFeedContext
+adv_gesture_panel_player	interface	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		LLJJJJLIIL	()Lcom/ss/android/ugc/aweme/video/IPlayerManager;								
+adv_gesture_player_set_speed	interface	method	Lcom/ss/android/ugc/aweme/video/IPlayerManager;		setSpeed	(F)V								
+adv_gesture_player_get_speed	interface	method	Lcom/ss/android/ugc/aweme/video/IPlayerInfoProvider;		LJFF	(Lcom/ss/android/ugc/aweme/player/sdk/api/PlayerCommand;)Ljava/lang/Object;								
+adv_gesture_player_is_playing	interface	method	Lcom/ss/android/ugc/aweme/video/IPlayerInfoProvider;		isPlaying	()Z								
+adv_gesture_player_resume	interface	method	Lcom/ss/android/ugc/aweme/video/IPlayerManager;		resumePlay	()V								
+adv_gesture_player_pause	interface	method	Lcom/ss/android/ugc/aweme/video/IPlayerManager;		LJJIZ	()V								
+adv_gesture_panel_toggle_play	interface	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		LJLI	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;ZZ)V								
+adv_gesture_panel_hide_play_control	interface	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		LLLLIIL	()V	hideIvPlay() hide the pause icon							
+adv_gesture_panel_show_play_control	interface	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		y	()V	showIvPlay# the pause icon is null！							
+adv_gesture_player_play	interface	method	Lcom/ss/android/ugc/aweme/video/IPlayerManager;		LJJIJIIJI	(Lcom/ss/android/ugc/aweme/feed/model/Video;Lcom/ss/android/ugc/aweme/player/sdk/api/OnUIPlayListener;ILjava/lang/String;ZLjava/lang/String;ZZII)Ljava/lang/String;								
+adv_ui_black_spaces	interface	method	Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;		LLLJL	()V	handleTopAndBottomSpace						Landroid/view/View;|Lcom/ss/android/ugc/aweme/feed/ui/bottom/BottomSpace;	i|j
+download_native_module	method_scan	class	Lcom/ss/android/ugc/aweme/feed/long_press_panel/modules/business/homepage/LppDownloadModule;											
+download_native_module_name	method_scan	method	Lcom/ss/android/ugc/aweme/feed/long_press_panel/modules/business/homepage/LppDownloadModule;		moduleName	()Ljava/lang/String;								
+download_native_view_factory	method_scan	method	Lcom/ss/android/ugc/aweme/feed/long_press_panel/modules/business/homepage/LppDownloadModule;		LJIL	(Landroid/content/Context;Landroid/view/ViewGroup;)Landroid/view/View;		Lcom/ss/android/ugc/aweme/feed/long_press_panel/modules/LongPressPanelAbsModule;						
+download_native_click	method_scan	method	Lcom/ss/android/ugc/aweme/feed/long_press_panel/modules/business/homepage/LppDownloadModule;		LJJIJ	(Landroid/view/View;)V		Lcom/ss/android/ugc/aweme/feed/long_press_panel/modules/LongPressPanelAbsModule;						
+adv_player_sdk_direct_speed_caller	playback	method	LX/1U3M;		LJJJJLI	(F)V	setPlaySpeed mPlayer = 	LX/1VtS;|Lcom/ss/ttm/player/PlaybackParams;|Lcom/ss/ttvideoengine/TTVideoEngine;	LX/1U3J;					
+adv_im_db_insert	message	method	Lcom/bytedance/im/core/internal/db/base/AbsDBProxy;		insert	(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;)J								
+adv_im_global_received	message	method	LX/1bAz;		onGetMessage	(Ljava/util/List;ILcom/bytedance/im/core/model/ReceiveMsgExtra;)V	startOnGetMessage_msgSource=							
+adv_im_uid	message	method	Lcom/bytedance/im/core/mi/IMSdkContext;		getUid	()J								
+adv_im_bean	message	method	Lcom/bytedance/im/core/mi/IMSdkContext;		getBeanCreateService	()Lcom/bytedance/im/core/client/mi/IBeanCreateModel;								
+adv_im_conversations	message	method	Lcom/bytedance/im/core/mi/IMSdkContext;		getConversationListModel	()Lcom/bytedance/im/core/model/ConversationListModel;								
+adv_im_builder_factory	message	method	Lcom/bytedance/im/core/client/mi/IBeanCreateModel;		createMessageBuilder	()Lcom/bytedance/im/core/model/Message$Builder;								
+adv_im_builder_type	message	method	Lcom/bytedance/im/core/model/Message$Builder;		msgType	(I)Lcom/bytedance/im/core/model/Message$Builder;								
+adv_im_builder_content	message	method	Lcom/bytedance/im/core/model/Message$Builder;		content	(Ljava/lang/String;)Lcom/bytedance/im/core/model/Message$Builder;								
+adv_im_builder_conversation	message	method	Lcom/bytedance/im/core/model/Message$Builder;		conversation	(Lcom/bytedance/im/core/model/Conversation;)Lcom/bytedance/im/core/model/Message$Builder;								
+adv_im_builder_build	message	method	Lcom/bytedance/im/core/model/Message$Builder;		build	()Lcom/bytedance/im/core/model/Message;								
+adv_im_conversation	message	method	Lcom/bytedance/im/core/model/ConversationListModel;		getConversation	(Ljava/lang/String;)Lcom/bytedance/im/core/model/Conversation;								
+adv_im_conversation_async	message	method	Lcom/bytedance/im/core/model/ConversationListModel;		getConversationAsync	(Ljava/lang/String;Lcom/bytedance/im/core/client/callback/IRequestListener;)V								
+adv_im_all_conversations	message	method	Lcom/bytedance/im/core/model/ConversationListModel;		getAllConversationSync	()Ljava/util/List;								
+adv_im_conversation_id	message	method	Lcom/bytedance/im/core/model/Conversation;		getConversationId	()Ljava/lang/String;								
+adv_im_conversation_members	message	method	Lcom/bytedance/im/core/model/Conversation;		getMemberIds	()Ljava/util/List;								
+adv_im_single_chat	message	method	Lcom/bytedance/im/core/model/Conversation;		isSingleChat	()Z								
+adv_im_text_content	message	method	Lcom/ss/android/ugc/aweme/im/sdk/chat/model/TextContent;		LJJJJZI	(Ljava/lang/String;)Lcom/ss/android/ugc/aweme/im/sdk/chat/model/TextContent;								
+adv_im_send	message	method	Lcom/bytedance/im/core/internal/link/handler/sendmsg/SendMsgHandler;		send	(Lcom/bytedance/im/core/model/Message;Ljava/util/Map;)V								
+media_account_service	comment_tools	method	Lcom/ss/android/ugc/aweme/account/AccountProxyService;		userService	()Lcom/ss/android/ugc/aweme/account/service/IAccountUserService;								
+media_current_user	comment_tools	method	Lcom/ss/android/ugc/aweme/user/service/AccountUserService;		getCurUser	()Lcom/ss/android/ugc/aweme/profile/model/User;								
+adv_im_conversation_core	message	method	Lcom/bytedance/im/core/model/Conversation;		getCoreInfo	()Lcom/bytedance/im/core/model/ConversationCoreInfo;								
+adv_im_conversation_name	message	method	Lcom/bytedance/im/core/model/ConversationCoreInfo;		getName	()Ljava/lang/String;								
+relation_im_user_cache	method_scan	method	Lcom/ss/android/ugc/aweme/im/sdk/core/IMUserRepository;		LJIILLIIL	()Lcom/bytedance/im/core/model/cache/IMMemoryCache;								
+portrait_comment_aweme_resolver	auto_comment	method	LX/0fs3;		LIZLLL	(LX/0fg0;)Lcom/ss/android/ugc/aweme/feed/model/Aweme;								
+auto_comment_work_context	auto_comment	method	LX/0fdk;		LIZ	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)LX/0fg0;								
+auto_comment_checked_request	auto_comment	method	Lcom/ss/android/ugc/aweme/comment/data/publish/CommentPublishRequest;		LJIILLIIL	(LX/0fla;)Z	sendRequestWithFakeComment							
+auto_comment_publish_success	auto_comment	method	Lcom/ss/android/ugc/aweme/comment/data/publish/CommentPublishRequest;		LJIJI	(LX/0fiy;LX/0fla;)V								
+auto_comment_publish_failure	auto_comment	method	Lcom/ss/android/ugc/aweme/comment/data/publish/CommentPublishRequest;		LJIJ	(Ljava/lang/Exception;)V								
+comment_reply_notice_fetch	comment_reply	method	LX/0zS3;		fetchNotice	(JJIILjava/lang/Integer;ILjava/lang/Integer;Ljava/lang/Integer;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;ILjava/lang/String;IILjava/lang/String;IILjava/lang/Integer;I)Lcom/google/common/util/concurrent/ListenableFuture;								
+comment_reply_notice_provider	comment_reply	class	LX/0zFS;										LX/0zS3;	b
+comment_reply_notice_response	comment_reply	class	Lcom/ss/android/ugc/aweme/socialnotice/bean/NoticeResponse;											items|hasMore|maxTime|minTime
+comment_reply_base_notice	comment_reply	class	Lcom/ss/android/ugc/aweme/socialnotice/bean/BaseNotice;											commentNotice|nid|createTime|noticeDisable|itemDisable|interactiveGeneralNoticeStruct
+comment_reply_comment_notice	comment_reply	class	Lcom/ss/android/ugc/aweme/socialnotice/bean/CommentNotice;											comment|replyComment|level1Comment|aweme|commentUnvisible
+comment_reply_comment_model	comment_reply	class	Lcom/ss/android/ugc/aweme/comment/model/Comment;											cid|awemeId|user|text|createTime|replyId|replyToReplyId|replyToUserId|imageList
+comment_reply_user_model	comment_reply	class	Lcom/ss/android/ugc/aweme/profile/model/User;											uid|nickname
+comment_reply_work_model	comment_reply	class	Lcom/ss/android/ugc/aweme/feed/model/Aweme;											aid
+comment_reply_push_receive	comment_reply	method	Lcom/ss/android/ugc/aweme/socialnotice/innerpush/SocialInteractionInnerPushHandler;		receiveInnerPush	(Lcom/ss/android/ugc/aweme/innerpush/api/model/InnerPushMessage;Z)V								
+comment_reply_push_parse	comment_reply	method	LX/1HT4;		LIZ	(Lcom/ss/android/ugc/aweme/innerpush/api/model/InnerPushMessage;)Lcom/ss/android/ugc/aweme/socialnotice/innerpush/SocialInnerPushMessage;								
+comment_reply_push_model	comment_reply	class	Lcom/ss/android/ugc/aweme/socialnotice/innerpush/SocialInnerPushMessage;											aggrNoticeType
+comment_reply_received_group	comment_reply	method	LX/0gvA;		LJIIIIZZ	()I								
+comment_reply_notice_comment_model	comment_reply	method	LX/0gmm;		LIZLLL	(Lcom/ss/android/ugc/aweme/socialnotice/bean/BaseNotice;)Lcom/ss/android/ugc/aweme/socialnotice/bean/CommentNotice;								
+comment_reply_notice_incoming	comment_reply	method	LX/0gmm;		LIZJ	(Lcom/ss/android/ugc/aweme/socialnotice/bean/BaseNotice;)Lcom/ss/android/ugc/aweme/comment/model/Comment;								
+comment_reply_notice_reply_detail	comment_reply	method	LX/0gmm;		LIZ	(Lcom/ss/android/ugc/aweme/socialnotice/bean/BaseNotice;)LX/0gmU;								
+comment_reply_reply_detail_model	comment_reply	class	LX/0gmU;											a|b|d|e|f
+comment_reply_comment_clone	comment_reply	method	Lcom/ss/android/ugc/aweme/comment/model/Comment;		clone	()Ljava/lang/Object;								
+comment_reply_comment_user	comment_reply	method	Lcom/ss/android/ugc/aweme/comment/model/Comment;		LLLLLLZZ	()Lcom/ss/android/ugc/aweme/profile/model/User;								
+comment_reply_publish_root	comment_reply	method	LX/0fWt;		LJ	(Lcom/ss/android/ugc/aweme/comment/model/Comment;LX/0fla;)Ljava/lang/String;								
+comment_reply_publish_direct	comment_reply	method	LX/0fWt;		LJFF	(Lcom/ss/android/ugc/aweme/comment/model/Comment;LX/0fla;)Ljava/lang/String;								
+component_short_progress_legacy	method_scan	method	LX/0ufE;		LIZ	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;Ljava/lang/Integer;)Z		Lcom/ss/android/ugc/aweme/commercialize/utils/AwemeAdRankUtilsKt;						
+component_short_progress_pro	method_scan	method	LX/0uf3;		LIZ	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z		Lcom/ss/android/ugc/aweme/commercialize/utils/AwemeAdRankUtilsKt;	Lcom/ss/android/ugc/aweme/feed/model/Video;					
+auto_message_editor_bind	auto_message	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerUI2;		onViewCreated	(Landroid/view/View;)V								
+auto_message_editor_fields	auto_message	class	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerUI2;										Lcom/ss/android/ugc/aweme/im/sdk/chat/SessionInfo;|Lcom/ss/android/ugc/aweme/im/widget/SearchableEditText;	e|m
+auto_message_session_info	auto_message	class	Lcom/ss/android/ugc/aweme/im/sdk/chat/SessionInfo;										Ljava/lang/String;	conversationId
+auto_message_session_id	auto_message	method	Lcom/ss/android/ugc/aweme/im/sdk/chat/SessionInfo;		getConversationId	()Ljava/lang/String;								
+auto_message_single_chat_module	auto_message	class	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/SingleInputDrawerUI2;											
+auto_message_editor_getter	auto_message	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerUI2;		getEditTextView	()Landroid/widget/EditText;								
+auto_message_text_api	auto_message	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerUI2;		setText	(Ljava/lang/CharSequence;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;)V								
+auto_message_input_logic	auto_message	class	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerLogic2;											
+auto_message_plain_text_mode	auto_message	class	LX/11an;	text							2	0		
+dm_speech_upload_enqueue	message_voice	method	LX/10l0;		LIZLLL	(Lcom/bytedance/im/core/model/Message;Lcom/ss/android/ugc/aweme/im/sdk/chat/model/BaseContent;JLcom/ss/android/ugc/aweme/im/service/model/ImageUploadLogParams;)V								
+dm_speech_message_local_ext	message_voice	method	Lcom/bytedance/im/core/model/Message;		getLocalExt	()Ljava/util/concurrent/ConcurrentHashMap;								
+dm_auto_audio_type	message_voice	method	LX/10mP;		LJ	()I								
+dm_auto_audio_content	message_voice	class	Lcom/ss/android/ugc/aweme/im/sdk/chat/model/AudioContent;											duration|waveList|md5
+dm_auto_audio_encrypted_content	message_voice	class	Lcom/ss/android/ugc/aweme/im/business/mediaselectpage/sender/audio/model/EncryptAudioNewContent;											
+dm_auto_audio_content_type	message_voice	method	Lcom/ss/android/ugc/aweme/im/sdk/chat/model/BaseContent;		LJJIJLIJ	(I)V								
+dm_auto_audio_attachment	message_voice	class	Lcom/bytedance/im/core/model/Attachment;											
+dm_auto_audio_message_status	message_voice	method	Lcom/bytedance/im/core/model/Message;		setMsgStatus	(I)V								
+dm_auto_audio_message_server_id	message_voice	method	Lcom/bytedance/im/core/model/Message;		setMsgId	(J)V								
+dm_auto_audio_local_path	message_voice	method	LX/1IDW;		LJFF	(Lcom/bytedance/im/core/model/Message;Ljava/lang/String;)V	localpath							
+dm_auto_audio_insert	message_voice	method	LX/1HJC;		LIZ	(Lcom/bytedance/im/core/model/Message;Ljava/lang/Runnable;Lcom/bytedance/im/core/client/callback/IRequestListener;LX/0Z3i;)V		Lcom/bytedance/im/core/internal/utils/IMessageUtils;						
+dm_auto_audio_uploader	message_voice	method	LX/10kV;		LIZIZ	()Ljava/lang/Object;		LX/10kV;	LX/10kV;		2	1	Ljava/lang/Object;	LIZ
+component_bottom_space_visibility	interface	method	Lcom/ss/android/ugc/aweme/feed/ui/bottom/BottomSpace;		LIZIZ	(ILjava/lang/String;)V	visibility update from |MainPage_BottomSpace	Landroid/view/View;						
+comment_publish_model	comment_tts	class	LX/0fla;										LX/0fll;|LX/0fg0;|Lcom/ss/android/ugc/aweme/comment/model/Comment;	A|y|p|q|r
+comment_attachment_model	comment_tts	class	LX/0fll;										LX/0foa;|Landroid/text/Editable;	audio|text|imageList|video
+comment_audio_model	comment_tts	class	LX/0foa;								8	4		localFile|duration|waveList|vid
+comment_publish_model_copy	comment_tts	method	LX/0fla;		LIZ	()LX/0fla;								
+comment_attachment_copy	comment_tts	method	LX/0fll;		LJFF	()LX/0fll;								
+comment_publish_submit	comment_tts	method	Lcom/ss/android/ugc/aweme/comment/data/publish/CommentPublishRequest;		LJIJJ	(LX/0fla;)V								
+comment_publish_submit_checked	comment_tts	method	Lcom/ss/android/ugc/aweme/comment/data/publish/CommentPublishRequest;		LJIILLIIL	(LX/0fla;)Z	sendRequestWithFakeComment	Lcom/ss/android/ugc/aweme/comment/helper/AudioUploader;						
+comment_audio_upload	comment_voice	method	Lcom/ss/android/ugc/aweme/comment/helper/AudioUploader;		LJI	(LX/0flW;Ljava/lang/String;LY/AObjectS298S0200000_22;LY/AObjectS790S0100000_22;)V								
+auto_comment_audio_upload	auto_comment	method	Lcom/ss/android/ugc/aweme/comment/helper/AudioUploader;		LJI	(LX/0flW;Ljava/lang/String;LY/AObjectS298S0200000_22;LY/AObjectS790S0100000_22;)V								
+comment_voice_preview_model	comment_voice	class	LX/0fob;									3	Ljava/io/File;|Ljava/util/List;|Ljava/lang/Long;	LIZIZ|LIZJ|LIZLLL
+comment_voice_preview_recorded	comment_voice	method	Lcom/ss/android/ugc/aweme/comment/audiocomment/keyboard/AudioCommentPreviewModule2;		MC	(LX/0foU;)V		LX/0fll;|Ljava/io/File;	LX/0fob;|LX/0foa;					
+adv_ui_splash_gate	basic	method	Lcom/bytedance/ies/ugc/aweme/commercialize/splash/core/SplashService;		LJIILL	(Landroid/app/Activity;Z)Z	SSM:StateController|onBeforeSuperCreate							
+adv_ui_teen_guide	basic	method	Lcom/ss/android/ugc/aweme/compliance/protection/serviceimpl/TeenModeServiceImpl;		LJIILLIIL	(Landroid/content/Context;Ljava/lang/String;LY/ADListenerS1411S0100000_25;)Z	TeenModeGuideDialogUtils|showTeenModeGuideDialog							
+adv_ui_optional_update_display	basic	method	LX/0mJj;		LIZ	(Landroid/content/Context;ZILjava/lang/String;Ljava/lang/Runnable;Ljava/lang/Runnable;Ljava/lang/Runnable;)V		LX/0mH6;|Lcom/ss/android/ugc/aweme/update/dialog/ui/UpdateNotifyDialog;						
+adv_ui_insert_recommend_push	interface	method	Lcom/ss/android/ugc/aweme/feed/component/IMPushInsertComponent;		handleInsertIMVideo	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)V	RECOMMEND|im_push	Lcom/ss/android/ugc/aweme/feed/plato/core/IFeedDataContext;						
+adv_ui_insert_rank_data	interface	method	LX/0y4c;		LIZLLL	(ILcom/ss/android/ugc/aweme/feed/model/Aweme;)Z	ad_rank_data_context	Lcom/ss/android/ugc/aweme/feed/plato/core/IFeedDataContext;						
+adv_ui_insert_rank_panel	interface	method	LX/0y4d;		LIZLLL	(ILcom/ss/android/ugc/aweme/feed/model/Aweme;)Z	ad_rank_with_panel	Lcom/ss/android/ugc/aweme/feed/plato/core/IFeedDataContext;						
+adv_im_local_recall	message	method	LX/1b4y;		m3	(Lcom/bytedance/im/core/model/Message;)Ljava/lang/Boolean;	s:is_recalled|s:text_recall_timestamp							
+adv_im_message_uuid	message	method	Lcom/bytedance/im/core/model/Message;		getUuid	()Ljava/lang/String;								
+adv_im_message_recalled	message	method	Lcom/bytedance/im/core/model/Message;		isRecalled	()Z	s:is_recalled|s:recalled							
+adv_im_message_ext	message	method	Lcom/bytedance/im/core/model/Message;		getExt	()Ljava/util/concurrent/ConcurrentHashMap;								
+adv_im_recall_update_main	message	method	LX/1bNr;		updateMessage	(Lcom/bytedance/im/core/model/Message;ZZ)Z								
+adv_im_recall_update_split	message	method	LX/1bNs;		updateMessage	(Lcom/bytedance/im/core/model/Message;ZZ)Z								
+adv_im_recall_update_partial	message	method	LX/1bNr;		updateMessage	(Lcom/bytedance/im/core/model/Message;Lcom/bytedance/im/core/model/DbUpdateMessageParam;)Z								
+adv_im_recall_read_main	message	method	LX/1bNr;		getMsg	(Ljava/lang/String;ZZ)Lcom/bytedance/im/core/model/Message;								
+adv_im_recall_read_split	message	method	LX/1bNs;		getMsg	(Ljava/lang/String;ZZ)Lcom/bytedance/im/core/model/Message;								
+adv_im_recall_legacy_notice	message	method	Lcom/ss/android/ugc/aweme/im/business/chat/msgcell/common/content/onlymigration/recall/RecallCellUI;		LJJLIIIIJ	(Lcom/bytedance/im/core/model/Message;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;								
+adv_im_recall_modern_notice	message	method	Lcom/ss/android/ugc/aweme/im/business/chat/msgcell/common/content/recallcell/RecallTextCellUI;		LJIJJLI	(LX/1I3c;ILjava/util/List;)V								

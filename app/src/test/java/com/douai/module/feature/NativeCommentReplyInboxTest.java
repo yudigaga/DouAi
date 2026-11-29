@@ -1,5 +1,6 @@
 package com.douai.module.feature;
 
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostCandidate;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
@@ -38,6 +39,24 @@ public final class NativeCommentReplyInboxTest {
         AccountFactory.service = new Account();
         AccountFactory.service.user = new User("100");
         inbox = new NativeCommentReplyInbox(report(), getClass().getClassLoader(), diagnostics::add);
+    }
+
+    @Test public void douyin413RepliesOnlyWhenTheNoticeAlreadyProvesTheOwnedTarget() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (NativeCommentReplyInbox reader = NativeCommentReplyInbox.forHost(
+                report(), getClass().getClassLoader(), null, diagnostics::add)) {
+            Notice sparse = sparseNotice("sparse", "401", "200", 220);
+            Notice otherAccount = notice("other", "402", "201", "102", 221);
+            otherAccount.commentNotice.replyComment.user = new User("101");
+            Notice owned = notice("owned", "403", "201", "103", 222);
+            implementation.pages.add(page(false, 0, 0, sparse, otherAccount, owned));
+
+            List<CommentReplyEvent> events = reader.scan(100, 210, () -> true);
+            assertEquals(1, events.size());
+            assertEquals("403", events.get(0).incomingId);
+            assertEquals("103", events.get(0).rootId);
+        } finally { HostAdaptation.setCurrentProfile(previous); }
     }
 
     @Test public void sparseNoticeRecoversFromVerifiedOwnRootAndTheActualIncomingThreadModel() throws Exception {

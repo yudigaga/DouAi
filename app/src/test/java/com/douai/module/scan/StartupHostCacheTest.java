@@ -18,6 +18,14 @@ import static org.junit.Assert.*;
 public final class StartupHostCacheTest {
     @Rule public TemporaryFolder files = new TemporaryFolder();
 
+    @Test public void startupZipProbeIsReservedForProfilesWithEarlyBehaviorHooks() {
+        assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_406));
+        assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_408));
+        assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_410));
+        assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_413));
+        assertFalse(StartupHostCache.hasEarlyBehavior(null));
+    }
+
     private File archive(String content) throws Exception {
         File apk = files.newFile();
         try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(apk))) {

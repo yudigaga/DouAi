@@ -17,6 +17,9 @@ class `1JgG`(context: Context) : FrameLayout(context) {
     }
 }
 
+/** 41.3 uses a different owner class for the same bottom navigation role. */
+class `0lkZ`(context: Context) : FrameLayout(context)
+
 /** A host setter that starts rejecting style writes after its own update. */
 class ThrowingLabel(context: Context) : TextView(context) {
     private var reject = false

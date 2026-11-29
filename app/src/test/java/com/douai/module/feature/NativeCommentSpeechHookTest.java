@@ -109,6 +109,18 @@ public final class NativeCommentSpeechHookTest {
         hook.close();
     }
 
+    @Test public void cancelledNativeBooleanSubmitReturnsFalseAndDoesNotPublishText() throws Throwable {
+        try (NativeCommentSpeechHook hook = hook()) {
+            AtomicBoolean current = new AtomicBoolean(true);
+            assertTrue(hook.armLongPress(gesture(current::get)));
+            current.set(false);
+            AtomicInteger proceeded = new AtomicInteger();
+            assertEquals(Boolean.FALSE,
+                    hook.intercept(chain(new Model(), proceeded), Publisher.class.getMethod("checked", Model.class)));
+            assertEquals(0, proceeded.get());
+        }
+    }
+
     @Test public void oldCommentOptionDoesNotEnableLongPressAndLongPressDoesNotEnableOldClick() {
         LocalOptions longOnly = new LocalOptions(Collections.singletonMap("hash_long_press_voice", true));
         LocalOptions oldOnly = new LocalOptions(Collections.singletonMap("comment_tts", true));
@@ -132,7 +144,10 @@ public final class NativeCommentSpeechHookTest {
         public Model copy() { throw new AssertionError("Rejected long press must not copy a model"); }
     }
     public static final class Audio { public Audio(File file, List<?> wave, Long duration) { } }
-    public static final class Publisher { public void submit(Model model) { throw new AssertionError("Native text leaked"); } }
+    public static final class Publisher {
+        public void submit(Model model) { throw new AssertionError("Native text leaked"); }
+        public boolean checked(Model model) { throw new AssertionError("Native text leaked"); }
+    }
 
     private static NativeCommentSpeechHook hook() throws Exception {
         return new NativeCommentSpeechHook(Model.class, Attachment.class, Audio.class,

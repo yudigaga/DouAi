@@ -55,6 +55,33 @@ public final class HostAdaptationTest {
         assertEquals("d5w", HostAdaptation.PROFILE_408.getFeedResources().get(2131369833));
     }
 
+    @Test public void version413BindsItsOwnRulesToItsProfile() throws Exception {
+        HostAdaptation.Profile profile = HostAdaptation.forVersion("41.3.0", 410301L);
+        assertNotNull(profile);
+        try (FileInputStream input = new FileInputStream(HostApkTestProfile.assetFile(profile.rulesAsset))) {
+            HostRuleSet rules = HostRuleSet.parse(input);
+            assertTrue(profile.matchesRules(rules.getFingerprint()));
+            assertTrue(HostAdaptation.matchesRules(rules.getFingerprint()));
+            Set<String> ids = new HashSet<>();
+            for (HostRule rule : rules.getRules()) ids.add(rule.getId());
+            assertTrue(ids.containsAll(java.util.Arrays.asList("host_settings_activity", "host_settings_scroll",
+                    "component_top_navigation", "component_bottom_navigation", "home_tab_select_or_refresh",
+                    "feed_holder_page_selected", "auto_slide_panel_context", "auto_slide_comments_showing",
+                    "comment_longpress_bind", "comment_panel_params", "adv_ui_black_spaces",
+                    "component_bottom_space_visibility",
+                    "component_short_progress_legacy", "component_short_progress_pro", "download_native_click",
+                    "auto_comment_checked_request", "comment_reply_notice_fetch", "comment_reply_publish_root",
+                    "adv_im_global_received", "adv_im_send", "auto_message_editor_bind",
+                    "dm_auto_audio_insert", "dm_auto_audio_uploader", "comment_audio_model",
+                    "auto_comment_audio_upload", "comment_publish_submit_checked", "comment_voice_preview_recorded",
+                    "adv_ui_splash_gate", "adv_ui_teen_guide", "adv_ui_optional_update_display",
+                    "adv_ui_insert_recommend_push", "adv_ui_insert_rank_data", "adv_ui_insert_rank_panel",
+                    "adv_im_local_recall", "adv_im_recall_update_main", "adv_im_recall_update_split",
+                    "adv_im_recall_legacy_notice", "adv_im_recall_modern_notice")));
+            assertFalse(ids.contains("adv_ui_hidden_recall_task"));
+        }
+    }
+
     @Test public void staticEvidenceBindsThePackagedRulesAndFeatureReferences() throws Exception {
         File file = new File("src/main/assets/" + HostAdaptation.RULES_ASSET);
         if (!file.isFile()) file = new File("app/src/main/assets/" + HostAdaptation.RULES_ASSET);

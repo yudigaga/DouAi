@@ -10,6 +10,12 @@ import java.util.Set;
 public final class StartupHostCache {
     private StartupHostCache() { }
 
+    public static boolean hasEarlyBehavior(HostAdaptation.Profile profile) {
+        // Startup UI hooks can use an existing cache before Application.onCreate.
+        return profile == HostAdaptation.PROFILE_406 || profile == HostAdaptation.PROFILE_408
+                || profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+
     public static HostScanReport load(File cacheFile, List<File> archives, HostRuleSet rules) throws IOException {
         return load(cacheFile, archives, rules, "");
     }

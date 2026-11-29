@@ -153,7 +153,8 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
             Field panel = HostTargets.field(paramsType, "mFeedContext");
             Method panelContext = HostTargets.method(report, "auto_slide_panel_context", loader);
             Method current = HostTargets.method(report, "auto_slide_current_holder", loader);
-            Field pagerContext = HostTargets.field(panelContext.getDeclaringClass(), "B3");
+            String pagerContextName = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413 ? "o3" : "B3";
+            Field pagerContext = HostTargets.field(panelContext.getDeclaringClass(), pagerContextName);
             Field pager = HostTargets.field(panelContext.getDeclaringClass(), "f");
             Field dialogs = HostTargets.field(panelContext.getDeclaringClass(), "L0");
             Method next = HostTargets.method(report, "adv_player_move_next", loader);
@@ -265,24 +266,30 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
 
     public String diagnostic() { return diagnostic; }
 
-    /** Optional 41-only callback. Missing or synthetic overloads must never disable ordinary auto-slide. */
+    /** Missing or synthetic first-frame overloads must never disable ordinary auto-slide. */
     private void installFirstFrame(XposedInterface framework,Class<?> dispatcher,ClassLoader loader) {
-        if(HostAdaptation.currentProfile()!=HostAdaptation.PROFILE_410)return;
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (!usesPanelDispatcher(profile)) return;
         try {
-            Class<?> info=hostRenderType(loader,"X.0Gf4");
+            Class<?> info = hostRenderType(loader, profile == HostAdaptation.PROFILE_413 ? "X.1U5H" : "X.0Gf4");
             Method first=dispatcher.getDeclaredMethod("onRenderFirstFrame",String.class,info);
             if(first.isSynthetic()||first.getReturnType()!=void.class)return;
             watchFirstFrame(framework,first);
             observesFirstFrame=true;
         }catch(Exception | LinkageError unavailable){safeLog("Automatic transition: first-frame listener unavailable");}
     }
+
+    private static boolean usesPanelDispatcher(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+
     private static boolean ownsDispatcher(Object panel,Object dispatcher){
-        if(HostAdaptation.currentProfile()!=HostAdaptation.PROFILE_410)return true;
-        // In 41 the panel constructor owns V (0HIn), whose final m is shared by its card players.
+        if (!usesPanelDispatcher(HostAdaptation.currentProfile())) return true;
+        // The panel constructor assigns the dispatcher shared by its card players to V.m.
         return dispatcher!=null && HostTargets.read(HostTargets.read(panel,"V"),"m")==dispatcher;
     }
     private boolean ownsSelectedDispatcher(Object dispatcher){
-        if(HostAdaptation.currentProfile()!=HostAdaptation.PROFILE_410)return true;
+        if (!usesPanelDispatcher(HostAdaptation.currentProfile())) return true;
         try{return ownsDispatcher(panel(),dispatcher);}catch(ReflectiveOperationException|RuntimeException ignored){return false;}
     }
 

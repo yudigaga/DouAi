@@ -123,6 +123,9 @@ public final class EnginePlaybackSpeedHooksTest {
         public float getSpeed() { return cachedSpeed; }
         public void setSpeed(float speed) {
             cachedSpeed = speed;
+            writePlaybackParams(speed);
+        }
+        public void writePlaybackParams(float speed) {
             harness.callUnchecked(engine instanceof FakeCachedEngine ? CACHED_ENGINE_PARAMS : ENGINE_PARAMS,
                     engine, new FakeParams(speed));
         }
@@ -379,6 +382,13 @@ public final class EnginePlaybackSpeedHooksTest {
         }
     }
 
+    @Test public void installationDeoptimizesTheReportedDirectPlayerSpeedCaller() throws Throwable {
+        try (Fixture f = new Fixture(false, true)) {
+            assertEquals(5, f.harness.deoptimized.size());
+            assertTrue(f.harness.deoptimized.contains(method(FakeFacade.class, "writePlaybackParams", float.class)));
+        }
+    }
+
     static final class Fixture implements AutoCloseable {
         final Handler main = new Handler(Looper.getMainLooper());
         final Harness harness = new Harness();
@@ -390,9 +400,12 @@ public final class EnginePlaybackSpeedHooksTest {
         final PlaybackBehaviorHooks hooks;
         Fixture() { this(false); }
         Fixture(boolean cached) {
+            this(cached, false);
+        }
+        Fixture(boolean cached, boolean includeDirectSpeedCaller) {
             engine = cached ? new FakeCachedEngine(harness, media) : new FakeEngine(harness, media);
             facade = new FakeFacade(harness, engine);
-            hooks = PlaybackBehaviorHooks.install(harness.framework, report(), getClass().getClassLoader(), null,
+            hooks = PlaybackBehaviorHooks.install(harness.framework, report(includeDirectSpeedCaller), getClass().getClassLoader(), null,
                     new LocalOptions(Collections.emptyMap()), ignored -> { });
             assertTrue("The real playback installation entry must accept the facade contract",
                     hooks.supports("auto_speed"));
@@ -410,7 +423,7 @@ public final class EnginePlaybackSpeedHooksTest {
         }
     }
 
-    private static HostScanReport report() {
+    private static HostScanReport report(boolean includeDirectSpeedCaller) {
         Map<String, Method> methods = new LinkedHashMap<>();
         methods.put("adv_player_set_speed", FACADE_SET);
         methods.put("adv_player_get_speed", method(FakeFacade.class, "getSpeed"));
@@ -428,6 +441,9 @@ public final class EnginePlaybackSpeedHooksTest {
         methods.put("adv_player_sdk_speed_params_caller", FACADE_SET);
         methods.put("adv_player_sdk_float_option_caller", MEDIA_PARAMS);
         methods.put("adv_player_sdk_media_params_caller", ENGINE_PARAMS);
+        if (includeDirectSpeedCaller) {
+            methods.put("adv_player_sdk_direct_speed_caller", method(FakeFacade.class, "writePlaybackParams", float.class));
+        }
         ArrayList<RuleScanResult> results = new ArrayList<>();
         methods.forEach((id, target) -> results.add(new RuleScanResult(id, "fixture", Collections.singletonList(
                 new HostCandidate("fixture", "classes.dex", HostTargets.descriptor(target.getDeclaringClass()),

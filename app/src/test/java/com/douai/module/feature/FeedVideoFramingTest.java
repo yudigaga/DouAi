@@ -7,9 +7,12 @@ import android.view.View;
 import android.view.SurfaceView;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
+import android.graphics.Insets;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.widget.FrameLayout;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
 import com.ss.android.ugc.aweme.feed.adapter.IFeedPlayerView;
@@ -24,6 +27,208 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(manifest=Config.NONE,sdk=35)
 public class FeedVideoFramingTest {
+    @Test public void host413FramesTheSelectedRendererUsingTheA2Binding() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture()) {
+            assertNull(f.holder.B2.mFeedContext.current);
+            assertSame(f.holder, f.holder.A2.mFeedContext.current);
+            f.selectFramed();
+            f.framing.setEnabled(false);
+            assertEquals(1f, f.surface.getScaleY(), 0f);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test public void host413ReleasesThePagerGutterForLandscapeVideoWithoutCroppingIt() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture(true, true)) {
+            f.holder.work = new Work(new Video(270, 150));
+            f.surface.layout(0, 225, 270, 375);
+            f.surface.setPivotY(75f);
+
+            f.select();
+            ViewTreeObserver tree = f.holder.w.getViewTreeObserver();
+            tree.dispatchOnPreDraw();
+            assertEquals(View.GONE, f.holder.A2.mFeedContext.j.getVisibility());
+            assertEquals(1f, f.surface.getScaleY(), 0f);
+
+            f.pager.layout(0, 0, 270, 640);
+            f.holder.w.layout(0, 0, 270, 640);
+            f.surface.layout(0, 245, 270, 395);
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            assertEquals(View.GONE, f.holder.A2.mFeedContext.j.getVisibility());
+            assertEquals(1f, f.surface.getScaleY(), 0f);
+            assertEquals(0f, f.surface.getTranslationY(), 0f);
+
+            f.pager.insets = new WindowInsets.Builder()
+                    .setVisible(WindowInsets.Type.navigationBars(), true).build();
+            tree.dispatchOnPreDraw();
+            assertEquals(View.VISIBLE, f.holder.A2.mFeedContext.j.getVisibility());
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test public void host413SuppressesTheNativeColourBandsOnlyWhenVideoFillsTheCard() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture()) {
+            var overlay = new com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout(f.activity);
+            overlay.setId(0x7f0a3f3c);
+            FrameLayout colours = new FrameLayout(f.activity);
+            colours.setId(0x7f0a3eed);
+            overlay.addView(colours, new android.widget.RelativeLayout.LayoutParams(-1, -1));
+            f.holder.w.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+            for (int edge : new int[]{Gravity.TOP, Gravity.BOTTOM}) {
+                var band = new android.widget.ImageView(f.activity);
+                band.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                band.setImageDrawable(new android.graphics.drawable.ColorDrawable(0xff75675f));
+                colours.addView(band, new FrameLayout.LayoutParams(270, 60, edge | Gravity.CENTER_HORIZONTAL));
+            }
+            overlay.layout(0, 0, 270, 600);
+            colours.layout(0, 0, 270, 600);
+
+            var tree = f.selectFramed();
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+
+            f.surface.layout(0, 210, 270, 390);
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            assertEquals(1f, colours.getTransitionAlpha(), 0f);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test public void host413OnlyReleasesAFullWidthVerifiedPagerReservationWithHiddenSystemBars() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout wrapper = new FrameLayout(activity);
+        wrapper.setId(0x7f0ad352);
+        FrameLayout pager = new FrameLayout(activity);
+        pager.setId(0x7f0acc69);
+        View bottom = new View(activity);
+        bottom.setId(0x7f0a0bed);
+        View card = new View(activity);
+        pager.addView(card);
+        wrapper.addView(pager);
+        wrapper.addView(bottom);
+        wrapper.layout(0, 0, 1440, 3200);
+        pager.layout(0, 0, 1440, 3016);
+        card.layout(0, 0, 1440, 3016);
+        bottom.layout(0, 3016, 1440, 3200);
+        WindowInsets hidden = new WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.NONE)
+                .setVisible(WindowInsets.Type.navigationBars(), false).build();
+        WindowInsets visible = new WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 184))
+                .setVisible(WindowInsets.Type.navigationBars(), true).build();
+        assertTrue(FeedBottomSpace.isReservation(card, pager, bottom, hidden));
+        assertFalse(FeedBottomSpace.isReservation(card, pager, bottom, visible));
+        assertFalse(FeedBottomSpace.isReservation(card, pager, bottom, null));
+        assertFalse(FeedBottomSpace.isReservation(new View(activity), pager, bottom, hidden));
+        bottom.layout(0, 3020, 1440, 3200);
+        assertFalse(FeedBottomSpace.isReservation(card, pager, bottom, hidden));
+        bottom.layout(6, 3016, 1440, 3200);
+        assertFalse(FeedBottomSpace.isReservation(card, pager, bottom, hidden));
+        activity.finish();
+    }
+
+    @Test public void host413RestoresBottomSpaceWhenSelectionOrNavigationOwnershipEnds() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().visible().get();
+        FrameLayout wrapper = new FrameLayout(activity);
+        wrapper.setId(0x7f0ad352);
+        WindowInsets hidden = new WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.NONE)
+                .setVisible(WindowInsets.Type.navigationBars(), false).build();
+        WindowInsets visible = new WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 184))
+                .setVisible(WindowInsets.Type.navigationBars(), true).build();
+        WindowInsets[] insets = { hidden };
+        int[] windowVisibility = { View.VISIBLE };
+        FrameLayout pager = new FrameLayout(activity) {
+            @Override public WindowInsets getRootWindowInsets() { return insets[0]; }
+            @Override public int getWindowVisibility() { return windowVisibility[0]; }
+        };
+        pager.setId(0x7f0acc69);
+        View bottom = new View(activity);
+        bottom.setId(0x7f0a0bed);
+        View card = new View(activity);
+        pager.addView(card);
+        wrapper.addView(pager);
+        wrapper.addView(bottom);
+        activity.setContentView(wrapper);
+        org.robolectric.shadows.ShadowLooper.idleMainLooper();
+        assertTrue(pager.isAttachedToWindow());
+        assertTrue(pager.isShown());
+        assertEquals(View.VISIBLE, pager.getWindowVisibility());
+        wrapper.layout(0, 0, 1440, 3200);
+        pager.layout(0, 0, 1440, 3016);
+        card.layout(0, 0, 1440, 3016);
+        bottom.layout(0, 3016, 1440, 3200);
+
+        Object feed = new Object();
+        boolean[] compatible = { true };
+        FeedBottomSpace space = new FeedBottomSpace(() -> true,
+                (owner, viewport, spacer) -> owner == feed && viewport == pager && spacer == bottom && compatible[0]);
+        try {
+            space.observe(feed, card, pager, bottom);
+            assertEquals(View.GONE, bottom.getVisibility());
+            card.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.GONE, bottom.getVisibility());
+
+            View nextCard = new View(activity);
+            pager.addView(nextCard);
+            pager.removeView(card);
+            pager.layout(0, 0, 1440, 3200);
+            nextCard.layout(0, 0, 1440, 3200);
+            space.observe(feed, nextCard, pager, bottom);
+            assertEquals(View.GONE, bottom.getVisibility());
+            assertEquals(View.GONE, space.nativeVisibility(bottom, View.VISIBLE));
+            assertEquals(View.VISIBLE, space.nativeVisibility(new View(activity), View.VISIBLE));
+
+            windowVisibility[0] = View.INVISIBLE;
+            pager.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE, bottom.getVisibility());
+
+            windowVisibility[0] = View.VISIBLE;
+            pager.layout(0, 0, 1440, 3016);
+            nextCard.layout(0, 0, 1440, 3016);
+            space.observe(feed, nextCard, pager, bottom);
+            assertEquals(View.GONE, bottom.getVisibility());
+            compatible[0] = false;
+            pager.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE, bottom.getVisibility());
+
+            compatible[0] = true;
+            space.observe(feed, nextCard, pager, bottom);
+            assertEquals(View.GONE, bottom.getVisibility());
+            insets[0] = visible;
+            pager.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE, bottom.getVisibility());
+
+            insets[0] = hidden;
+            space.observe(feed, nextCard, pager, bottom);
+            assertEquals(View.GONE, bottom.getVisibility());
+            assertEquals(View.INVISIBLE, space.nativeVisibility(bottom, View.INVISIBLE));
+            space.release();
+            assertEquals(View.INVISIBLE, bottom.getVisibility());
+
+            bottom.setVisibility(View.VISIBLE);
+            space.observe(feed, nextCard, pager, bottom);
+            assertEquals(View.GONE, bottom.getVisibility());
+            assertEquals(View.GONE, space.nativeVisibility(bottom, View.GONE));
+            space.release();
+            assertEquals(View.GONE, bottom.getVisibility());
+        } finally {
+            space.release();
+            activity.finish();
+        }
+    }
+
     @Test public void lateHostLayoutIsReconciledBeforeDrawWithoutPolling() throws Throwable {
         try (FramingFixture f=new FramingFixture()) {
             f.select();
@@ -580,20 +785,39 @@ public class FeedVideoFramingTest {
             this(false);
         }
         FramingFixture(boolean incoming) throws Exception {
+            this(incoming, false);
+        }
+        FramingFixture(boolean incoming, boolean bottomSpace) throws Exception {
             holder.w=visibleCard(activity);
-            holder.B2.mFeedContext.current=holder;
+            Params params = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413 ? holder.A2 : holder.B2;
+            params.mFeedContext.current=holder;
             holder.player=()->surface;
             holder.w.addView(surface,new FrameLayout.LayoutParams(270,480));
             pager=incoming?new Pager(activity):null;
             if (pager==null) activity.setContentView(holder.w);
             else {
-                holder.B2.mFeedContext.f=pager;
+                params.mFeedContext.f=pager;
                 pager.addView(holder.w,new FrameLayout.LayoutParams(270,600));
-                activity.setContentView(pager);
+                if (bottomSpace) {
+                    FrameLayout wrapper = new FrameLayout(activity);
+                    wrapper.setId(0x7f0ad352);
+                    pager.setId(0x7f0acc69);
+                    pager.insets = new WindowInsets.Builder()
+                            .setVisible(WindowInsets.Type.navigationBars(), false).build();
+                    pager.windowVisibility = View.VISIBLE;
+                    View spacer = new View(activity);
+                    spacer.setId(0x7f0a0bed);
+                    params.mFeedContext.j = spacer;
+                    wrapper.addView(pager, new FrameLayout.LayoutParams(270, 600));
+                    wrapper.addView(spacer, new FrameLayout.LayoutParams(270, 40, Gravity.BOTTOM));
+                    activity.setContentView(wrapper);
+                    wrapper.layout(0, 0, 270, 640);
+                    spacer.layout(0, 600, 270, 640);
+                } else activity.setContentView(pager);
                 View decor=activity.getWindow().getDecorView();
                 decor.measure(View.MeasureSpec.makeMeasureSpec(270,View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(600,View.MeasureSpec.EXACTLY));
-                decor.layout(0,0,270,600);pager.layout(0,0,270,600);
+                        View.MeasureSpec.makeMeasureSpec(bottomSpace ? 640 : 600,View.MeasureSpec.EXACTLY));
+                decor.layout(0,0,270,bottomSpace ? 640 : 600);pager.layout(0,0,270,600);
             }
             holder.w.layout(0,0,270,600);
             surface.layout(0,60,270,540);
@@ -612,7 +836,7 @@ public class FeedVideoFramingTest {
                 add(results,"auto_slide_scroll_state",Pager.class,"getScrollState");
             }
             framing=FeedVideoFraming.install(harness.framework,new HostScanReport("test",results,false),
-                    getClass().getClassLoader(),true,s->{});
+                    getClass().getClassLoader(),true,s->{}, bottomSpace ? () -> true : null);
         }
 
         private static void add(List<RuleScanResult> results,String id,Class<?> owner,String name,Class<?>... args)
@@ -652,6 +876,7 @@ public class FeedVideoFramingTest {
     public static class Holder {
         public FrameLayout w;
         public final Params B2=new Params();
+        public final Params A2=new Params();
         private Work work=new Work();
         Runnable beforeBind;
         IFeedPlayerView player;
@@ -668,27 +893,39 @@ public class FeedVideoFramingTest {
 
     public static class Pager extends FrameLayout {
         int state=1;
+        WindowInsets insets;
+        Integer windowVisibility;
         Pager(Activity owner){super(owner);}
         @Override public boolean dispatchTouchEvent(MotionEvent event){return super.dispatchTouchEvent(event);}
+        @Override public WindowInsets getRootWindowInsets(){return insets==null?super.getRootWindowInsets():insets;}
+        @Override public int getWindowVisibility(){return windowVisibility==null?super.getWindowVisibility():windowVisibility;}
         public int getScrollState(){return state;}
     }
     public static class Params {public Panel mFeedContext=new Panel();}
     public static class Panel {
         public final Dialog L0=new Dialog();
         public Pager f;
+        public View j;
         Holder current;
         public Holder currentHolder(){return current;}
+        public String getEventType(){return "homepage_hot";}
     }
     public static class Dialog {
         public boolean comments(boolean unused){return false;}
         public void LJJIJIIJIL(String name,boolean show){}
     }
     public static class Work {
-        private final Video video=new Video();
+        private final Video video;
+        Work(){this(new Video());}
+        Work(Video video){this.video=video;}
         public int getAwemeType(){return 0;}
         public boolean isLive(){return false;}
         public boolean getAd(){return false;}
         public Video getVideo(){return video;}
     }
-    public static class Video {public final int t=270,s=480;}
+    public static class Video {
+        public final int t,s;
+        Video(){this(270,480);}
+        Video(int width,int height){t=width;s=height;}
+    }
 }

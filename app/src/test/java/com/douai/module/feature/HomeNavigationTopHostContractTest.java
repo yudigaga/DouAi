@@ -12,6 +12,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostApkTestProfile;
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -92,6 +93,37 @@ public class HomeNavigationTopHostContractTest {
         }
         assertTrue("The metadata consumer must handle native text and native image content",text && image);
     }
+
+    @Test public void douyin413NativeRemeasureWritesTheOwnedTopTitleInPixels() throws Exception {
+        String configured = System.getenv("DOUAI_TEST_APK");
+        assumeTrue(configured != null && !configured.isBlank());
+        File apk = new File(configured);
+        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        Map<String, ClassDef> types = new HashMap<>();
+        String delegate = "LX/0lmV;", measurer = "LX/0lis;";
+        try (ZipFile zip = new ZipFile(apk);
+             BufferedInputStream input = new BufferedInputStream(zip.getInputStream(zip.getEntry("classes19.dex")))) {
+            for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
+                if (type.getType().equals(delegate) || type.getType().equals(measurer)) types.put(type.getType(), type);
+            }
+        }
+        Method writer = method(types.get(delegate), "LJJIIZ", "V");
+        assertEquals(List.of("I"), writer.getParameterTypes());
+        assertTrue(reads(writer, delegate + "->j:Lcom/bytedance/dux/text/DuxTextView;"));
+        assertTrue(reads(writer, "Landroid/widget/TextView;->getTextSize()F"));
+        assertTrue(reads(writer, "Landroidx/appcompat/widget/AppCompatTextView;->setTextSize(IF)V"));
+        Method remeasure = method(types.get(measurer), "LJII", "V");
+        assertEquals(List.of("LX/0lil;", "Z"), remeasure.getParameterTypes());
+        assertTrue(reads(remeasure, delegate + "->LJJIIZ(I)V"));
+    }
+
+    private static boolean reads(Method method, String target) {
+        for (var instruction : method.getImplementation().getInstructions()) {
+            if (instruction instanceof ReferenceInstruction ref && target.equals(ref.getReference().toString())) return true;
+        }
+        return false;
+    }
+
     private static Method method(ClassDef type,String name,String result) {
         for(Method method:type.getMethods())if(method.getName().equals(name) && method.getReturnType().equals(result)) {
             assertNotNull(method.getImplementation());return method;

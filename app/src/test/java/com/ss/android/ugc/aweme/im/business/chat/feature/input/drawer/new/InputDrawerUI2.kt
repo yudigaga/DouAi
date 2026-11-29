@@ -12,6 +12,8 @@ class InputDrawerUI2 {
         @JvmField var createCalls = 0
         @JvmField var omitInput = false
 
+        @JvmStatic fun LJLJL(context: Context): ConstraintLayout = LJLJJLL(context)
+
         @JvmStatic fun LJLJJLL(context: Context): ConstraintLayout {
             createCalls++
             val root = ConstraintLayout(context)

@@ -4,12 +4,14 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Stable semantic resource keys and UI aliases for the three verified original host builds. */
+/** Stable semantic resource keys and UI aliases for verified original host builds. */
 public final class HostResourceProfile {
     private static final Map<Integer, Integer> LEGACY_IDS = legacyIds();
     private static final Map<Integer, Integer> CANONICAL_IDS = canonicalIds(LEGACY_IDS);
     private static final Map<Integer, Integer> MODERN_IDS = modernIds();
     private static final Map<Integer, Integer> MODERN_CANONICAL_IDS = canonicalIds(MODERN_IDS);
+    private static final Map<Integer, Integer> DOUYIN_413_IDS = douyin413Ids();
+    private static final Map<Integer, Integer> DOUYIN_413_CANONICAL_IDS = canonicalIds(DOUYIN_413_IDS);
 
     private HostResourceProfile() { }
 
@@ -19,16 +21,42 @@ public final class HostResourceProfile {
     }
 
     public static int id(HostAdaptation.Profile profile, int canonicalId) {
+        if (profile == HostAdaptation.PROFILE_413) {
+            return DOUYIN_413_IDS.getOrDefault(canonicalId, -1);
+        }
         if (legacy(profile)) return LEGACY_IDS.getOrDefault(canonicalId, canonicalId);
         return profile == HostAdaptation.PROFILE_410 ? MODERN_IDS.getOrDefault(canonicalId, canonicalId) : canonicalId;
     }
 
     public static int canonicalId(HostAdaptation.Profile profile, int actualId) {
+        if (profile == HostAdaptation.PROFILE_413) {
+            return DOUYIN_413_CANONICAL_IDS.getOrDefault(actualId, -1);
+        }
         if (legacy(profile)) return CANONICAL_IDS.getOrDefault(actualId, actualId);
         return profile == HostAdaptation.PROFILE_410 ? MODERN_CANONICAL_IDS.getOrDefault(actualId, actualId) : actualId;
     }
 
     public static String className(HostAdaptation.Profile profile, String latestName) {
+        if (profile == HostAdaptation.PROFILE_413) {
+            switch (latestName) {
+                case "X.0YVw": return "X.10y9";
+                case "X.0vJL": return "X.10fZ";
+                case "X.0YVa": return "X.10hQ";
+                case "X.0vMA": return "X.1i78";
+                case "X.0vM9": return "X.1i79";
+                case "X.0uuG": return "X.10q6";
+                case "X.0vK4": return "X.0Z0k";
+                case "X.0Yjd": return "X.11CC";
+                case "X.0XZk": return "X.11N6";
+                case "X.0uok": return "X.1HCR";
+                case "X.1UOy": return "X.10ZK";
+                default:
+                    if (latestName.startsWith("X.")) {
+                        throw new IllegalArgumentException("Unmapped Douyin 41.3.0 class alias: " + latestName);
+                    }
+                    return latestName;
+            }
+        }
         boolean previous = legacy(profile);
         if (profile == HostAdaptation.PROFILE_410) {
             switch (latestName) {
@@ -79,7 +107,8 @@ public final class HostResourceProfile {
 
     public static String viewFactory(HostAdaptation.Profile profile) {
         if (legacy(profile)) return "LJJIIJ";
-        return profile == HostAdaptation.PROFILE_410 ? "LJJ" : "LJJIIJZLJL";
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413
+                ? "LJJ" : "LJJIIJZLJL";
     }
 
     public static String avatarLoader(HostAdaptation.Profile profile) {
@@ -88,16 +117,19 @@ public final class HostResourceProfile {
 
     public static String mediaSourceGetter(HostAdaptation.Profile profile) {
         legacy(profile);
-        return profile == HostAdaptation.PROFILE_410 ? "LJIILIIL" : "LJIILJJIL";
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413
+                ? "LJIILIIL" : "LJIILJJIL";
     }
 
     public static String ripsLogicProvider(HostAdaptation.Profile profile) {
         legacy(profile);
+        if (profile == HostAdaptation.PROFILE_413) return "LJJJIL";
         return profile == HostAdaptation.PROFILE_410 ? "LJJJI" : "LJJJJJ";
     }
 
     public static String downloadAwemeGetter(HostAdaptation.Profile profile) {
         legacy(profile);
+        if (profile == HostAdaptation.PROFILE_413) return "LJIIIZ";
         return profile == HostAdaptation.PROFILE_410 ? "LJIIJ" : "LJIIJJI";
     }
 
@@ -123,6 +155,15 @@ public final class HostResourceProfile {
 
     public static String chatMethod(HostAdaptation.Profile profile, String existingName) {
         legacy(profile);
+        if (profile == HostAdaptation.PROFILE_413) {
+            switch (existingName) {
+                case "LJLJJLL": return "LJLJL";
+                case "LJLIIL": return "LJLIIIL";
+                case "LJJJIL": return "LJJJ";
+                case "LJJJJL": return "LJJJI";
+                default: return existingName;
+            }
+        }
         if (profile == HostAdaptation.PROFILE_410) {
             switch (existingName) {
                 case "LJLJJLL": return "LJLILLLLZI";
@@ -133,6 +174,50 @@ public final class HostResourceProfile {
             }
         }
         return existingName;
+    }
+
+    private static Map<Integer, Integer> douyin413Ids() {
+        Map<Integer, Integer> values = new LinkedHashMap<>(Douyin413FeedResources.IDS);
+        // Chat slots verified in the original layouts and callable view factories.
+        values.put(0x7f060094, 0x7f060094);
+        values.put(0x7f060182, 0x7f060182);
+        values.put(0x7f083b0a, 0x7f083b04);
+        values.put(0x7f083b0d, 0x7f083b07);
+        values.put(0x7f08415e, 0x7f084174);
+        values.put(0x7f08430a, 0x7f084320);
+        values.put(0x7f08439b, 0x7f0843b2);
+        values.put(0x7f084486, 0x7f084499);
+        values.put(0x7f0844a9, 0x7f0844bc);
+        values.put(0x7f0844b1, 0x7f0844c4);
+        values.put(0x7f0845cd, 0x7f0845e0);
+        values.put(0x7f0845d2, 0x7f0845e5);
+        values.put(0x7f0a0f00, 0x7f0a0eb3);
+        values.put(0x7f0a10e6, 0x7f0a1090);
+        values.put(0x7f0a1dbf, 0x7f0a1dbf);
+        values.put(0x7f0a202d, 0x7f0a1f78);
+        values.put(0x7f0a2042, 0x7f0a1f8c);
+        values.put(0x7f0a205b, 0x7f0a1fa6);
+        values.put(0x7f0a2063, 0x7f0a1fb0);
+        values.put(0x7f0a4058, 0x7f0a4058);
+        values.put(0x7f0a4258, 0x7f0a418a);
+        values.put(0x7f0a464c, 0x7f0a464c);
+        values.put(0x7f0a5146, 0x7f0a5068);
+        values.put(0x7f0a577c, 0x7f0a56a2);
+        values.put(0x7f0a6012, 0x7f0a6012);
+        values.put(0x7f0a6444, 0x7f0a6444);
+        values.put(0x7f0a6a13, 0x7f0a690b);
+        values.put(0x7f0a6a1e, 0x7f0a6915);
+        values.put(0x7f0a7d27, 0x7f0a7bf4);
+        values.put(0x7f0a8189, 0x7f0a8068);
+        values.put(0x7f0a900f, 0x7f0a900f);
+        values.put(0x7f0a9dbe, 0x7f0a9ca5);
+        values.put(0x7f0a9dcc, 0x7f0a9cb1);
+        values.put(0x7f0ab9a8, 0x7f0ab804);
+        values.put(0x7f0d194a, 0x7f0d1912);
+        values.put(0x7f0d194b, 0x7f0d1913);
+        values.put(0x7f0d194c, 0x7f0d1914);
+        values.put(0x7f0d1b57, 0x7f0d1b28);
+        return Collections.unmodifiableMap(values);
     }
 
     private static Map<Integer, Integer> legacyIds() {

@@ -2,6 +2,7 @@ package com.douai.module.feature;
 
 import com.douai.module.diagnostics.DouAiLog;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Dialog;
@@ -14,6 +15,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -22,10 +24,14 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.core.graphics.drawable.RoundedBitmapDrawable;
+import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory;
+
 import com.douai.module.config.AiModelConfig;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.SettingsStore;
 import com.douai.module.config.SettingsRepository;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.ui.AiContactAvatar;
 import com.douai.module.ui.ModuleTheme;
 
@@ -344,11 +350,18 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
     }
 
     static final class InlineContacts {
+        // 41.3 RipsSessionListAdapter inflates this layout for NewRipsSessionViewHolder.
+        private static final int NATIVE_ROW_LAYOUT = 0x7f0d1b3e;
+        private static final int NATIVE_ROW_ID = 0x7f0aa6fa;
+        private static final int NATIVE_ROW_AVATAR = 0x7f0a10e4;
+        private static final int NATIVE_ROW_TITLE = 0x7f0a9fa0;
+        private static final int NATIVE_ROW_HINT = 0x7f0a9f1c;
         final View list;
         final ViewGroup parent;
         final ViewGroup.LayoutParams originalParams;
         private ViewGroup.LayoutParams appliedParams;
-        private int modelCount;
+        private int rowsHeight;
+        private int minimumListRowHeight;
         private int appliedHeight = -1;
         private float highestSiblingZ;
         final LinearLayout wrapper;
@@ -434,13 +447,19 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
         }
 
         void bind(List<AiModelConfig> models, Consumer<String> open) {
-            modelCount = models.size();
             appliedHeight = -1;
             rows.removeAllViews();
             Activity activity = (Activity) wrapper.getContext();
+            minimumListRowHeight = dp(activity, 64);
+            rowsHeight = dp(activity, 64 * models.size());
+            if (!tryBindNativeRows(activity, models, open)) bindLocalRows(activity, models, open);
+            resize();
+            ModuleTheme.bind(wrapper);
+        }
+
+        private void bindLocalRows(Activity activity, List<AiModelConfig> models, Consumer<String> open) {
             for (AiModelConfig model : models) {
                 LinearLayout row = new LinearLayout(activity);
-                row.setTag("DouAi.AiContact." + model.id);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(dp(activity, 16), dp(activity, 8), dp(activity, 16), dp(activity, 8));
                 row.setBackgroundColor(Color.WHITE);
@@ -477,19 +496,79 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
                 title.setSingleLine(true);
                 labels.addView(title);
                 TextView detail = new TextView(activity);
-                detail.setText("AI · " + model.modelName);
+                detail.setText(modelCaption(model));
                 detail.setTextColor(0xff636e74);
                 detail.setTextSize(12);
                 detail.setSingleLine(true);
                 labels.addView(detail);
                 row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-                row.setContentDescription(model.messageContactDisplayName() + "，AI 联系人，点按开始对话");
-                row.setFocusable(true);
-                row.setOnClickListener(ignored -> open.accept(model.id));
+                bindRowClick(row, model, open);
                 rows.addView(row, new LinearLayout.LayoutParams(-1, dp(activity, 64)));
             }
-            resize();
-            ModuleTheme.bind(wrapper);
+        }
+
+        @SuppressLint("ResourceType") // Resource IDs belong to the verified host APK.
+        private boolean tryBindNativeRows(Activity activity, List<AiModelConfig> models, Consumer<String> open) {
+            if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) return false;
+            List<View> nativeRows = new ArrayList<>(models.size());
+            int height = 0;
+            int nativeRowHeight = 0;
+            try {
+                LayoutInflater inflater = LayoutInflater.from(activity);
+                for (AiModelConfig model : models) {
+                    View row = inflater.inflate(NATIVE_ROW_LAYOUT, rows, false);
+                    ViewGroup.LayoutParams params = row.getLayoutParams();
+                    if (params == null || params.height <= 0) {
+                        throw new IllegalStateException("Unexpected native conversation row height");
+                    }
+                    bindNativeRow(row, model, open);
+                    height += params.height;
+                    nativeRowHeight = Math.max(nativeRowHeight, params.height);
+                    nativeRows.add(row);
+                }
+                for (View row : nativeRows) rows.addView(row);
+            } catch (RuntimeException | LinkageError unavailable) {
+                rows.removeAllViews();
+                DouAiLog.event("ai_contacts", "row_layout", "native_layout_unavailable",
+                        "fallback=local_row;error_type=" + unavailable.getClass().getSimpleName());
+                return false;
+            }
+            rowsHeight = height;
+            if (nativeRowHeight > 0) minimumListRowHeight = nativeRowHeight;
+            DouAiLog.event("ai_contacts", "row_layout", "native_layout_bound", "count=" + nativeRows.size());
+            return true;
+        }
+
+        static void bindNativeRow(View row, AiModelConfig model, Consumer<String> open) {
+            View title = row.findViewById(NATIVE_ROW_TITLE);
+            View hint = row.findViewById(NATIVE_ROW_HINT);
+            View avatar = row.findViewById(NATIVE_ROW_AVATAR);
+            if (row.getId() != NATIVE_ROW_ID || !(title instanceof TextView)
+                    || !(hint instanceof TextView) || !(avatar instanceof ImageView)) {
+                throw new IllegalStateException("Unexpected native conversation row controls");
+            }
+            ((TextView) title).setText(model.messageContactDisplayName());
+            ((TextView) hint).setText(modelCaption(model));
+            Bitmap bitmap = AiContactAvatar.load(model.messageContactAvatar);
+            if (bitmap != null) {
+                // A local drawable bypasses Fresco's network image rounding.
+                RoundedBitmapDrawable image = RoundedBitmapDrawableFactory.create(avatar.getResources(), bitmap);
+                image.setCircular(true);
+                ((ImageView) avatar).setImageDrawable(image);
+            }
+            ModuleTheme.preserveColors(row);
+            bindRowClick(row, model, open);
+        }
+
+        private static void bindRowClick(View row, AiModelConfig model, Consumer<String> open) {
+            row.setTag("DouAi.AiContact." + model.id);
+            row.setContentDescription(model.messageContactDisplayName() + "，AI 联系人，点按开始对话");
+            row.setFocusable(true);
+            row.setOnClickListener(ignored -> open.accept(model.id));
+        }
+
+        private static String modelCaption(AiModelConfig model) {
+            return "AI · " + model.modelName;
         }
 
         void resize() {
@@ -507,15 +586,14 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
             }
             float contactElevation = highestSiblingZ + 1f;
             wrapper.setElevation(Float.isFinite(contactElevation) ? contactElevation : highestSiblingZ);
-            Activity activity = (Activity) wrapper.getContext();
-            int headerHeight = dp(activity, 64 * modelCount);
+            int headerHeight = rowsHeight;
             ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) originalParams;
             int available = parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom()
                     - margins.topMargin - margins.bottomMargin;
             if (originalParams.height > 0) available = Math.min(available, originalParams.height);
             // Expand all contacts when they fit, leaving room for at least one native message row.
             if (available > 0) headerHeight = Math.min(headerHeight,
-                    Math.max(1, available - Math.min(dp(activity, 64), (available + 1) / 2)));
+                    Math.max(1, available - Math.min(minimumListRowHeight, (available + 1) / 2)));
             if (headerHeight == appliedHeight) return;
             scroll.setLayoutParams(new LinearLayout.LayoutParams(-1, headerHeight));
             ViewGroup.LayoutParams headerParams = copyParams(originalParams);

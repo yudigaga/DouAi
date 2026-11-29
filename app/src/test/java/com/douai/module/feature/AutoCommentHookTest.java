@@ -12,6 +12,7 @@ import com.douai.module.config.AutomationHistoryStore;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SubmissionLedger;
 import com.douai.module.diagnostics.DebugLog;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostCandidate;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
@@ -1320,6 +1321,68 @@ public final class AutoCommentHookTest {
         assertFalse(audio.exists());
     }
 
+    @Test public void douyin413VoiceSettingUsesTheCheckedTextFallbackWithoutSynthesizing() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        hook.close();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try {
+            framework = new Framework();
+            Request.reset(framework);
+            hook = AutoCommentHook.install(framework.api, report(false), getClass().getClassLoader(), activity,
+                    options(false), dispatcher, logs::add, () -> mediaReads.get());
+            int[] synthesisAttempts = {0};
+            useVoicePreparer((context, text, options, maximum, valid) -> {
+                synthesisAttempts[0]++;
+                throw new IllegalStateException("Unavailable voice route reached synthesis");
+            });
+            LocalOptions saved = voiceOptions(false);
+            setOptions(saved);
+
+            generate();
+            flushDispatch();
+
+            assertTrue(((LocalOptions) HostTargets.read(hook, "options")).enabled(LocalOptions.COMMENT_VOICE));
+            assertEquals(0, synthesisAttempts[0]);
+            assertEquals(1, Request.attempts);
+            assertEquals("固定评论", Request.models.get(0).a);
+            assertNull(Request.models.get(0).A);
+            assertEquals("sent", entry("work").status);
+            assertEquals("text", entry("work").deliveryMode);
+            assertTrue(logs.contains("Automatic comment voice unavailable on this host; using the text fallback"));
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void douyin413VoiceUploadReturningFalseWaitsForTheOwnedPublishCallback() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        hook.close();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try {
+            framework = new Framework();
+            Request.reset(framework);
+            hook = AutoCommentHook.install(framework.api, report(), getClass().getClassLoader(), activity,
+                    options(false), dispatcher, logs::add, () -> mediaReads.get());
+            java.io.File audio = voiceFile();
+            useVoicePreparer((context, text, options, maximum, valid) -> new SpeechPreparation.Audio(audio, 1200));
+            Request.asyncAudioUpload = true;
+            setOptions(voiceOptions(false));
+
+            generate();
+            flushDispatch();
+            advanceSeconds(31);
+            assertEquals(1, Request.attempts);
+            assertEquals(1, AudioUploader.calls);
+            assertVoiceModel(Request.models.get(0), audio);
+            assertEquals("submitted", entry("work").status);
+            assertTrue(audio.exists());
+
+            Request.complete(Request.instances.get(0), true);
+            flushDispatch();
+            assertEquals("sent", entry("work").status);
+            assertEquals("voice", entry("work").deliveryMode);
+            assertFalse(audio.exists());
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
     @Test public void textFallbackKeepsItsOwnThreePublishAttemptsAfterVoiceFailures() throws Throwable {
         java.io.File audio = voiceFile();
         int[] preparations = {0};
@@ -1949,7 +2012,7 @@ public final class AutoCommentHookTest {
         public Model copy() { Model result = new Model(); result.a = a; result.y = y; result.n = n; result.A = A; return result; }
     }
     public static final class Attachment {
-        public Object audio; public List<Object> imageList = Collections.emptyList();
+        public Audio audio; public List<Object> imageList = Collections.emptyList();
         public CharSequence text = "";
         public Attachment copy() { return new Attachment(); }
     }
@@ -1961,8 +2024,9 @@ public final class AutoCommentHookTest {
     public static final class Comment { public String cid = "comment-id"; public String awemeId; }
     public static final class Response { public int status_code; public Comment comment = new Comment(); }
     public static final class UploadCallback {
-        public final Model l0;
-        public final Request l1;
+        public final int $t = 0x7e;
+        public final Object l0;
+        public final Object l1;
         public UploadCallback(Request request, Model model) { l0 = model; l1 = request; }
     }
     public static final class AudioUploader {
@@ -2024,6 +2088,10 @@ public final class AutoCommentHookTest {
     }
 
     private static HostScanReport report() throws Exception {
+        return report(true);
+    }
+
+    private static HostScanReport report(boolean includeUploader) throws Exception {
         List<RuleScanResult> rules = new ArrayList<>();
         add(rules, "feed_holder_selected", Holder.class.getMethod("selected", int.class));
         add(rules, "image_holder_page_selected", PhotoHolder.class.getMethod("selected"));
@@ -2032,8 +2100,8 @@ public final class AutoCommentHookTest {
         add(rules, "auto_comment_checked_request", Request.class.getMethod("checked", Model.class));
         add(rules, "auto_comment_publish_success", Request.class.getMethod("success", Response.class));
         add(rules, "auto_comment_publish_failure", Request.class.getMethod("failed", Exception.class));
-        add(rules, "auto_comment_audio_upload", AudioUploader.class.getMethod("upload", Object.class, String.class,
-                UploadCallback.class, Object.class));
+        if (includeUploader) add(rules, "auto_comment_audio_upload", AudioUploader.class.getMethod("upload",
+                Object.class, String.class, UploadCallback.class, Object.class));
         rules.add(new RuleScanResult("comment_audio_model", "comment", Collections.singletonList(new HostCandidate(
                 "fixture.apk", "classes.dex", HostTargets.descriptor(Audio.class), null, null))));
         return new HostScanReport("fixture", rules, false);

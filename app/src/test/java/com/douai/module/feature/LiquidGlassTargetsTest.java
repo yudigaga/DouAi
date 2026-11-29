@@ -15,6 +15,7 @@ import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import androidx.appcompat.widget.LinearLayoutCompat;
+import com.douai.module.scan.HostAdaptation;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar;
 import com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildFrameLayout;
 import org.junit.Test;
@@ -28,6 +29,39 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(manifest=Config.NONE,sdk=35)
 public class LiquidGlassTargetsTest {
+    @Test public void douyin413UsesOnlyItsNativeBottomOwnerAndMotionGroupIds() throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try {
+            FrameLayout root = new FrameLayout(activity);
+            FrameLayout previousBottom = (FrameLayout) Class.forName("X.1JgG")
+                    .getConstructor(android.content.Context.class).newInstance(activity);
+            FrameLayout bottom = (FrameLayout) Class.forName("X.0lkZ")
+                    .getConstructor(android.content.Context.class).newInstance(activity);
+            place(root, previousBottom, 10, 510, 320, 56);
+            place(root, bottom, 10, 690, 320, 56);
+            LinearLayoutCompat previousCarrier = new LinearLayoutCompat(activity);
+            previousCarrier.setId(0x7f0a15bb);
+            place(root, previousCarrier, 10, 290, 260, 60);
+            LinearLayoutCompat carrier = new LinearLayoutCompat(activity);
+            carrier.setId(0x7f0a156f);
+            place(root, carrier, 10, 390, 260, 60);
+            activity.setContentView(root);
+            layout(root);
+
+            assertEquals(java.util.Collections.singleton(bottom), LiquidGlassTargets.find(root).keySet());
+            List<View> motion = LiquidGlassTargets.motionTargets(root);
+            assertTrue(motion.contains(bottom));
+            assertTrue(motion.contains(carrier));
+            assertFalse(motion.contains(previousBottom));
+            assertFalse(motion.contains(previousCarrier));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();
+        }
+    }
+
     @Test public void navigationOwnsItsChildrenAndFeedControlsNeverReceiveGlass() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();
         try {

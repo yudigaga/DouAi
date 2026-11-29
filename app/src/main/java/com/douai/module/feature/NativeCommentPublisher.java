@@ -5,6 +5,7 @@ import com.douai.module.diagnostics.DouAiLog;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import io.github.libxposed.api.XposedInterface;
 
@@ -57,9 +58,8 @@ final class NativeCommentPublisher implements AutoCloseable {
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
     private final Consumer<String> log;
     private final CommentAudioDiagnostics diagnostics;
-    private final Field attachment;
-    private final Constructor<?> attachmentConstructor;
-    private final Constructor<?> audioConstructor;
+    private final boolean douyin413;
+    private AudioBinding voice;
     private final HostScanReport report;
     private final ClassLoader loader;
     private ReplyBinding replyBinding;
@@ -76,11 +76,8 @@ final class NativeCommentPublisher implements AutoCloseable {
         resolveAweme = HostTargets.method(report, "portrait_comment_aweme_resolver", loader);
         modelText = HostTargets.field(modelConstructor.getDeclaringClass(), "a");
         modelContext = HostTargets.field(modelConstructor.getDeclaringClass(), "y");
-        attachment = HostTargets.field(modelConstructor.getDeclaringClass(), "A");
-        attachmentConstructor = attachment.getType().getConstructor();
-        audioConstructor = report.getResults().containsKey("comment_audio_model")
-                ? HostTargets.type(report, "comment_audio_model", loader).getConstructor(java.io.File.class, List.class, Long.class)
-                : null;
+        douyin413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        if (!douyin413) voice = resolveAudioBinding();
         this.log = log;
         diagnostics = new CommentAudioDiagnostics(log, namespace);
         if (submit.getReturnType() != boolean.class || contextFactory.getReturnType() != modelContext.getType()
@@ -99,51 +96,16 @@ final class NativeCommentPublisher implements AutoCloseable {
         if (namespace == null || namespace.trim().isEmpty()) throw new IllegalArgumentException("Hook namespace is required");
         NativeCommentPublisher publisher = new NativeCommentPublisher(report, loader, log, namespace);
         try {
-            publisher.diagnostics.install(framework, loader);
-            Method upload = HostTargets.method(report, "auto_comment_audio_upload", loader);
-            XposedInterface.HookHandle uploadHandle = framework.hook(upload).setId(namespace + ".AudioUpload")
-                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept(chain -> {
-                        Pending pending = publisher.submitting.get();
-                        Object callback = chain.getArg(2);
-                        if (pending != null && pending.audioPath != null
-                                && pending.model == HostTargets.read(callback, "l0")
-                                && pending.owner == HostTargets.read(callback, "l1")
-                                && pending.audioPath.equals(chain.getArg(1))) {
-                            // The checked host method returns false after starting asynchronous audio upload.
-                            pending.uploadStarted = true;
-                            publisher.diagnostics.model(pending.sample, "upload_before", pending.model);
-                            publisher.safeLog("Automatic comment native audio upload started for owned request");
-                        }
-                        return chain.proceed();
-                    });
-            if (uploadHandle == null) throw new IllegalStateException("Empty comment audio upload hook");
-            publisher.handles.add(uploadHandle);
-            // This is the already-scanned native method called after the uploader sets VID.
-            // A missing diagnostic hook must never block the original publishing workflow.
-            try {
-                Method publish = HostTargets.method(report, "comment_publish_submit", loader);
-                if (publish.getDeclaringClass() != publisher.submit.getDeclaringClass()
-                        || publish.getReturnType() != void.class || Modifier.isStatic(publish.getModifiers())
-                        || publish.getParameterTypes().length != 1
-                        || publish.getParameterTypes()[0] != publisher.modelConstructor.getDeclaringClass()) {
-                    throw new IllegalStateException("Comment audio publish diagnostic contract unavailable");
+            if (publisher.douyin413) {
+                try {
+                    AudioBinding binding = publisher.resolveAudioBinding();
+                    if (binding.model == null) throw new IllegalStateException("Missing host audio model");
+                    publisher.installAudioHooks(framework, namespace);
+                    publisher.voice = binding;
+                } catch (Exception | LinkageError unavailable) {
+                    publisher.safeLog("Comment voice unavailable on this host: " + unavailable.getClass().getSimpleName());
                 }
-                XposedInterface.HookHandle publishHandle = framework.hook(publish)
-                        .setId(namespace + ".AudioPublishModel")
-                        .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept(chain -> {
-                            Pending owned = publisher.requests.get(chain.getThisObject());
-                            Object model = chain.getArg(0);
-                            if (owned != null && owned.audioPath != null && owned.model == model) {
-                                publisher.diagnostics.model(owned.sample, "publish_before", model);
-                            }
-                            return chain.proceed();
-                        });
-                if (publishHandle != null) publisher.handles.add(publishHandle);
-                else publisher.safeLog("Comment audio publish diagnostic hook unavailable");
-            } catch (Exception | LinkageError unavailable) {
-                publisher.safeLog("Comment audio publish diagnostic hook unavailable: "
-                        + unavailable.getClass().getSimpleName());
-            }
+            } else publisher.installAudioHooks(framework, namespace);
             for (String rule : new String[]{"auto_comment_publish_success", "auto_comment_publish_failure"}) {
                 Method target = HostTargets.method(report, rule, loader);
                 boolean success = rule.endsWith("success");
@@ -190,8 +152,91 @@ final class NativeCommentPublisher implements AutoCloseable {
                 publisher.handles.add(handle);
             }
             return publisher;
-        } catch (Exception failure) { publisher.close(); throw failure; }
+        } catch (Exception | LinkageError failure) { publisher.close(); throw failure; }
     }
+
+    private AudioBinding resolveAudioBinding() throws Exception {
+        Field attachment = HostTargets.field(modelConstructor.getDeclaringClass(), "A");
+        Class<?> type = attachment.getType();
+        Field audio = HostTargets.field(type, "audio");
+        NativeCommentAudioModel model = null;
+        if (report.getResults().containsKey("comment_audio_model")) {
+            Class<?> audioType = HostTargets.type(report, "comment_audio_model", loader);
+            if (audio.getType() != audioType && douyin413) throw new NoSuchFieldException("Native comment audio type changed");
+            model = NativeCommentAudioModel.resolve(audioType);
+        }
+        return new AudioBinding(attachment, type.getConstructor(), audio, model);
+    }
+
+    private record AudioBinding(Field attachment, Constructor<?> constructor, Field content, NativeCommentAudioModel model) { }
+
+    private void installAudioHooks(XposedInterface framework, String namespace) throws Exception {
+        Method upload = HostTargets.method(report, "auto_comment_audio_upload", loader);
+        Field discriminator = null;
+        if (douyin413) {
+            if (upload.getReturnType() != void.class || upload.getParameterCount() != 4
+                    || upload.getParameterTypes()[1] != String.class) {
+                throw new NoSuchMethodException("Native comment audio uploader contract changed");
+            }
+            Field selector = HostTargets.field(upload.getParameterTypes()[2], "$t");
+            if (selector.getType() != int.class || Modifier.isStatic(selector.getModifiers())) {
+                throw new NoSuchFieldException("Native comment audio callback selector changed");
+            }
+            discriminator = selector;
+        }
+        Field callbackSelector = discriminator;
+        XposedInterface.HookHandle uploadHandle = framework.hook(upload).setId(namespace + ".AudioUpload")
+                .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept(chain -> {
+                    Pending pending = submitting.get();
+                    Object callback = chain.getArg(2);
+                    if (pending != null && pending.audioPath != null && correctAudioCallback(callback, callbackSelector)
+                            && pending.model == HostTargets.read(callback, "l0")
+                            && pending.owner == HostTargets.read(callback, "l1")
+                            && pending.audioPath.equals(chain.getArg(1))) {
+                        // The checked host method returns false after starting asynchronous audio upload.
+                        pending.uploadStarted = true;
+                        diagnostics.model(pending.sample, "upload_before", pending.model);
+                        safeLog("Automatic comment native audio upload started for owned request");
+                    }
+                    return chain.proceed();
+                });
+        if (uploadHandle == null) throw new IllegalStateException("Empty comment audio upload hook");
+        handles.add(uploadHandle);
+        if (!douyin413) diagnostics.install(framework, loader);
+        // This is the already-scanned native method called after the uploader sets VID.
+        try {
+            Method publish = HostTargets.method(report, "comment_publish_submit", loader);
+            if (publish.getDeclaringClass() != submit.getDeclaringClass()
+                    || publish.getReturnType() != void.class || Modifier.isStatic(publish.getModifiers())
+                    || publish.getParameterTypes().length != 1
+                    || publish.getParameterTypes()[0] != modelConstructor.getDeclaringClass()) {
+                throw new IllegalStateException("Comment audio publish diagnostic contract unavailable");
+            }
+            XposedInterface.HookHandle publishHandle = framework.hook(publish)
+                    .setId(namespace + ".AudioPublishModel")
+                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept(chain -> {
+                        Pending owned = requests.get(chain.getThisObject());
+                        Object model = chain.getArg(0);
+                        if (owned != null && owned.audioPath != null && owned.model == model) {
+                            diagnostics.model(owned.sample, "publish_before", model);
+                        }
+                        return chain.proceed();
+                    });
+            if (publishHandle != null) handles.add(publishHandle);
+            else safeLog("Comment audio publish diagnostic hook unavailable");
+        } catch (Exception | LinkageError unavailable) {
+            safeLog("Comment audio publish diagnostic hook unavailable: " + unavailable.getClass().getSimpleName());
+        }
+    }
+
+    private static boolean correctAudioCallback(Object callback, Field selector) {
+        if (selector == null) return true;
+        if (!selector.getDeclaringClass().isInstance(callback)) return false;
+        try { return selector.getInt(callback) == 0x7e; }
+        catch (IllegalAccessException | RuntimeException unavailable) { return false; }
+    }
+
+    boolean isTextOnly() { return voice == null; }
 
     boolean ownsPublish(Object model) {
         String text = ownedModels.get(model);
@@ -261,15 +306,15 @@ final class NativeCommentPublisher implements AutoCloseable {
                 modelText.set(model, outputText);
                 modelContext.set(model, state);
                 if (audio != null) {
-                    if (audioConstructor == null) throw new IllegalStateException("当前宿主未适配语音评论");
+                    AudioBinding bindingAudio = voice;
+                    if (bindingAudio == null || bindingAudio.model == null) throw new IllegalStateException("当前宿主未适配语音评论");
                     if (!audio.file.isFile() || audio.file.length() == 0 || audio.duration <= 0) {
                         throw new IllegalArgumentException("评论语音文件无效");
                     }
-                    Object media = attachmentConstructor.newInstance();
-                    HostTargets.field(media.getClass(), "audio").set(media,
-                            audioConstructor.newInstance(audio.file, CommentAudioWaveform.nativeFallback(), Long.valueOf(audio.duration)));
+                    Object media = bindingAudio.constructor.newInstance();
+                    bindingAudio.content.set(media, bindingAudio.model.create(audio.file, CommentAudioWaveform.nativeFallback(), audio.duration));
                     HostTargets.field(media.getClass(), "text").set(media, new android.text.SpannableStringBuilder());
-                    attachment.set(model, media);
+                    bindingAudio.attachment.set(model, media);
                     HostTargets.field(model.getClass(), "d").set(model, java.util.Collections.emptyList());
                 }
                 HostTargets.field(model.getClass(), "n").set(model, reply == null ? "douai_auto" : "douai_comment_reply");
@@ -318,7 +363,7 @@ final class NativeCommentPublisher implements AutoCloseable {
                     token.result.accept("submitted");
                 }, 30_000);
                 main.postDelayed(() -> expireObservation(owner, token), 120_000);
-            } catch (Exception failure) {
+            } catch (Exception | LinkageError failure) {
                 trace.error("native_publish", failure);
                 // An invoked host method can throw after it has already sent the request.
                 if (request != null && pending != null
@@ -490,8 +535,10 @@ final class NativeCommentPublisher implements AutoCloseable {
         if (pending.audioPath == null) return "";
         String phase = "unknown";
         try {
-            Object audio = HostTargets.read(attachment.get(pending.model), "audio");
-            if (audioConstructor != null && audioConstructor.getDeclaringClass().isInstance(audio)) {
+            AudioBinding binding = voice;
+            Object media = binding == null ? null : binding.attachment.get(pending.model);
+            Object audio = media == null ? null : binding.content.get(media);
+            if (audio != null && binding.model != null && binding.model.isInstance(audio)) {
                 // Direct DEX 40.6.0: X/0yHx.vid:String is set by the successful uploader
                 // callback immediately before the native publisher starts its network request.
                 Field vidField = HostTargets.field(audio.getClass(), "vid");

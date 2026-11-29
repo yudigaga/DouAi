@@ -5,6 +5,8 @@ import android.graphics.Rect;
 
 /** Official pure content-inset contract; no Message or CellInteract is needed. */
 public final class NewBgContentCellUI {
+    public Rect LJJJ() { return LJJJIL(); }
+
     public Rect LJJJIL() {
         float density = Resources.getSystem().getDisplayMetrics().density;
         int horizontal = Math.round(12 * density);

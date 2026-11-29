@@ -2,12 +2,20 @@ package com.douai.module.feature;
 
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SidebarSettings;
+import com.douai.module.scan.HostAdaptation;
 import java.util.Map;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class HomeSidebarGestureHookTest {
     private final LocalOptions enabled = new LocalOptions(Map.of(SidebarSettings.ENABLED, true));
+
+    @Test public void bothReviewedPagerProfilesAreSupported() {
+        assertTrue(HomeSidebarGestureHook.supports(HostAdaptation.PROFILE_410));
+        assertTrue(HomeSidebarGestureHook.supports(HostAdaptation.PROFILE_413));
+        assertFalse(HomeSidebarGestureHook.supports(HostAdaptation.PROFILE_408));
+        assertFalse(HomeSidebarGestureHook.supports(null));
+    }
 
     @Test public void onlyTheMainRecommendedFeedWithAnExistingSidebarIsEligible() {
         assertTrue(HomeSidebarGestureHook.eligible(enabled, "homepage_home", "homepage_hot", true, true, true, false, 0));

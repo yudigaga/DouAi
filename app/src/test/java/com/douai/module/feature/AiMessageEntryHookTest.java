@@ -6,6 +6,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.recyclerview.widget.RecyclerView;
@@ -40,6 +41,39 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35, packageName = "com.douai.module")
 public final class AiMessageEntryHookTest {
+    @Test public void hostRowBindsOnlyLocalContactFieldsAndUsesItsModuleClick() throws Exception {
+        MessageActivity activity = activity();
+        FrameLayout row = new FrameLayout(activity);
+        row.setId(0x7f0aa6fa);
+        FrameLayout.LayoutParams original = new FrameLayout.LayoutParams(-1, 72);
+        row.setLayoutParams(original);
+        ImageView avatar = new ImageView(activity);
+        avatar.setId(0x7f0a10e4);
+        avatar.setImageResource(android.R.drawable.sym_def_app_icon);
+        android.graphics.drawable.Drawable placeholder = avatar.getDrawable();
+        row.addView(avatar);
+        TextView title = new TextView(activity);
+        title.setId(0x7f0a9fa0);
+        title.setTextColor(0xff123456);
+        row.addView(title);
+        TextView detail = new TextView(activity);
+        detail.setId(0x7f0a9f1c);
+        row.addView(detail);
+        AiModelConfig contact = AiModelConfig.fromJson(new JSONObject().put("id", "native-contact")
+                .put("name", "会话助手").put("modelName", "local-model"));
+        AtomicReference<String> opened = new AtomicReference<>();
+
+        AiMessageEntryHook.InlineContacts.bindNativeRow(row, contact, opened::set);
+
+        assertSame(original, row.getLayoutParams());
+        assertSame(placeholder, avatar.getDrawable());
+        assertEquals(0xff123456, title.getCurrentTextColor());
+        assertEquals("会话助手", title.getText().toString());
+        assertEquals("AI · local-model", detail.getText().toString());
+        assertTrue(row.performClick());
+        assertEquals("native-contact", opened.get());
+    }
+
     @Test public void repeatedDiscoveryReusesClassAccessorsButReadsFreshHostState() throws Exception {
         HostReflectionCache cache = null;
         for (java.lang.reflect.Field field : AiMessageEntryHook.class.getDeclaredFields()) {

@@ -41,7 +41,7 @@ public final class HostDouyinSearch implements DouyinSearch {
     private final Field cursor, hasMore, logPb, imprId;
     private final Class<?> observerType, disposableType, responseType, awemeType, userType, shareType, summaryType;
 
-    private HostDouyinSearch(ClassLoader loader) throws ReflectiveOperationException {
+    private HostDouyinSearch(ClassLoader loader, boolean douyin413) throws ReflectiveOperationException {
         Class<?> baseRequest = load(loader, "com.ss.android.ugc.aweme.search.op.standard.AbstractSearchRequest");
         Class<?> requestType = load(loader, "com.ss.android.ugc.aweme.search.op.standard.SearchVideoListRequest");
         if (requestType.getSuperclass() != baseRequest) throw changed();
@@ -49,27 +49,29 @@ public final class HostDouyinSearch implements DouyinSearch {
         setCount = method(baseRequest, "LJIILJJIL", void.class, false, int.class);
         setSearchId = method(baseRequest, "LJJII", void.class, false, String.class);
         extras = field(baseRequest, "LJJII", Map.class, false);
-        Class<?> tokenBase = load(loader, "X.0fOQ");
-        Class<?> tokenType = load(loader, "X.0fPi");
+        Class<?> tokenBase = load(loader, douyin413 ? "X.0iTF" : "X.0fOQ");
+        Class<?> tokenType = load(loader, douyin413 ? "X.0hQH" : "X.0fPi");
         if (!tokenBase.isAssignableFrom(tokenType)) throw changed();
         token = field(tokenType, "LIZJ", tokenType, true);
-        assemble = method(load(loader, "X.0exj"), "LIZIZ", Map.class, true,
-                tokenBase, baseRequest, load(loader, "X.0exk"));
+        Class<?> assembler = load(loader, douyin413 ? "X.0iTD" : "X.0exj");
+        Class<?> assemblerOptions = load(loader, douyin413 ? "X.0iTG" : "X.0exk");
+        assemble = method(assembler, "LIZIZ", Map.class, true, tokenBase, baseRequest, assemblerOptions);
         Class<?> apiType = load(loader, "com.ss.android.ugc.aweme.discover.api.SearchApi$RealApi");
         Class<?> observableType = load(loader, "io.reactivex.Observable");
         observerType = load(loader, "io.reactivex.Observer");
         disposableType = load(loader, "io.reactivex.disposables.Disposable");
         if (!apiType.isInterface() || !observerType.isInterface() || !disposableType.isInterface()) throw changed();
-        apiFactory = method(load(loader, "X.0Uvf"), "LIZ", apiType, true);
-        search = method(apiType, "LJJIIZI", observableType, false, Map.class);
+        Class<?> factory = load(loader, douyin413 ? "X.0iax" : "X.0Uvf");
+        apiFactory = method(factory, "LIZ", apiType, true);
+        search = method(apiType, douyin413 ? "LJJIIJZLJL" : "LJJIIZI", observableType, false, Map.class);
         subscribe = method(observableType, "subscribe", void.class, false, observerType);
         dispose = method(disposableType, "dispose", void.class, false);
         method(observerType, "onSubscribe", void.class, false, disposableType);
         method(observerType, "onNext", void.class, false, Object.class);
         method(observerType, "onError", void.class, false, Throwable.class);
         method(observerType, "onComplete", void.class, false);
-        responseType = load(loader, "X.0lv8");
-        normalize = method(responseType, "LJLZ", List.class, false);
+        responseType = load(loader, douyin413 ? "X.0iNS" : "X.0lv8");
+        normalize = method(responseType, douyin413 ? "LJLLI" : "LJLZ", List.class, false);
         status = field(responseType, "status_code", int.class, false);
         error = field(responseType, "error_code", int.class, false);
         cursor = field(responseType, "cursor", int.class, false);
@@ -92,9 +94,13 @@ public final class HostDouyinSearch implements DouyinSearch {
         summaryText = method(summaryType, "LIZ", String.class, false);
     }
 
+    public static boolean supports(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+
     public static DouyinSearch create(ClassLoader loader, HostAdaptation.Profile profile)
             throws ReflectiveOperationException {
-        return profile == HostAdaptation.PROFILE_410 ? new HostDouyinSearch(loader) : null;
+        return supports(profile) ? new HostDouyinSearch(loader, profile == HostAdaptation.PROFILE_413) : null;
     }
 
     @Override public Request prepare(String query, int limit) {

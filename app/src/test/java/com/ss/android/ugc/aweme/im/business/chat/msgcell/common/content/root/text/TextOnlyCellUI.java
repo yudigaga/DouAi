@@ -11,6 +11,8 @@ import com.ss.android.ugc.aweme.im.business.chat.msgcell.vh.textd.IMMsgTextView;
 public final class TextOnlyCellUI {
     public static int createCalls;
 
+    public View LJJJI(Context context, ViewGroup parent) { return LJJJJL(context, parent); }
+
     public View LJJJJL(Context context, ViewGroup parent) {
         createCalls++;
         LinearLayout root = new LinearLayout(context);

@@ -213,7 +213,7 @@ public final class ModuleSettingsScreen {
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        addTitle("DouAi", "抖音 40.6.0 / 40.8.0 / 41.0.0");
+        addTitle("DouAi", "抖音 40.6.0 / 40.8.0 / 41.0.0 / 41.3.0");
         addScanStatus(ScanStatus.pending());
         if (!repository.isInHost()) {
             addFrameworkSyncStatus();
@@ -1646,6 +1646,14 @@ public final class ModuleSettingsScreen {
     }
 
     private void showGestureSettings(String title, String prefix) {
+        List<String> allActions = java.util.Arrays.asList(FeedGestureToolsHook.ACTION_IDS);
+        List<String> availableActions = new ArrayList<>(reading41() ? allActions : allActions.subList(0, 8));
+        if ("double_tap".equals(prefix)
+                && com.douai.module.scan.HostAdaptation.currentProfile() == com.douai.module.scan.HostAdaptation.PROFILE_413) {
+            availableActions.add("like");
+        }
+        String[] actionLabels = availableActions.stream()
+                .map(action -> FeedGestureToolsHook.ACTION_LABELS[allActions.indexOf(action)]).toArray(String[]::new);
         if (miuixHome != null) {
             String[] initial = new String[9];
             for (int region = 0; region < initial.length; region++) {
@@ -1657,12 +1665,12 @@ public final class ModuleSettingsScreen {
             grid[0] = MiuixExtraControls.gestureGrid(rowContext(), prefix, initial, region -> {
                 String key = prefix + "_" + FeedGestureToolsHook.REGION_IDS[region];
                 String action = FeedGestureToolsHook.regionAction(gestureOptions(prefix), prefix, region);
-                int selected = Math.max(0, java.util.Arrays.asList(FeedGestureToolsHook.ACTION_IDS).indexOf(action));
+                int selected = Math.max(0, availableActions.indexOf(action));
                 showOptionDialog(new MiuixDialogBuilder(context, true)
                         .setTitle(title + " · " + FeedGestureToolsHook.REGION_LABELS[region])
-                        .setSingleChoiceItems(gestureActionLabels(), Math.min(selected, gestureActionLabels().length-1), (dialog, which) -> {
-                            repository.putString(key, FeedGestureToolsHook.ACTION_IDS[which]);
-                            grid[0].setAction(region, FeedGestureToolsHook.ACTION_LABELS[which]);
+                        .setSingleChoiceItems(actionLabels, selected, (dialog, which) -> {
+                            repository.putString(key, availableActions.get(which));
+                            grid[0].setAction(region, actionLabels[which]);
                             dialog.dismiss();
                         }).setNegativeButton("取消", null).create());
             });
@@ -1703,11 +1711,11 @@ public final class ModuleSettingsScreen {
                 updateGestureCell(cell, value, label, prefix, region);
                 cell.setOnClickListener(ignored -> {
                     String action = FeedGestureToolsHook.regionAction(gestureOptions(prefix), prefix, region);
-                    int current = java.util.Arrays.asList(FeedGestureToolsHook.ACTION_IDS).indexOf(action);
+                    int current = Math.max(0, availableActions.indexOf(action));
                     showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null).setTitle(title + " · " + label)
-                            .setSingleChoiceItems(gestureActionLabels(), Math.max(0, Math.min(current, gestureActionLabels().length-1)),
+                            .setSingleChoiceItems(actionLabels, current,
                                     (dialog, which) -> {
-                                        repository.putString(key, FeedGestureToolsHook.ACTION_IDS[which]);
+                                        repository.putString(key, availableActions.get(which));
                                         updateGestureCell(cell, value, label, prefix, region);
                                         dialog.dismiss();
                                     }).setNegativeButton("取消", null).create());
@@ -2163,10 +2171,6 @@ public final class ModuleSettingsScreen {
 
     private static boolean reading41() {
         return com.douai.module.scan.HostAdaptation.PROFILE_410.equals(com.douai.module.scan.HostAdaptation.currentProfile());
-    }
-
-    private static String[] gestureActionLabels() {
-        return reading41() ? FeedGestureToolsHook.ACTION_LABELS : java.util.Arrays.copyOf(FeedGestureToolsHook.ACTION_LABELS, 8);
     }
 
     private static Activity findOwnerActivity(Context context) {

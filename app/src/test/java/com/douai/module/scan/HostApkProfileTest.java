@@ -17,6 +17,27 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.Assert.*;
 
 public final class HostApkProfileTest {
+    @Test public void onlyExact413IdentitySelectsAnIndependentProfile() throws Exception {
+        String target = HostAdaptation.TARGET_PACKAGE;
+        HostAdaptation.Profile profile = HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                target, "41.3.0", 410301, true, 41309900L)));
+        assertNotNull("Missing 41.3.0 / 410301 / 41309900 profile", profile);
+        assertEquals(41309900L, profile.updateVersionCode);
+        assertEquals("douyin-host-rules-41.3.0.tsv", profile.rulesAsset);
+        for (HostAdaptation.Profile earlier : HostApkTestProfile.profiles()) {
+            assertNotEquals(earlier.rulesAsset, profile.rulesAsset);
+            assertFalse(profile.matchesRules(earlier.fingerprint));
+        }
+        for (long build : new long[]{41009900L, 41309901L, -1L}) {
+            assertNull(HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                    target, "41.3.0", 410301, true, build))));
+        }
+        assertNull(HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                target, "41.3.0", 410001, true, 41309900L))));
+        assertNull(HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                "other.application", "41.3.0", 410301, true, 41309900L))));
+    }
+
     @Test public void onlyVerified410BuildSelectsTheNewProfileFromEitherStringPoolEncoding() throws Exception {
         HostAdaptation.Profile profile = HostAdaptation.forVersion(
                 HostAdaptation.TARGET_PACKAGE, "41.0.0", 410001L);

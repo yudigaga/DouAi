@@ -94,7 +94,9 @@ public final class CommentToolsHook implements AutoCloseable {
         Class<?> modelClass = resolveClass(report, "comment_longpress_item_model", loader);
         Class<?> paramsClass = resolveClass(report, "comment_panel_params", loader);
         Class<?> commentClass = resolveClass(report, "comment_model", loader);
-        Class<?> nativeImageSaveActionClass = optionalNativeImageSaveAction(loader, log);
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        Class<?> nativeImageSaveActionClass = profile == HostAdaptation.PROFILE_413
+                ? null : optionalNativeImageSaveAction(loader, log);
         if (bind.getParameterCount() != 1 || bind.getReturnType() != void.class
                 || !"com.ss.android.ugc.aweme.kiwi.model.QModel".equals(
                 bind.getParameterTypes()[0].getName())) {
@@ -122,9 +124,9 @@ public final class CommentToolsHook implements AutoCloseable {
                     .intercept(hook::afterBind);
             if (handle == null) throw new IllegalStateException("Framework returned an empty hook handle");
             hook.handles.add(handle);
-            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410) {
+            if (profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413) {
                 try {
-                    hook.installVisiblePanel(framework, bind.getParameterTypes()[0]);
+                    hook.installVisiblePanel(framework, bind.getParameterTypes()[0], profile);
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                     hook.safeLog("Visible comment menu unavailable: " + unavailable.getClass().getSimpleName());
                 }
@@ -145,7 +147,9 @@ public final class CommentToolsHook implements AutoCloseable {
     }
 
     private static final int HOST_ACTION_LIST_41 = 0x7f0ad256;
-    private void installVisiblePanel(XposedInterface framework, Class<?> qModelType) throws ReflectiveOperationException {
+    private static final int HOST_ACTION_LIST_413 = 0x7f0acff6;
+    private void installVisiblePanel(XposedInterface framework, Class<?> qModelType, HostAdaptation.Profile profile)
+            throws ReflectiveOperationException {
         Class<?> list = Class.forName("com.ss.android.ugc.aweme.comment.ui.longpress.CommentLongPressVerListPresenter",false,loader);
         Class<?> root = Class.forName("com.ss.android.ugc.aweme.comment.ui.longpress.CommentRootPanelModel",false,loader);
         Class<?> panelType = Class.forName("com.ss.android.ugc.aweme.sharer.panelmodel.base.PanelModel",false,loader);
@@ -164,7 +168,7 @@ public final class CommentToolsHook implements AutoCloseable {
                     try {
                         Object model = chain.getArg(0);
                         if (!panelType.isInstance(model)) return result;
-                        LinearLayout listView=actionList((View)getView.invoke(chain.getThisObject()));
+                        LinearLayout listView = actionList((View) getView.invoke(chain.getThisObject()), profile);
                         if(listView==null)return result;
                         Object params = panelParams.get(model);
                         Object comment = root.isInstance(model) ? rootComment.get(model)
@@ -185,8 +189,10 @@ public final class CommentToolsHook implements AutoCloseable {
         return CommentBookmarks.enabled() || s.copyCommentText || s.copySourceData || s.commentMediaTools || searchEnabled || transcriptEnabled;
     }
 
-    static LinearLayout actionList(View groupRoot) {
-        View list=groupRoot==null?null:groupRoot.findViewById(HOST_ACTION_LIST_41);
+    @android.annotation.SuppressLint("ResourceType") // The action list is owned by the host APK.
+    static LinearLayout actionList(View groupRoot, HostAdaptation.Profile profile) {
+        int id = profile == HostAdaptation.PROFILE_413 ? HOST_ACTION_LIST_413 : HOST_ACTION_LIST_41;
+        View list = groupRoot == null ? null : groupRoot.findViewById(id);
         return list instanceof LinearLayout && ((LinearLayout)list).getOrientation()==LinearLayout.VERTICAL ? (LinearLayout)list : null;
     }
 

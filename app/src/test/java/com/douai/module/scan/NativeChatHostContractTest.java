@@ -89,10 +89,12 @@ public final class NativeChatHostContractTest {
         Set<String> required = new HashSet<>(Arrays.asList(ROOT_FACTORY, DRAWER_FACTORY, TITLE_FACTORY,
                 TEXT_FACTORY, TEXT_WIDGET, AVATAR_FACTORY, BUBBLE_FACTORY, PROFILE_FACTORY, LEAVE_FACTORY,
                 AUTO_RTL, ACCOUNT_PROXY, ACCOUNT_USER_SERVICE, USER, FRESCO_HELPER, "LX/0uok;", "LX/0XZk;",
-                ALBUM_ACTIVITY, ALBUM_PARAMETERS, ALBUM_RESULT, ALBUM_MODEL, "LX/1U1r;", "LX/1U1O;",
-                "LX/1U1z;", "LX/0vUA;",
                 "LX/0vK4;", "LX/0Yjd;",
                 "LX/0YVa;", "LX/0vMA;", "LX/0vM9;", "LX/0vJL;", "LX/0uuG;"));
+        if (profile != HostAdaptation.PROFILE_413) {
+            required.addAll(Arrays.asList(ALBUM_ACTIVITY, ALBUM_PARAMETERS, ALBUM_RESULT, ALBUM_MODEL,
+                    "LX/1U1r;", "LX/1U1O;", "LX/1U1z;", "LX/0vUA;"));
+        }
         Set<String> actualRequired = new HashSet<>();
         for (String descriptor : required) actualRequired.add(hostDescriptor(descriptor));
         required = actualRequired;
@@ -170,7 +172,9 @@ public final class NativeChatHostContractTest {
 
     @Test public void everyRootLayoutRetainsTypedHeaderMessageAndInputSlots() throws Exception {
         try (ZipFile archive = new ZipFile(apk)) {
-            for (String path : HostResourceProfile.legacy(profile)
+            for (String path : profile == HostAdaptation.PROFILE_413
+                    ? new String[]{"r/zzl.xml", "r/zzm.xml", "r/zzn.xml"}
+                    : HostResourceProfile.legacy(profile)
                     ? new String[]{"r/zw5.xml", "r/zw6.xml", "r/zw7.xml"}
                     : profile.versionCode == 410001L ? new String[]{"r/z3u.xml", "r/z3v.xml", "r/z3w.xml"}
                     : new String[]{"r/zy5.xml", "r/zy6.xml", "r/zy7.xml"}) {
@@ -222,7 +226,8 @@ public final class NativeChatHostContractTest {
 
     @Test public void nativeProfileLayoutRetainsTheOfficialLargeAvatarAndNameWidgets() throws Exception {
         try (ZipFile archive = new ZipFile(apk)) {
-            ZipEntry entry = archive.getEntry(HostResourceProfile.legacy(profile) ? "r/z9=.xml"
+            ZipEntry entry = archive.getEntry(profile == HostAdaptation.PROFILE_413 ? "r/z-z.xml"
+                    : HostResourceProfile.legacy(profile) ? "r/z9=.xml"
                     : profile.versionCode == 410001L ? "r/0c3.xml" : "r/z_=.xml");
             assertNotNull("Missing original host profile layout", entry);
             byte[] xml;
@@ -233,7 +238,23 @@ public final class NativeChatHostContractTest {
         }
     }
 
+    @Test public void douyin413NativeSessionRowRetainsTheLocalContactSlots() throws Exception {
+        Assume.assumeTrue(profile == HostAdaptation.PROFILE_413);
+        try (ZipFile archive = new ZipFile(apk)) {
+            ZipEntry entry = archive.getEntry("r/z+h.xml");
+            assertNotNull("Missing 41.3 native session-row layout", entry);
+            byte[] xml;
+            try (InputStream input = archive.getInputStream(entry)) { xml = input.readAllBytes(); }
+            Map<Integer, String> elements = elementsById(xml);
+            assertEquals("com.ss.android.ugc.aweme.im.utils.checkdraw.DrawChildOptConstraintLayout", elements.get(0x7f0aa6fa));
+            assertEquals("com.ss.android.ugc.aweme.im.widget.IMLightTextView", elements.get(0x7f0a9fa0));
+            assertEquals("com.ss.android.ugc.aweme.im.widget.IMLightTextView", elements.get(0x7f0a9f1c));
+            assertEquals("com.ss.android.ugc.aweme.im.sdk.chat.view.WorkAroundAvatarImageView2", elements.get(0x7f0a10e4));
+        }
+    }
+
     @Test public void nativeAlbumHasFreshSerializableLocalReturnParameters() {
+        assumeOlderAlbumContract();
         assertCallable(ALBUM_PARAMETERS, "<init>", "V", false, "I");
         assertTrue(type(ALBUM_PARAMETERS).getInterfaces().contains("Ljava/io/Serializable;"));
         assertPublicInstanceField(ALBUM_PARAMETERS, "a", "I");
@@ -255,6 +276,7 @@ public final class NativeChatHostContractTest {
     }
 
     @Test public void nativeAlbumLauncherAndActivityConsumeTheSameIntentParameters() {
+        assumeOlderAlbumContract();
         assertEquals("Lcom/ss/android/ugc/aweme/im/activity/BaseImAmeActivity;",
                 type(ALBUM_ACTIVITY).getSuperclass());
         assertTrue(AccessFlags.PUBLIC.isSet(type(ALBUM_ACTIVITY).getAccessFlags()));
@@ -289,6 +311,7 @@ public final class NativeChatHostContractTest {
     }
 
     @Test public void nativeAlbumUses2012ConfirmationAnd2011CancellationWithMetadataResults() {
+        assumeOlderAlbumContract();
         Method complete = assertCallable(ALBUM_ACTIVITY, completionMethod(), "V", false,
                 "Z", "Z", ALBUM_RESULT, "Ljava/lang/String;", "Z");
         assertTrue(literals(complete).containsAll(Arrays.asList(2011, 2012)));
@@ -312,6 +335,7 @@ public final class NativeChatHostContractTest {
     }
 
     @Test public void nativeAlbumDirectSendIsGuardedByAnExplicitOptionalConfig() {
+        assumeOlderAlbumContract();
         Method complete = method(ALBUM_ACTIVITY, completionMethod(), "V",
                 "Z", "Z", ALBUM_RESULT, "Ljava/lang/String;", "Z");
         List<Instruction> code = instructions(complete);
@@ -358,6 +382,7 @@ public final class NativeChatHostContractTest {
     }
 
     @Test public void scopedStorageSourceUrisRemainSeparateFromPotentialCachePaths() {
+        assumeOlderAlbumContract();
         Method source = assertCallable(ALBUM_MODEL, HostResourceProfile.mediaSourceGetter(profile), "Ljava/lang/String;", false);
         Method destination = assertCallable(ALBUM_MODEL, "getFilePath", "Ljava/lang/String;", false);
         assertTrue(referencesField(source, ALBUM_MODEL, "relativePath"));
@@ -456,6 +481,11 @@ public final class NativeChatHostContractTest {
     }
 
     private static int rid(int canonicalId) { return HostResourceProfile.id(profile, canonicalId); }
+
+    private static void assumeOlderAlbumContract() {
+        Assume.assumeTrue("This album contract uses the original 40.6–41.0 parameter types",
+                profile != HostAdaptation.PROFILE_413);
+    }
 
     private static String completionMethod() {
         return HostResourceProfile.legacy(profile) || profile.versionCode == 410001L ? "LLLLZIL" : "LLLLLZIL";

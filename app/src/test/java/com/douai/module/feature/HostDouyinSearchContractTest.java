@@ -39,7 +39,7 @@ import java.util.zip.ZipFile;
 
 import static org.junit.Assert.*;
 
-/** Original 41.0.0 APK contracts; these checks never instantiate the host or send requests. */
+/** Original host APK contracts; these checks never instantiate the host or send requests. */
 public final class HostDouyinSearchContractTest {
     private static final String STRING = "Ljava/lang/String;";
     private static final String MAP = "Ljava/util/Map;";
@@ -48,7 +48,6 @@ public final class HostDouyinSearchContractTest {
     private static final String REQUEST = "Lcom/ss/android/ugc/aweme/search/op/standard/SearchVideoListRequest;";
     private static final String BASE_REQUEST = "Lcom/ss/android/ugc/aweme/search/op/standard/AbstractSearchRequest;";
     private static final String API = "Lcom/ss/android/ugc/aweme/discover/api/SearchApi$RealApi;";
-    private static final String RESPONSE = "LX/0lv8;";
     private static final String OBSERVABLE = "Lio/reactivex/Observable;";
     private static final String OBSERVER = "Lio/reactivex/Observer;";
     private static final String DISPOSABLE = "Lio/reactivex/disposables/Disposable;";
@@ -57,12 +56,17 @@ public final class HostDouyinSearchContractTest {
     private static final String SHARE = "Lcom/ss/android/ugc/aweme/base/share/ShareInfo;";
     private static final String SUMMARY = "Lcom/ss/android/ugc/aweme/feed/model/search/VideoAbstract;";
     private static final String BASE_RESPONSE = "Lcom/ss/android/ugc/aweme/base/api/BaseResponse;";
-    private static final String RESPONSE_BASE = "LX/0lrd;";
     private static final String LOG_PB = "Lcom/ss/android/ugc/aweme/feed/model/LogPbBean;";
     private static final String RX_ASYNC = "Lcom/bytedance/retrofit2/rxjava2/adapter/CallEnqueueObservable$CallCallback;";
     private static final String RX_SYNC = "Lcom/bytedance/retrofit2/rxjava2/adapter/CallExecuteObservable$CallDisposable;";
     private static final String UI_MODEL = "Lcom/ss/android/ugc/aweme/discover/presenter/SearchAwemeFeedModel;";
     private static final Map<String, ClassDef> classes = new HashMap<>();
+    private static HostAdaptation.Profile profile;
+    private static String response, responseBase, tokenBase, token, assembler, assemblerOptions, apiFactory, apiHolder, operation;
+
+    private static String alias(String original, String douyin413) {
+        return profile == HostAdaptation.PROFILE_413 ? douyin413 : original;
+    }
 
     @BeforeClass public static void readRequiredClassesFromTheVerifiedOriginalApk() throws Exception {
         classes.clear();
@@ -70,12 +74,21 @@ public final class HostDouyinSearchContractTest {
         Assume.assumeTrue("DOUAI_TEST_APK is not configured", configured != null);
         File apk = new File(configured);
         assertTrue("DOUAI_TEST_APK must identify an original host APK", apk.isFile());
-        HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
-        Assume.assumeTrue("This capability has only been reviewed for original 41.0.0",
-                profile == HostAdaptation.PROFILE_410);
-        Set<String> required = new HashSet<>(Arrays.asList(REQUEST, BASE_REQUEST, API, RESPONSE,
+        profile = HostApkTestProfile.profile(apk);
+        Assume.assumeTrue("This capability covers the reviewed original 41.x builds",
+                profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413);
+        response = alias("LX/0lv8;", "LX/0iNS;");
+        responseBase = alias("LX/0lrd;", "LX/0i1N;");
+        tokenBase = alias("LX/0fOQ;", "LX/0iTF;");
+        token = alias("LX/0fPi;", "LX/0hQH;");
+        assembler = alias("LX/0exj;", "LX/0iTD;");
+        assemblerOptions = alias("LX/0exk;", "LX/0iTG;");
+        apiFactory = alias("LX/0Uvf;", "LX/0iax;");
+        apiHolder = alias("LX/0Uqs;", "LX/0iaz;");
+        operation = alias("LX/0lrQ;", "LX/0i02;");
+        Set<String> required = new HashSet<>(Arrays.asList(REQUEST, BASE_REQUEST, API, response,
                 OBSERVABLE, OBSERVER, DISPOSABLE, AWEME, USER, SHARE, SUMMARY, BASE_RESPONSE, RX_ASYNC, RX_SYNC,
-                UI_MODEL, RESPONSE_BASE, LOG_PB, "LX/0fOQ;", "LX/0fPi;", "LX/0exj;", "LX/0Uvf;", "LX/0Uqs;", "LX/0lrQ;"));
+                UI_MODEL, responseBase, LOG_PB, tokenBase, token, assembler, assemblerOptions, apiFactory, apiHolder, operation));
         try (ZipFile archive = new ZipFile(apk)) {
             for (ZipEntry entry : HostApkTestProfile.dexEntries(archive)) {
                 if (required.isEmpty()) break;
@@ -92,6 +105,11 @@ public final class HostDouyinSearchContractTest {
 
     @AfterClass public static void releaseOriginalDexObjects() { classes.clear(); }
 
+    @Test public void reviewedHostProfileAttemptsToResolveTheNativeBridge() {
+        ClassLoader missing = new ClassLoader(null) { };
+        assertThrows(ClassNotFoundException.class, () -> HostDouyinSearch.create(missing, profile));
+    }
+
     @Test public void requestConstructorCountAndParameterMapsKeepTheReviewedSignatures() {
         assertEquals(BASE_REQUEST, type(REQUEST).getSuperclass());
         Method constructor = callable(REQUEST, "<init>", "V", false, STRING);
@@ -104,27 +122,28 @@ public final class HostDouyinSearchContractTest {
     }
 
     @Test public void nativeParameterAssemblerCombinesHostDynamicFieldsAndTheSearchToken() {
-        Method builder = callable("LX/0exj;", "LIZIZ", MAP, true,
-                "LX/0fOQ;", BASE_REQUEST, "LX/0exk;");
+        Method builder = callable(assembler, "LIZIZ", MAP, true, tokenBase, BASE_REQUEST, assemblerOptions);
         assertTrue(calls(builder, BASE_REQUEST, "LJJIIZ", MAP));
         assertTrue(calls(builder, BASE_REQUEST, "LJ", MAP));
         assertTrue(strings(builder).containsAll(Arrays.asList("token", "search", "douyin_search", "vlm_config", "1")));
-        Field token = field("LX/0fPi;", "LIZJ", "LX/0fPi;");
-        assertTrue(AccessFlags.PUBLIC.isSet(token.getAccessFlags()));
-        assertTrue(AccessFlags.STATIC.isSet(token.getAccessFlags()));
-        assertTrue(AccessFlags.FINAL.isSet(token.getAccessFlags()));
-        assertTrue(strings(method("LX/0fPi;", "<init>", "V")).contains("search"));
+        Field singleton = field(token, "LIZJ", token);
+        assertEquals(tokenBase, type(token).getSuperclass());
+        assertTrue(AccessFlags.PUBLIC.isSet(singleton.getAccessFlags()));
+        assertTrue(AccessFlags.STATIC.isSet(singleton.getAccessFlags()));
+        assertTrue(AccessFlags.FINAL.isSet(singleton.getAccessFlags()));
+        // The newer host constructs its native search token in the same class's static initializer.
+        assertTrue(strings(method(token, alias("<init>", "<clinit>"), "V")).contains("search"));
     }
 
     @Test public void continuationUsesTheReviewedCursorBooleanLogIdAndFinalExtrasOverlay() {
-        instanceField(RESPONSE, "cursor", "I");
-        instanceField(RESPONSE, "hasMore", "Z");
-        instanceField(RESPONSE_BASE, "logPb", LOG_PB);
+        instanceField(response, "cursor", "I");
+        instanceField(response, "hasMore", "Z");
+        instanceField(responseBase, "logPb", LOG_PB);
         instanceField(LOG_PB, "imprId", STRING);
-        assertTrue(readsField(callable(RESPONSE, "LJZI", "I", false), RESPONSE, "cursor", "I"));
-        assertTrue(readsField(callable(RESPONSE, "hasMore", "Z", false), RESPONSE, "hasMore", "Z"));
+        assertTrue(readsField(callable(response, alias("LJZI", "LJLLL"), "I", false), response, "cursor", "I"));
+        assertTrue(readsField(callable(response, "hasMore", "Z", false), response, "hasMore", "Z"));
         Method setSearchId = callable(BASE_REQUEST, "LJJII", "V", false, STRING);
-        assertTrue(readsField(setSearchId, BASE_REQUEST, "LJIILL", "LX/0mLS;"));
+        assertTrue(readsField(setSearchId, BASE_REQUEST, "LJIILL", alias("LX/0mLS;", "LX/0iNY;")));
         assertTrue(strings(method(BASE_REQUEST, "<init>", "V", STRING)).contains("search_id"));
         assertTrue(strings(method(REQUEST, "<init>", "V", STRING)).contains("offset"));
         Method parameters = callable(BASE_REQUEST, "LJJIIZ", MAP, false);
@@ -133,35 +152,38 @@ public final class HostDouyinSearchContractTest {
     }
 
     @Test public void reviewedObservableSearchUsesTheNativeApiObjectAndTheVideoEndpoint() {
-        Method api = callable(API, "LJJIIZI", OBSERVABLE, false, MAP);
+        Method api = callable(API, alias("LJJIIZI", "LJJIIJZLJL"), OBSERVABLE, false, MAP);
         assertEquals("/aweme/v1/search/item/", annotationString(api.getAnnotations(), "Lretrofit2/http/POST;", "value"));
         assertNotNull(annotation(api.getAnnotations(), "Lretrofit2/http/FormUrlEncoded;"));
         assertNotNull(annotation(api.getParameters().get(0).getAnnotations(), "Lretrofit2/http/FieldMap;"));
-        assertTrue(signature(api).contains("Lio/reactivex/Observable<LX/0lv8;>;"));
-        Method factory = callable("LX/0Uvf;", "LIZ", API, true);
-        assertTrue(readsField(factory, "LX/0Uqs;", "LIZJ", API));
-        assertTrue(calls(method("LX/0Uqs;", "<clinit>", "V"),
+        assertTrue(signature(api).contains("Lio/reactivex/Observable<" + response + ">;"));
+        Method factory = callable(apiFactory, "LIZ", API, true);
+        assertTrue(readsField(factory, apiHolder, "LIZJ", API));
+        assertTrue(calls(method(apiHolder, "<clinit>", "V"),
                 "Lcom/bytedance/ies/ugc/aweme/network/IRetrofit;", "create", OBJECT, "Ljava/lang/Class;"));
     }
 
     @Test public void theSameEndpointHasARealVideoPageProducerAndResponseConsumer() {
-        Method producer = method(UI_MODEL, "LJJJJ", "V", "LX/0lt8;", "Z");
+        Method producer = method(UI_MODEL, alias("LJJJJ", "LJJIJIIJIL"), "V", alias("LX/0lt8;", "LX/0i1G;"), "Z");
         assertTrue(calls(producer, REQUEST, "<init>", "V", STRING));
         assertTrue(calls(producer, "Lcom/ss/android/ugc/aweme/discover/presenter/SearchBaseModel;",
-                "LJIILLIIL", "V", "LX/0lrQ;", "Z"));
-        assertTrue(calls(method("LX/0lrQ;", "LIZ", OBJECT), "LX/0exj;", "LIZLLL", OBJECT,
-                "LX/0fOQ;", BASE_REQUEST));
-        assertTrue(calls(method("LX/0exj;", "LIZLLL", OBJECT, "LX/0fOQ;", BASE_REQUEST),
+                alias("LJIILLIIL", "LJIILJJIL"), "V", operation, "Z"));
+        assertTrue(calls(method(operation, "LIZ", OBJECT), assembler, "LIZLLL", OBJECT, tokenBase, BASE_REQUEST));
+        assertTrue(calls(method(assembler, "LIZLLL", OBJECT, tokenBase, BASE_REQUEST),
                 API, "LJIIL", "Lcom/google/common/util/concurrent/ListenableFuture;", MAP));
-        assertTrue(calls(method(UI_MODEL, "LJJJIL", "V", RESPONSE), RESPONSE, "LJLZ", LIST));
+        String consumer = alias("LJJJIL", "LJJIJIIJI");
+        if (profile == HostAdaptation.PROFILE_413) {
+            assertTrue(calls(method(UI_MODEL, "LJJIJ", "V", response), UI_MODEL, consumer, "V", response));
+        }
+        assertTrue(calls(method(UI_MODEL, consumer, "V", response), response, alias("LJLZ", "LJLLI"), LIST));
     }
 
     @Test public void normalizationReturnsAwemesAndTheSmallProjectionFieldsHaveReviewedTypes() {
-        instanceField(RESPONSE, "awemeList", LIST);
-        instanceField(RESPONSE, "awemeFeeds", LIST);
+        instanceField(response, "awemeList", LIST);
+        instanceField(response, "awemeFeeds", LIST);
         instanceField(BASE_RESPONSE, "status_code", "I");
         instanceField(BASE_RESPONSE, "error_code", "I");
-        Method normalize = callable(RESPONSE, "LJLZ", LIST, false);
+        Method normalize = callable(response, alias("LJLZ", "LJLLI"), LIST, false);
         assertTrue(calls(normalize, "Lcom/ss/android/ugc/aweme/newfollow/model/BaseFlowFeed;", "getAweme", AWEME));
         callable(AWEME, "getAid", STRING, false);
         instanceField(AWEME, "aid", STRING);

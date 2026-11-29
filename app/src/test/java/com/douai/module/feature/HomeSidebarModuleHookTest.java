@@ -11,6 +11,7 @@ import android.widget.Space;
 import android.widget.TextView;
 import com.douai.module.config.SidebarSettings;
 import com.douai.module.feature.HomeSidebarModuleHook.ScanSnapshot;
+import com.douai.module.scan.HostAdaptation;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -455,13 +456,17 @@ public final class HomeSidebarModuleHookTest {
         activity.setContentView(list);
         HomeSidebarModuleHook.Binding binding = null;
         try {
-            assertSame(nativeView, HomeSidebarModuleHook.cachedSectionRoot(cell, list));
+            assertSame(nativeView, HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_410));
+            assertNull(HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_413));
 
             binding = HomeSidebarModuleHook.Binding.attach(nativeView, false, (id, owner) -> { });
             binding.update(true, SidebarSettings.parse("module"));
 
-            assertSame(binding.view(), HomeSidebarModuleHook.cachedSectionRoot(cell, list));
-            assertEquals("grid_list", HomeSidebarModuleHook.cachedSectionRoot(cell, list).getTag());
+            assertSame(binding.view(), HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_410));
+            assertEquals("grid_list", HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_410).getTag());
+            grid.setId(0x7f0a1a35);
+            assertSame(binding.view(), HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_413));
+            assertNull(HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_410));
             assertSame(cellRoot, cell.getParent());
             assertSame(grid, cellRoot.getParent());
         } finally {
@@ -489,9 +494,9 @@ public final class HomeSidebarModuleHookTest {
         owner.addView(noGrid);
         activity.setContentView(owner);
         try {
-            assertNull(HomeSidebarModuleHook.cachedSectionRoot(cell, otherOwner));
-            assertNull(HomeSidebarModuleHook.cachedSectionRoot(unrelatedCell, owner));
-            assertSame(nativeView, HomeSidebarModuleHook.cachedSectionRoot(cell, owner));
+            assertNull(HomeSidebarModuleHook.cachedSectionRoot(cell, otherOwner, HostAdaptation.PROFILE_410));
+            assertNull(HomeSidebarModuleHook.cachedSectionRoot(unrelatedCell, owner, HostAdaptation.PROFILE_410));
+            assertSame(nativeView, HomeSidebarModuleHook.cachedSectionRoot(cell, owner, HostAdaptation.PROFILE_410));
             assertSame(noGrid, unrelatedCell.getParent());
         } finally { activity.finish(); }
     }

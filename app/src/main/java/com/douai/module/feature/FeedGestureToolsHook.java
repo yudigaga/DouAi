@@ -557,6 +557,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
     private String assignedAction(LocalOptions current,String prefix,int region) {
         String action=regionAction(current,prefix,region);
+        if ("double_tap".equals(prefix) && "like".equals(action)
+                && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) return action;
         if ((com.douai.module.config.SidebarSettings.isFeedAction(action)||"like".equals(action))
                 && !PlaybackBookmarks.enabled()) return "none";
         if (("seek_back_10".equals(action)||"seek_forward_10".equals(action))
@@ -729,7 +731,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
 
     private static Method assignedLikeHolder(HostScanReport report, ClassLoader loader, Method target) {
-        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_410) return null;
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (profile != HostAdaptation.PROFILE_410 && profile != HostAdaptation.PROFILE_413) return null;
         try {
             Method current = HostTargets.method(report, "auto_slide_current_holder", loader);
             if (!Modifier.isStatic(current.getModifiers()) && current.getParameterCount() == 0

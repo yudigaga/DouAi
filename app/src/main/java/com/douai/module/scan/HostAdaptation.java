@@ -25,6 +25,10 @@ public final class HostAdaptation {
     public static final Profile PROFILE_410 = new Profile("41.0.0", 410001L, 41009900L,
             "douyin-host-rules-41.0.0.tsv",
             "98d04bab47391942113cd56b8d187bb2ec27b083126a3b83c349b6bf9923ae55", modernFeedResources());
+    public static final Profile PROFILE_413 = new Profile("41.3.0", 410301L, 41309900L,
+            "douyin-host-rules-41.3.0.tsv",
+            "6a8f8152eb779f1d85e0b5249e51a6070204f9da68360cce7097a817ebec0dc5", Douyin413FeedResources.NAMES);
+    private static final Profile[] PROFILES = {PROFILE_406, PROFILE_408, PROFILE_410, PROFILE_413};
     private static volatile Profile currentProfile;
 
     public static final class Profile {
@@ -54,7 +58,7 @@ public final class HostAdaptation {
     }
 
     public static Profile forVersion(String versionName, long versionCode) {
-        for (Profile profile : new Profile[]{PROFILE_406, PROFILE_408, PROFILE_410}) {
+        for (Profile profile : PROFILES) {
             if (profile.versionName.equals(versionName) && profile.versionCode == versionCode) return profile;
         }
         return null;
@@ -68,8 +72,10 @@ public final class HostAdaptation {
     }
 
     public static boolean matchesRules(String fingerprint) {
-        return PROFILE_406.matchesRules(fingerprint) || PROFILE_408.matchesRules(fingerprint)
-                || PROFILE_410.matchesRules(fingerprint);
+        for (Profile profile : PROFILES) {
+            if (profile.matchesRules(fingerprint)) return true;
+        }
+        return false;
     }
 
     /** Canonical 40.8.0 resources for source/API callers; runtime uses the real host identity. */

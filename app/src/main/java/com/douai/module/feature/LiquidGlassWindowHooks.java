@@ -6,7 +6,9 @@ import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.PopupWindow;
+import android.widget.TextView;
 import io.github.libxposed.api.XposedInterface;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.function.Consumer;
@@ -56,7 +58,40 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
             try {observeTouch(framework,controller,Class.forName("android.widget.PopupWindow$PopupDecorView"),log);}
             catch(ClassNotFoundException ignored){log.accept("liquid_glass: popup_touch_observer_unavailable");}
         }catch(ReflectiveOperationException|RuntimeException|LinkageError failure){routingHooks.close();hooks.close();throw new IllegalStateException("Glass window hooks unavailable",failure);}
+        installTopTitleSize(framework,controller,hostClassLoader,log);
         installRouting(framework,controller,hostClassLoader,log);
+    }
+    private void installTopTitleSize(XposedInterface framework,LiquidGlassController controller,ClassLoader loader,Consumer<String> log) {
+        if(loader==null || !HomeUiHostContract.is413())return;
+        try {
+            Class<?> delegate=Class.forName("X.0lmV",false,loader);
+            Field title=HostReflectionCache.REFLECTION.field(delegate,"j");
+            if(title.getDeclaringClass()!=delegate || Modifier.isStatic(title.getModifiers())
+                    || !"com.bytedance.dux.text.DuxTextView".equals(title.getType().getName())
+                    || !TextView.class.isAssignableFrom(title.getType()))throw new NoSuchFieldException("Native top title changed");
+            Method sizeWriter=HostReflectionCache.REFLECTION.declaredMethod(delegate,"LJJIIZ","(I)V");
+            if(sizeWriter==null || Modifier.isStatic(sizeWriter.getModifiers()))throw new NoSuchMethodException("Native top size writer changed");
+            hooks.add(framework,sizeWriter,chain->{
+                int requested=(Integer)chain.getArg(0),applied=requested;
+                try {
+                    Object view=title.get(chain.getThisObject());
+                    if(view instanceof TextView)applied=controller.nativeTopTitleSize((TextView)view,requested);
+                }catch(IllegalAccessException|RuntimeException|LinkageError ignored){/* Keep the host's request. */}
+                return applied==requested?chain.proceed():chain.proceed(new Object[]{applied});
+            });
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable) {
+            reportRouting(log,"liquid_glass: native_top_title_size_unavailable="+unavailable.getClass().getSimpleName());
+            return;
+        }
+        try {
+            Class<?> measurer=Class.forName("X.0lis",false,loader);
+            Method remeasure=HostReflectionCache.REFLECTION.declaredMethod(measurer,"LJII","(LX/0lil;Z)V");
+            // ART can inline the tiny setter into the verified host remeasure loop.
+            if(remeasure==null || Modifier.isStatic(remeasure.getModifiers()) || !framework.deoptimize(remeasure))
+                reportRouting(log,"liquid_glass: native_top_title_remeasure_deopt_unconfirmed");
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable) {
+            reportRouting(log,"liquid_glass: native_top_title_remeasure_deopt_unconfirmed="+unavailable.getClass().getSimpleName());
+        }
     }
     private void installRouting(XposedInterface framework,LiquidGlassController controller,ClassLoader loader,Consumer<String> log) {
         if(loader==null)return;
@@ -66,7 +101,7 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
             if(dispatch.getReturnType()!=boolean.class || Modifier.isStatic(dispatch.getModifiers()))
                 throw new NoSuchMethodException("Native delegate dispatch contract changed");
             routingHooks.add(framework,dispatch,touchObserver(controller,log,true));
-            Class<?> component=Class.forName("X.1R6X",false,loader);
+            Class<?> component=Class.forName(HomeUiHostContract.progressDelegateComponent(),false,loader);
             // Resolve the exact DEX signature without asking lint to parse this obfuscated class as a Java type.
             Method bounds=HostReflectionCache.REFLECTION.declaredMethod(component,"getDelegateBound","()Landroid/graphics/Rect;");
             if(bounds.getReturnType()!=Rect.class || Modifier.isStatic(bounds.getModifiers()))

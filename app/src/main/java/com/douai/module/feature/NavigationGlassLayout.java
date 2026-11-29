@@ -167,7 +167,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
         ViewGroup group=(ViewGroup)owner;
         if(titleContainer!=null && group instanceof RelativeLayout)for(Height frame:titleHeights.values()) {
             RelativeLayout.LayoutParams p=relativeParams(frame.view);
-            if(frame.view.getId()==TITLE_FRAMES[0] && p!=null && p.getRule(RelativeLayout.CENTER_HORIZONTAL)!=0) {
+            if(HomeUiHostContract.originalId(frame.view)==TITLE_FRAMES[0] && p!=null && p.getRule(RelativeLayout.CENTER_HORIZONTAL)!=0) {
                 if(paddingLeft!=paddingRight)return capacityFallback(owner,"asymmetric_title_padding");
                 return hostTopCapacity((RelativeLayout)group,(FrameLayout)frame.view);
             }
@@ -176,7 +176,8 @@ public final class NavigationGlassLayout implements AutoCloseable {
         int width=0,seenFrames=0;
         for(int i=0;i<group.getChildCount();i++) {
             View child=group.getChildAt(i);if(child.getVisibility()==View.GONE)continue;int frame=-1;
-            for(int j=0;j<TITLE_FRAMES.length;j++)if(child.getId()==TITLE_FRAMES[j]){frame=j;break;}
+            int id=HomeUiHostContract.originalId(child);
+            for(int j=0;j<TITLE_FRAMES.length;j++)if(id==TITLE_FRAMES[j]){frame=j;break;}
             if(frame<0)return capacityFallback(child,"unknown_owner_child");
             if(!(child instanceof FrameLayout))return capacityFallback(child,"title_frame_type");
             if((seenFrames&(1<<frame))!=0)return capacityFallback(child,"duplicate_title_frame");
@@ -198,9 +199,10 @@ public final class NavigationGlassLayout implements AutoCloseable {
         for(int i=0;i<title.getChildCount();i++) {
             View mount=title.getChildAt(i);
             if(mount==center)continue;
-            boolean atStart=mount.getId()==TITLE_FRAMES[2];
+            int mountId=HomeUiHostContract.originalId(mount);
+            boolean atStart=mountId==TITLE_FRAMES[2];
             int bit=atStart?1:2;
-            if(!(mount instanceof FrameLayout) || (!atStart && mount.getId()!=TITLE_FRAMES[1]) || (seen&bit)!=0)
+            if(!(mount instanceof FrameLayout) || (!atStart && mountId!=TITLE_FRAMES[1]) || (seen&bit)!=0)
                 return capacityFallback(mount,"host_corner_mount");
             seen|=bit;
             if(mount.getVisibility()==View.GONE)continue;
@@ -248,7 +250,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
             } else {
                 if(center.getChildCount()!=1)return capacityFallback(center,"host_center_children");
                 View strip=center.getChildAt(0);
-                if(!(strip instanceof RelativeLayout) || strip.getId()!=TOP_STRIP
+                if(!(strip instanceof RelativeLayout) || HomeUiHostContract.originalId(strip)!=TOP_STRIP
                         || !LiquidGlassTargets.hasClass(strip,TOP_UI+"tabstrip.container.MainTabStripNew"))
                     return capacityFallback(strip,"host_tab_strip");
                 required=hostStripCapacity((RelativeLayout)strip,rtl,start,end);
@@ -270,9 +272,10 @@ public final class NavigationGlassLayout implements AutoCloseable {
         View scroll=null,more=null;
         for(int i=0;i<2;i++) {
             View child=strip.getChildAt(i);
-            if(child.getId()==TOP_SCROLL && child instanceof HorizontalScrollView
+            int childId=HomeUiHostContract.originalId(child);
+            if(childId==TOP_SCROLL && child instanceof HorizontalScrollView
                     && LiquidGlassTargets.hasClass(child,TOP_UI+"tabstrip.scroll.MainTabStripScrollView"))scroll=child;
-            if(child.getId()==TOP_MORE && child instanceof ImageView
+            if(childId==TOP_MORE && child instanceof ImageView
                     && LiquidGlassTargets.hasClass(child,"com.ss.android.ugc.aweme.homepage.ui.view.antiburn.AntiBurnDuxImageView"))more=child;
         }
         if(scroll==null || more==null)return capacityFallback(strip,"host_strip_children");
@@ -282,14 +285,14 @@ public final class NavigationGlassLayout implements AutoCloseable {
         int beforeMore=rtl?RelativeLayout.RIGHT_OF:RelativeLayout.LEFT_OF;
         int anchor=p.getRule(RelativeLayout.START_OF)!=0?p.getRule(RelativeLayout.START_OF):p.getRule(beforeMore);
         int centered=p.getRule(RelativeLayout.CENTER_HORIZONTAL);
-        if(anchor!=TOP_MORE || !horizontalRules(p,beforeMore,RelativeLayout.START_OF,TOP_MORE,
+        if(anchor!=more.getId() || !horizontalRules(p,beforeMore,RelativeLayout.START_OF,more.getId(),
                 RelativeLayout.CENTER_HORIZONTAL,centered) || p.alignWithParent)
             return capacityFallback(scroll,"host_scroll_rules");
         ViewGroup viewport=(ViewGroup)scroll;
         if(viewport.getChildCount()!=1 || !(viewport.getChildAt(0) instanceof RelativeLayout))
             return capacityFallback(scroll,"host_scroll_children");
         RelativeLayout row=(RelativeLayout)viewport.getChildAt(0);
-        if(row.getId()!=TOP_ROW || !LiquidGlassTargets.hasClass(row,TOP_UI+"titlebar.MainTabRelativeLayout")
+        if(HomeUiHostContract.originalId(row)!=TOP_ROW || !LiquidGlassTargets.hasClass(row,TOP_UI+"titlebar.MainTabRelativeLayout")
                 || row.getLayoutDirection()!=strip.getLayoutDirection())return capacityFallback(row,"host_tab_row");
         int rowWidth=hostTabRowWidth(row,rtl);
         if(rowWidth<0)return -1;
@@ -327,15 +330,18 @@ public final class NavigationGlassLayout implements AutoCloseable {
             topCapacityDiagnostic+=";trim="+trim;
             return saturatedSum(width,edgeSpace,0);
         }
-        if(startMargin<startCorner)return capacityFallback(scroll,"host_start_corner_overlap");
+        boolean shortStartMargin=startMargin<startCorner;
+        if(shortStartMargin && (!HomeUiHostContract.is413() || !edgeAnchored(relativeParams(more),rtl,false)
+                || scroll.getLayoutDirection()!=strip.getLayoutDirection()))return capacityFallback(scroll,"host_start_corner_overlap");
         int trim=Math.min(Math.max(0,startMargin-startCorner),Math.max(0,endMargin-endCorner));
-        if(trim>0) {
-            startMargin-=trim;
-            endMargin-=trim;
+        if(trim>0 || shortStartMargin) {
+            // 41.3 can publish its uncentered scroll margins before reserving the visible corners.
+            startMargin=Math.max(startMargin-trim,startCorner);
+            endMargin=shortStartMargin?Math.max(endMargin,endCorner):endMargin-trim;
             compactScroll=scroll;
             compactScrollStartMargin=startMargin;
             compactScrollEndMargin=endMargin;
-            topCapacityDiagnostic+=";trim="+trim;
+            topCapacityDiagnostic+=shortStartMargin?";corner_reserve=adjusted":";trim="+trim;
         }
         return saturatedSum(width,startMargin,Math.max(endMargin,endCorner));
     }
@@ -379,7 +385,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
             boolean nativeTab=LiquidGlassTargets.hasClass(tab,TOP_ITEM);
             if(tab.getVisibility()==View.GONE && !nativeTab)continue;
             RelativeLayout.LayoutParams p=relativeParams(tab);
-            if(id==0x7f0ad54f && nativeIndicator(tab,p)) {
+            if(HomeUiHostContract.originalId(id)==0x7f0ad54f && nativeIndicator(tab,p)) {
                 indicatorWidth=Math.max(indicatorWidth,p.width);continue;
             }
             if(!nativeTab || p==null || p.alignWithParent || id==View.NO_ID || id==0)
@@ -474,8 +480,9 @@ public final class NavigationGlassLayout implements AutoCloseable {
         for(int i=0;i<2;i++) {
             View child=group.getChildAt(i);
             if(child.getClass()!=View.class || child.isClickable() || child.isLongClickable() || child.isFocusable())return false;
-            if(child.getId()==0x7f0ad550)ids|=1;
-            if(child.getId()==0x7f0ad551)ids|=2;
+            int childId=HomeUiHostContract.originalId(child);
+            if(childId==0x7f0ad550)ids|=1;
+            if(childId==0x7f0ad551)ids|=2;
         }
         return ids==3;
     }
@@ -545,9 +552,9 @@ public final class NavigationGlassLayout implements AutoCloseable {
         return saturatedSum(Math.max(width,view.getMinimumWidth()),margins,0);
     }
 
-    @android.annotation.SuppressLint("ResourceType") // Verified root_view belongs to host 41.0.0, not module R.
+    @android.annotation.SuppressLint("ResourceType") // root_view belongs to the host resource table.
     private int itemCount(int labels) {
-        View row=owner.findViewById(ROOT_VIEW);
+        View row=HomeUiHostContract.find(owner,ROOT_VIEW);
         if(row instanceof ViewGroup) {
             int count=0;ViewGroup group=(ViewGroup)row;
             for(int i=0;i<group.getChildCount();i++)if(group.getChildAt(i).getVisibility()!=View.GONE)count++;
@@ -566,13 +573,15 @@ public final class NavigationGlassLayout implements AutoCloseable {
         for(int i=0;i<group.getChildCount();i++) {
             View child=group.getChildAt(i);
             if(!(child instanceof FrameLayout) || child.getLayoutParams()==null)continue;
-            for(int id:TITLE_FRAMES)if(child.getId()==id && !titleHeights.containsKey(child))titleHeights.put(child,new Height(child));
+            int childId=HomeUiHostContract.originalId(child);
+            for(int id:TITLE_FRAMES)if(childId==id && !titleHeights.containsKey(child))titleHeights.put(child,new Height(child));
         }
     }
 
-    @android.annotation.SuppressLint("ResourceType") // Both IDs identify the verified 41.0.0 host layout, not module resources.
+    @android.annotation.SuppressLint("ResourceType") // IDs identify the verified host title bar and its parent.
     private boolean syncTitleContainer(ViewGroup parent) {
-        boolean verified=owner.getId()==0x7f0a2866 && parent.getId()==0x7f0ab82b
+        boolean verified=HomeUiHostContract.originalId(owner)==0x7f0a2866
+                && HomeUiHostContract.originalId(parent)==0x7f0ab82b
                 && LiquidGlassTargets.hasClass(parent,"com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBarContainer")
                 && parent.getLayoutParams()!=null;
         boolean changed=false;

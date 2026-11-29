@@ -97,8 +97,11 @@ final class EnginePlaybackSpeedHooks implements AutoCloseable {
 
     private void deoptimizeSdkCallers(XposedInterface framework, HostScanReport report,
                                       ClassLoader loader) throws Exception {
-        String[] ids = {"adv_player_sdk_base_params_caller", "adv_player_sdk_speed_params_caller",
-                "adv_player_sdk_float_option_caller", "adv_player_sdk_media_params_caller"};
+        List<String> ids = new ArrayList<>(List.of("adv_player_sdk_base_params_caller",
+                "adv_player_sdk_speed_params_caller", "adv_player_sdk_float_option_caller",
+                "adv_player_sdk_media_params_caller"));
+        String directSpeedCaller = "adv_player_sdk_direct_speed_caller";
+        if (report.getResults().containsKey(directSpeedCaller)) ids.add(directSpeedCaller);
         boolean present = false;
         for (String id : ids) present |= report.getResults().containsKey(id);
         if (!present) return; // Older local fixtures do not describe the SDK caller plan.
@@ -109,12 +112,16 @@ final class EnginePlaybackSpeedHooks implements AutoCloseable {
             if (Modifier.isAbstract(modifiers) || Modifier.isNative(modifiers) || Modifier.isStatic(modifiers)) {
                 throw new IllegalStateException("Playback SDK caller relationship changed");
             }
+            if (id.equals(directSpeedCaller) && (caller.getReturnType() != void.class
+                    || caller.getParameterCount() != 1 || caller.getParameterTypes()[0] != float.class)) {
+                throw new IllegalStateException("Direct playback speed caller relationship changed");
+            }
             callers.add(caller);
         }
-        for (int index = 0; index < ids.length; index++) {
+        for (int index = 0; index < ids.size(); index++) {
             boolean deoptimized = framework.deoptimize(callers.get(index));
             String stage = deoptimized ? "caller_deoptimized" : "caller_deopt_unconfirmed";
-            String evidence = "caller=" + ids[index] + ";deoptimized=" + deoptimized
+            String evidence = "caller=" + ids.get(index) + ";deoptimized=" + deoptimized
                     + ";readback=false;result_scope=local_hook_coverage;business_result=unconfirmed";
             try { DouAiLog.event("auto_speed", "engine_speed_install", stage, evidence); }
             catch (Throwable ignored) { }

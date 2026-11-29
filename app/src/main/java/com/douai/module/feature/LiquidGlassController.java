@@ -18,6 +18,7 @@ import android.widget.ImageView;
 import com.douai.module.config.LiquidGlassSettings;
 import com.douai.module.config.HomeUiCustomizationSettings;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -43,6 +44,10 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     private volatile boolean closed;
     private boolean interacting;
     private final Runnable releaseTouch=()->motionInteracting(false);
+
+    public static boolean supports(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
 
     public LiquidGlassController(Context context,LocalOptions options,Consumer<String> log) {
         app=(Application)context.getApplicationContext();this.log=log==null?ignored->{}:log;
@@ -93,6 +98,12 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     public void onWindowClosed(View root) {
         if(root==null)return;
         run(()->{Monitor monitor=windows.get(root);if(monitor!=null)monitor.close();known.remove(root);updateMotion();});
+    }
+
+    int nativeTopTitleSize(android.widget.TextView title,int requestedPx) {
+        if(closed || Looper.myLooper()!=main.getLooper())return requestedPx;
+        Monitor monitor=windows.get(title.getRootView());
+        return monitor==null?requestedPx:monitor.customization.nativeTopTitleSize(title,requestedPx);
     }
 
     public void onTouch(MotionEvent event) {
@@ -305,7 +316,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             View dock=null;
             if(root==owner.getWindow().getDecorView() && treeSnapshot!=null && !treeSnapshot.truncated
                     && navigation.size()<=LiquidGlassTargets.MAX_TARGETS) {
-                for(View view:navigation)if(LiquidGlassTargets.hasClass(view,"X.1JgG")
+                for(View view:navigation)if(HomeUiHostContract.isBottomNavigation(view)
                         && view.isAttachedToWindow() && withinRoot(view)) {
                     if(dock!=null){dock=null;break;}
                     dock=view;
@@ -559,7 +570,8 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             applied=surface;view.setBackground(applied);view.setPadding(left,top,right,bottom);
             layout=new NavigationGlassLayout(view,LiquidGlassTargets.hasClass(view,
                     "com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar"));
-            View background=floating && LiquidGlassTargets.hasClass(view,"X.1JgG")?view.findViewById(0x7f0a1435):null;
+            View background=floating && HomeUiHostContract.isBottomNavigation(view)
+                    ?HomeUiHostContract.find(view,0x7f0a1435):null;
             navigationBackground=background instanceof ImageView?new NavigationBackground(background):null;
             syncNavigationBackground();
         }

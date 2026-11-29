@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
@@ -24,6 +25,7 @@ public final class VideoQualityHook implements AutoCloseable {
     private final WeakHashMap<Object, Binding> bindings = new WeakHashMap<>();
     private final BehaviorHookGroup hooks;
     private final Access access;
+    private final NativeVideoStreamQuality streamAccess;
     private final Method playerGate, mp4Gate;
     private volatile LocalOptions options;
     private volatile boolean closed, playerInstalled;
@@ -37,17 +39,28 @@ public final class VideoQualityHook implements AutoCloseable {
         abstract boolean apply(Object component, Object target) throws Exception;
     }
 
-    private VideoQualityHook(LocalOptions options, Access access, Method player, Method mp4, Consumer<String> log) {
+    private VideoQualityHook(LocalOptions options, Access access, NativeVideoStreamQuality streamAccess,
+                             Method player, Method mp4, Consumer<String> log) {
         this.options = options;
         this.access = access;
+        this.streamAccess = streamAccess;
         playerGate = player;
         mp4Gate = mp4;
         hooks = new BehaviorHookGroup("video_quality", log == null ? ignored -> { } : log);
     }
 
+    public static boolean supports(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+
     public static VideoQualityHook installEarly(XposedInterface framework, ClassLoader loader,
-                                                LocalOptions options, Consumer<String> log) throws Exception {
-        NativeVideoQuality nativeAccess = NativeVideoQuality.resolve(loader);
+                                                HostAdaptation.Profile profile, LocalOptions options,
+                                                Consumer<String> log) throws Exception {
+        if (!supports(profile)) throw new IllegalArgumentException("Unsupported video quality host profile");
+        if (profile == HostAdaptation.PROFILE_413) {
+            return new VideoQualityHook(options, null, new NativeVideoStreamQuality(loader), null, null, log);
+        }
+        NativeVideoQuality nativeAccess = NativeVideoQuality.resolve(loader, false);
         return installEarlyForTargets(framework, options, log, nativeAccess, nativeAccess.factoryMeet,
                 nativeAccess.resume, nativeAccess.pageSelected, nativeAccess.pause,
                 nativeAccess.playerGate, nativeAccess.mp4Gate);
@@ -65,7 +78,7 @@ public final class VideoQualityHook implements AutoCloseable {
             throw new NoSuchMethodException("Quality lifecycle contract changed");
         validate(player, boolean.class, true, 0);
         validate(mp4, boolean.class, true, 0);
-        VideoQualityHook feature = new VideoQualityHook(options, access, player, mp4, log);
+        VideoQualityHook feature = new VideoQualityHook(options, access, null, player, mp4, log);
         try {
             feature.hooks.add(framework, factory, chain -> {
                 Object result = chain.proceed();
@@ -99,6 +112,11 @@ public final class VideoQualityHook implements AutoCloseable {
         if (closed) throw new IllegalStateException("Quality hook is closed");
         if (playerInstalled) return;
         try {
+            if (streamAccess != null) {
+                streamAccess.install(framework, hooks, this::enabled);
+                playerInstalled = true;
+                return;
+            }
             for (Method method : new Method[]{playerGate, mp4Gate}) {
                 hooks.add(framework, method, chain -> {
                     Object result = chain.proceed();
@@ -131,6 +149,10 @@ public final class VideoQualityHook implements AutoCloseable {
     public void setOptions(LocalOptions next) {
         if (closed) return;
         options = next;
+        if (streamAccess != null) {
+            if (!enabled()) streamAccess.clear();
+            return;
+        }
         onMain(this::refreshBindings);
     }
 
@@ -152,6 +174,10 @@ public final class VideoQualityHook implements AutoCloseable {
         if (closed) return;
         closed = true;
         hooks.close();
+        if (streamAccess != null) {
+            streamAccess.clear();
+            return;
+        }
         onMain(() -> {
             for (Binding binding : bindings.values()) binding.stop();
             bindings.clear();

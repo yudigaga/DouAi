@@ -15,6 +15,8 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
+import com.douai.module.scan.HostAdaptation;
+import com.douai.module.scan.HostResourceProfile;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.diagnostics.DebugLog;
 import com.douai.module.diagnostics.DouAiLog;
@@ -36,6 +38,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final BehaviorHookGroup hooks,incomingHooks;
     private final FeedRenderScaleHooks scaleHooks;
+    private final FeedBottomSpace bottomSpace;
     private final Method getWork,getPlayer,getSurface,getVideo,getCurrent,comments;
     private final Field params,panel,dialogs,rootField,width,height;
     private Geometry geometry=new Geometry();
@@ -58,10 +61,18 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     private volatile boolean enabled,closed;
 
     static FeedVideoFraming install(XposedInterface api,HostScanReport report,ClassLoader loader,boolean enabled,Consumer<String> log) throws Exception {
-        return new FeedVideoFraming(api,report,loader,enabled,log);
+        return install(api,report,loader,enabled,log,null);
     }
-    private FeedVideoFraming(XposedInterface api,HostScanReport report,ClassLoader loader,boolean enabled,Consumer<String> log) throws Exception {
+    static FeedVideoFraming install(XposedInterface api,HostScanReport report,ClassLoader loader,boolean enabled,
+                                    Consumer<String> log,BooleanSupplier bottomSpaceEnabled) throws Exception {
+        return new FeedVideoFraming(api,report,loader,enabled,log,bottomSpaceEnabled);
+    }
+    private FeedVideoFraming(XposedInterface api,HostScanReport report,ClassLoader loader,boolean enabled,
+                             Consumer<String> log,BooleanSupplier bottomSpaceEnabled) throws Exception {
         this.enabled=enabled;
+        bottomSpace=bottomSpaceEnabled==null?null:new FeedBottomSpace(bottomSpaceEnabled,this::bottomSpaceCompatible);
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        boolean host413 = profile == HostAdaptation.PROFILE_413;
         hooks=new BehaviorHookGroup("feed_video_framing",log);
         incomingHooks=new BehaviorHookGroup("feed_video_framing.incoming",log);
         Method select=HostTargets.method(report,"feed_holder_page_selected",loader), resume=HostTargets.method(report,"feed_holder_resume",loader),
@@ -69,7 +80,9 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         Class<?> type=select.getDeclaringClass();
         getWork=HostTargets.method(report,"feed_aweme_accessor",loader);
         getPlayer=type.getMethod("getFeedPlayerView"); getSurface=getPlayer.getReturnType().getMethod("getVideoView");
-        rootField=HostTargets.field(type,"w");params=HostTargets.field(type,"B2");panel=HostTargets.field(params.getType(),"mFeedContext");
+        rootField=HostTargets.field(type,"w");
+        params=HostTargets.field(type,profile==null?"B2":HostResourceProfile.feedItemParamsField(profile));
+        panel=HostTargets.field(params.getType(),"mFeedContext");
         getVideo=getWork.getReturnType().getMethod("getVideo");width=getVideo.getReturnType().getField("t");height=getVideo.getReturnType().getField("s");
         getCurrent=HostTargets.method(report,"auto_slide_current_holder",loader);
         dialogs=HostTargets.field(getCurrent.getDeclaringClass(),"L0");comments=HostTargets.method(report,"auto_slide_comments_showing",loader);
@@ -89,9 +102,9 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 return result;
             });
         } catch(Exception | LinkageError failed){hooks.close();throw failed;}
-        installRendererTrace(api,report,loader);
+        installRendererTrace(api,report,loader,host413?"X.1U5H":"X.0Gf4");
         installIncoming(api,report,loader,type);
-        scaleHooks=FeedRenderScaleHooks.install(api,loader,log,this::prepareLayoutRecovery);
+        scaleHooks=host413?null:FeedRenderScaleHooks.install(api,loader,log,this::prepareLayoutRecovery);
     }
 
     private void installIncoming(XposedInterface api,HostScanReport report,ClassLoader loader,Class<?> holderType){
@@ -181,10 +194,10 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         next.remove(!take);
         return take?next.geometry:null;
     }
-    private void installRendererTrace(XposedInterface api,HostScanReport report,ClassLoader loader){
+    private void installRendererTrace(XposedInterface api,HostScanReport report,ClassLoader loader,String infoType){
         try {
             Class<?> dispatcher=HostTargets.method(report,"component_player_playing",loader).getDeclaringClass();
-            Class<?> info=hostRenderType(loader,"X.0Gf4");
+            Class<?> info=hostRenderType(loader,infoType);
             Method first=dispatcher.getDeclaredMethod("onRenderFirstFrame",String.class,info);
             if(first.isSynthetic() || Modifier.isStatic(first.getModifiers()) || first.getReturnType()!=void.class)return;
             hooks.add(api,first,chain->{
@@ -243,7 +256,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         if(enabled==value || closed)return;
         layoutEpoch.incrementAndGet();
         enabled=value;
-        onMain(()->{if(closed)return;if(enabled){traceSelection(holder.get());observe();requestFrame(true);}else{stopObserving();geometry.restore();geometry.colours.clearTopBinding();clearIncoming();leaving.clear();firstFrames.clear();}});
+        onMain(()->{if(closed)return;if(enabled){traceSelection(holder.get());observe();requestFrame(true);}else{if(bottomSpace!=null)bottomSpace.release();stopObserving();geometry.restore();geometry.colours.clearTopBinding();clearIncoming();leaving.clear();firstFrames.clear();}});
     }
     private void select(Object h) {
         if(closed)return;
@@ -412,6 +425,11 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         View render=(View)getSurface.invoke(player);
         if(!geometry.changed() && !leaving.empty())geometry=leaving.take(card);
         int sw=width.getInt(video),sh=height.getInt(video);
+        if(bottomSpace!=null && sw>0 && sh>0
+                && HostTargets.read(feed,"f") instanceof View pager
+                && HostTargets.read(feed,"j") instanceof View space) {
+            bottomSpace.observe(feed,card,pager,space);
+        }
         boolean recoverScale=recovery!=null && recovery.render()==render
                 && recovery.geometry()==geometry && layoutEpoch.get()==recovery.epoch()
                 && recovery.holder()==h && recovery.card()==card && recovery.feed()==feed
@@ -426,6 +444,26 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                     "work_ref="+DouAiLog.reference(workAid(work))+";presentation=unverified");
         report(work,render,card,sw,sh,applied);
         return applied;
+    }
+
+    private boolean bottomSpaceCompatible(Object feed, View pager, View space) {
+        if(!enabled || closed || pager.getResources().getConfiguration().orientation!=Configuration.ORIENTATION_PORTRAIT) return false;
+        try {
+            if (HostTargets.read(feed,"f")!=pager || HostTargets.read(feed,"j")!=space || !commentsClosed(feed)
+                    || !"homepage_hot".equals(HostTargets.invoke(feed,"getEventType"))) return false;
+            Object current=getCurrent.invoke(feed);
+            if(current==null)return true; // Native pager can briefly have no current holder during a handoff.
+            if(!getWork.getDeclaringClass().isInstance(current))return false;
+            Object boundFeed=feed(current);
+            if(boundFeed!=null && boundFeed!=feed)return false;
+            Object work=getWork.invoke(current);
+            return work==null || ordinary(work);
+        }catch(ReflectiveOperationException | RuntimeException | LinkageError unavailable){return false;}
+    }
+
+    int bottomSpaceVisibility(View view, int requested) {
+        if(bottomSpace==null || Looper.myLooper()!=ui.getLooper())return requested;
+        return bottomSpace.nativeVisibility(view,requested);
     }
 
     private boolean topCoverage(Geometry expected,Object h,Object feed,Object work,View card,View render) {
@@ -811,7 +849,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         else {geometry.restore();geometry.colours.clearTopBinding();}
         geometry=new Geometry();holder.clear();root.clear();
     }
-    private void unbind(){invalidateLayoutRecovery();stopObserving();geometry.restore();geometry.colours.clearTopBinding();holder.clear();root.clear();firstFrames.clear();}
+    private void unbind(){invalidateLayoutRecovery();if(bottomSpace!=null)bottomSpace.release();stopObserving();geometry.restore();geometry.colours.clearTopBinding();holder.clear();root.clear();firstFrames.clear();}
     private void onMain(Runnable r){if(Looper.myLooper()==Looper.getMainLooper())r.run();else ui.post(r);}
-    @Override public void close(){closed=true;scaleHooks.close();incomingHooks.close();hooks.close();onMain(()->{unbind();clearIncoming();leaving.clear();});}
+    @Override public void close(){closed=true;if(scaleHooks!=null)scaleHooks.close();incomingHooks.close();hooks.close();onMain(()->{unbind();clearIncoming();leaving.clear();});}
 }

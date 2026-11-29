@@ -282,6 +282,7 @@ public final class DouAiModule extends XposedModule {
     }
 
     private synchronized void installEarlyCachedHooks() {
+        if (!StartupHostCache.hasEarlyBehavior(hostProfile)) return;
         ApplicationInfo info = targetApplicationInfo;
         if (info == null || info.dataDir == null || hostBehaviorHooks != null) return;
         android.os.Trace.beginSection("DouAi.startupCacheAndGates");
@@ -303,10 +304,10 @@ public final class DouAiModule extends XposedModule {
     }
 
     private synchronized void ensureVideoQualityHook(boolean includePlayer) {
-        if (hostProfile != HostAdaptation.PROFILE_410 || hostClassLoader == null) return;
+        if (!VideoQualityHook.supports(hostProfile) || hostClassLoader == null) return;
         try {
             if (videoQualityHook == null) videoQualityHook = VideoQualityHook.installEarly(hookFramework(), hostClassLoader,
-                    localOptions, message -> moduleLog(3, TAG, message));
+                    hostProfile, localOptions, message -> moduleLog(3, TAG, message));
             if (includePlayer) videoQualityHook.installPlayer(hookFramework());
             videoQualityFailure = null;
             refreshConfigurationBindings();
@@ -428,7 +429,7 @@ public final class DouAiModule extends XposedModule {
                         .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                         .intercept(chain -> {
                             Object application = chain.getArg(0);
-                            if ((hostBehaviorHooks != null || hostProfile == HostAdaptation.PROFILE_410)
+                            if ((hostBehaviorHooks != null || VideoQualityHook.supports(hostProfile))
                                     && application instanceof Application) {
                                 try {
                                     SharedPreferences preferences = ((Application) application).getSharedPreferences(
@@ -524,7 +525,8 @@ public final class DouAiModule extends XposedModule {
     }
 
     private synchronized void ensureLiquidGlassController(Context context) {
-        if (liquidGlassController != null || context == null || hostProfile != HostAdaptation.PROFILE_410) return;
+        if (liquidGlassController != null || context == null
+                || !com.douai.module.feature.LiquidGlassController.supports(hostProfile)) return;
         com.douai.module.feature.LiquidGlassController controller = null;
         com.douai.module.feature.LiquidGlassWindowHooks windowHooks = null;
         try {
@@ -1397,7 +1399,7 @@ public final class DouAiModule extends XposedModule {
                 DouAiLog.failure("download", "installation_options", failure);
             }
         }
-        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410) {
+        if (HostDouyinSearch.supports(HostAdaptation.currentProfile())) {
             if (!manualAiSearchResolved) {
                 try {
                     manualAiSearch = HostDouyinSearch.create(hostClassLoader, HostAdaptation.currentProfile());
@@ -1408,6 +1410,8 @@ public final class DouAiModule extends XposedModule {
                 }
                 manualAiSearchResolved = true;
             }
+        }
+        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410) {
             if (commentAiAnalysisHook == null) {
                 try {
                     commentAiAnalysisHook = CommentAiAnalysisHook.install(hookFramework(), hostClassLoader,
@@ -1424,28 +1428,34 @@ public final class DouAiModule extends XposedModule {
                 }
             }
         }
-        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410) {
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (HomeSidebarGestureHook.supports(profile) && homeSidebarGestureHook == null) {
             try {
-                if (homeSidebarGestureHook == null) homeSidebarGestureHook = HomeSidebarGestureHook.install(
+                homeSidebarGestureHook = HomeSidebarGestureHook.install(
                         hookFramework(), hostClassLoader, localOptions, message -> moduleLog(3, TAG, message));
-                if (homeSidebarModuleHook == null) {
-                    HostUiController ui = hostUiController;
-                    if (ui != null) homeSidebarModuleHook = HomeSidebarModuleHook.install(hookFramework(), hostClassLoader,
-                            localOptions, (owner, id) -> {
-                                if (com.douai.module.config.SidebarSettings.isFeedAction(id)) {
-                                    FeedGestureToolsHook tools = feedGestureToolsHook;
-                                    if (tools != null) tools.launchAction(owner, id);
-                                    else android.widget.Toast.makeText(owner, "当前作品工具尚未就绪", android.widget.Toast.LENGTH_SHORT).show();
-                                } else ui.showSidebarEntry(owner, id);
-                            }, () -> homeSidebarGestureHook.closeSidebar(),
-                            message -> moduleLog(3, TAG, message));
-                }
                 homeSidebarFailure = null;
             } catch (Exception | LinkageError unavailable) {
                 homeSidebarFailure = HostAdaptationDiagnostics.installationFailure(unavailable);
-                if (homeSidebarModuleHook != null) { homeSidebarModuleHook.close(); homeSidebarModuleHook = null; }
-                if (homeSidebarGestureHook != null) { homeSidebarGestureHook.close(); homeSidebarGestureHook = null; }
-                DouAiLog.failure("home_sidebar", "installation", unavailable);
+                DouAiLog.failure("home_sidebar", "gesture_installation", unavailable);
+            }
+        }
+        HomeSidebarGestureHook sidebarGesture = homeSidebarGestureHook;
+        HostUiController sidebarUi = hostUiController;
+        if (HomeSidebarModuleHook.supports(profile) && homeSidebarModuleHook == null
+                && sidebarGesture != null && sidebarUi != null) {
+            try {
+                homeSidebarModuleHook = HomeSidebarModuleHook.install(hookFramework(), hostClassLoader,
+                        localOptions, (owner, id) -> {
+                            if (com.douai.module.config.SidebarSettings.isFeedAction(id)) {
+                                FeedGestureToolsHook tools = feedGestureToolsHook;
+                                if (tools != null) tools.launchAction(owner, id);
+                                else android.widget.Toast.makeText(owner, "当前作品工具尚未就绪", android.widget.Toast.LENGTH_SHORT).show();
+                            } else sidebarUi.showSidebarEntry(owner, id);
+                        }, sidebarGesture::closeSidebar, message -> moduleLog(3, TAG, message));
+                homeSidebarFailure = null;
+            } catch (Exception | LinkageError unavailable) {
+                homeSidebarFailure = HostAdaptationDiagnostics.installationFailure(unavailable);
+                DouAiLog.failure("home_sidebar", "shortcuts_installation", unavailable);
             }
         }
         ensureVideoQualityHook(hostApplicationCreated);
@@ -1656,8 +1666,11 @@ public final class DouAiModule extends XposedModule {
         Bundle snapshot = new Bundle(scanDiagnostics);
         writeConfigurationDiagnostics(snapshot);
         snapshot.putBoolean("feature.comment_ai.installed", commentAiAnalysisHook != null && commentAiAnalysisHook.isActive());
-        snapshot.putBoolean("feature.home_sidebar.installed", homeSidebarGestureHook != null && homeSidebarGestureHook.isActive()
-                && homeSidebarModuleHook != null && homeSidebarModuleHook.isActive());
+        boolean sidebarGestureInstalled = homeSidebarGestureHook != null && homeSidebarGestureHook.isActive();
+        boolean sidebarShortcutsInstalled = homeSidebarModuleHook != null && homeSidebarModuleHook.isActive();
+        snapshot.putBoolean("feature.home_sidebar.gesture_installed", sidebarGestureInstalled);
+        snapshot.putBoolean("feature.home_sidebar.shortcuts_installed", sidebarShortcutsInstalled);
+        snapshot.putBoolean("feature.home_sidebar.installed", sidebarGestureInstalled && sidebarShortcutsInstalled);
         if (homeSidebarFailure != null) snapshot.putString("feature.home_sidebar.failure", homeSidebarFailure);
         snapshot.putBoolean("feature.video_quality.installed", videoQualityHook != null && videoQualityHook.isActive());
         if (videoQualityFailure != null) snapshot.putString("feature.video_quality.failure", videoQualityFailure);

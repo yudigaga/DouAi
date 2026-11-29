@@ -95,6 +95,31 @@ public final class HostResourceViewTest {
         assertNull(HostResourceCatalog.profile(resources));
     }
 
+    @Test public void recognizes413AndRejectsPreviousOrUnverifiedResourceIds() {
+        HostAdaptation.Profile profile = HostAdaptation.forVersion("41.3.0", 410301L);
+        assertNotNull(profile);
+        Context base = RuntimeEnvironment.getApplication();
+        FixtureResources resources = new FixtureResources(base.getResources(), profile);
+        Context context = new ContextWrapper(base) {
+            @Override public Resources getResources() { return resources; }
+        };
+        FrameLayout root = new FrameLayout(context);
+        View like = new View(context);
+        like.setId(0x7f0a302d);
+        root.addView(like);
+
+        assertSame(profile, HostResourceCatalog.profile(resources));
+        assertSame(like, HostResourceCatalog.findVerifiedView(root, 0x7f0a30f7));
+        assertEquals(0x7f0a30f7, HostResourceCatalog.canonicalId(0x7f0a302d, resources));
+        assertEquals(View.NO_ID, HostResourceCatalog.canonicalId(0x7f0a30ca, resources));
+        assertEquals(View.NO_ID, HostResourceCatalog.runtimeId(0x7f0a9734, resources));
+        assertEquals(0x7f0a22d0, HostResourceCatalog.runtimeId(0x7f0a2396, resources));
+        assertEquals(0x7f0a3eef, HostResourceCatalog.runtimeId(0x7f0a3fd6, resources));
+
+        resources.entries.putAll(HostAdaptation.PROFILE_410.getFeedResources());
+        assertNull(HostResourceCatalog.profile(resources));
+    }
+
     private static final class FixtureResources extends Resources {
         String packageName = HostResourceCatalog.VERIFIED_PACKAGE;
         final Map<Integer, String> entries;

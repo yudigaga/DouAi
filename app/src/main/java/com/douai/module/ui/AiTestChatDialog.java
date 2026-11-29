@@ -254,7 +254,9 @@ final class AiTestChatDialog extends Dialog {
     private final SkillVideoJobs skillVideoJobs;
     private final AiSkillVideoCards skillVideoCards;
     private SkillVideoJobs.Scope videoScope;
-    private int[] nativePadding;
+    private final boolean fullScreenModuleContact;
+    private View fullScreenContent;
+    private int[] fullScreenPadding;
     private boolean nativeFailure;
 
     AiTestChatDialog(Context context, AiModelConfig config) {
@@ -424,7 +426,8 @@ final class AiTestChatDialog extends Dialog {
                              ThumbnailLoader thumbnailLoader, boolean messageContact, HostNativeChatViews nativeViews,
                              MediaLoader mediaLoader, SkillVideoJobs videoJobs) {
         super(nativeViews == null ? ModuleTheme.themedContext(baseContext) : baseContext,
-                nativeViews == null ? ModuleTheme.dialogTheme(baseContext) : android.R.style.Theme_DeviceDefault_NoActionBar);
+                nativeViews != null || messageContact && !useMiuix
+                        ? android.R.style.Theme_DeviceDefault_NoActionBar : ModuleTheme.dialogTheme(baseContext));
         this.mediaLoader = mediaLoader;
         Context context = getContext();
         config.validate(true);
@@ -434,6 +437,7 @@ final class AiTestChatDialog extends Dialog {
         this.thumbnailLoader = thumbnailLoader;
         this.useMiuix = useMiuix;
         this.nativeViews = nativeViews;
+        fullScreenModuleContact = messageContact && nativeViews == null && !useMiuix;
         this.searchVideoCards = new AiSearchVideoCards(context);
         this.skillVideoJobs = videoJobs;
         this.skillVideoCards = new AiSkillVideoCards(context, main, VIDEO_IO, skillVideoJobs, () -> skillStore,
@@ -446,9 +450,15 @@ final class AiTestChatDialog extends Dialog {
         LinearLayout root = new LinearLayout(context);
         root.setTag("ai.chat");
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(background(SURFACE, dp(20), LINE));
-        root.setElevation(dp(4));
-        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        if (fullScreenModuleContact) {
+            root.setBackgroundColor(SURFACE);
+            root.setPadding(dp(12), dp(8), dp(12), dp(8));
+            captureFullScreenContent(root);
+        } else {
+            root.setBackground(background(SURFACE, dp(20), LINE));
+            root.setElevation(dp(4));
+            root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        }
 
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -459,7 +469,8 @@ final class AiTestChatDialog extends Dialog {
             avatar.setContentDescription(assistantName + "头像");
             Bitmap bitmap = AiContactAvatar.load(config.messageContactAvatar);
             contactAvatarBitmap = bitmap;
-            if (bitmap == null) avatar.setImageResource(android.R.drawable.sym_def_app_icon);
+            if (bitmap == null && fullScreenModuleContact) avatar.setVisibility(View.GONE);
+            else if (bitmap == null) avatar.setImageResource(android.R.drawable.sym_def_app_icon);
             else avatar.setImageBitmap(bitmap);
             avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
             LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(36), dp(36));
@@ -495,9 +506,19 @@ final class AiTestChatDialog extends Dialog {
         ImageButton clear = icon("清空对话", "ai.chat.clear", android.R.drawable.ic_menu_delete);
         clear.setOnClickListener(ignored -> clearConversation());
         header.addView(clear, square());
-        ImageButton close = icon("关闭", "ai.chat.close", android.R.drawable.ic_menu_close_clear_cancel);
+        ImageButton close = icon(fullScreenModuleContact ? "返回消息" : "关闭", "ai.chat.close",
+                fullScreenModuleContact ? android.R.drawable.ic_menu_revert : android.R.drawable.ic_menu_close_clear_cancel);
         close.setOnClickListener(ignored -> dismiss());
-        header.addView(close, square());
+        if (fullScreenModuleContact) {
+            header.addView(close, 0, square());
+            android.util.TypedValue ripple = new android.util.TypedValue();
+            if (context.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+                    && ripple.resourceId != 0) {
+                close.setBackgroundResource(ripple.resourceId);
+                clear.setBackgroundResource(ripple.resourceId);
+                contactEdit.setBackgroundResource(ripple.resourceId);
+            }
+        } else header.addView(close, square());
         root.addView(header, wrap());
 
         TextView model = label(config.name + " · " + config.modelName, 13, MUTED);
@@ -532,7 +553,8 @@ final class AiTestChatDialog extends Dialog {
         messages.setDividerHeight(0);
         messages.setClipToPadding(false);
         messages.setPadding(dp(8), dp(4), dp(8), dp(4));
-        messages.setBackground(background(CANVAS, dp(12), LINE));
+        if (fullScreenModuleContact) messages.setBackgroundColor(CANVAS);
+        else messages.setBackground(background(CANVAS, dp(12), LINE));
         if (nativeViews != null) {
             try {
                 HostNativeChatViews.ProfileHeader profile = nativeViews.createProfileHeader(messages);
@@ -634,20 +656,23 @@ final class AiTestChatDialog extends Dialog {
         Window window = getWindow();
         if (window != null) {
             window.setBackgroundDrawableResource(android.R.color.transparent);
-            if (nativeViews == null) window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            boolean inDialog = fullScreenContent == null;
+            if (inDialog) window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             WindowManager.LayoutParams attributes = window.getAttributes();
-            attributes.dimAmount = nativeViews == null ? 0.42f : 0;
+            attributes.dimAmount = inDialog ? 0.42f : 0;
             window.setAttributes(attributes);
             window.setGravity(Gravity.CENTER);
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-            if (nativeViews != null && Build.VERSION.SDK_INT >= 30) {
+            if (fullScreenContent != null && Build.VERSION.SDK_INT >= 30) {
                 window.setDecorFitsSystemWindows(false);
                 window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                         | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             }
-            if (nativeViews != null && nativeViews.root.getBackground() instanceof ColorDrawable) {
-                int color = ((ColorDrawable) nativeViews.root.getBackground()).getColor();
+            if (fullScreenModuleContact || nativeViews != null && nativeViews.root.getBackground() instanceof ColorDrawable) {
+                int color = fullScreenModuleContact ? ModuleTheme.color(context, SURFACE)
+                        : ((ColorDrawable) nativeViews.root.getBackground()).getColor();
                 boolean light = Color.red(color) * 0.2126 + Color.green(color) * 0.7152
                         + Color.blue(color) * 0.0722 > 128;
                 window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
@@ -672,8 +697,7 @@ final class AiTestChatDialog extends Dialog {
 
     /** Host factories create views only; the existing AI session owns every send and history update. */
     private void bindNativeConversation() {
-        nativePadding = new int[]{nativeViews.root.getPaddingLeft(), nativeViews.root.getPaddingTop(),
-                nativeViews.root.getPaddingRight(), nativeViews.root.getPaddingBottom()};
+        captureFullScreenContent(nativeViews.root);
         nativeViews.root.setTag("ai.chat");
         nativeViews.title.setText(assistantName);
         nativeViews.title.setTag("ai.chat.title");
@@ -818,16 +842,18 @@ final class AiTestChatDialog extends Dialog {
             hostWidth = bounds.width();
             hostHeight = bounds.height();
         }
-        if (nativeViews != null) {
+        if (fullScreenContent != null) {
             if (insets != null && Build.VERSION.SDK_INT >= 30) {
                 Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
                         | WindowInsets.Type.ime());
-                nativeViews.root.setPadding(nativePadding[0] + safe.left, nativePadding[1] + safe.top,
-                        nativePadding[2] + safe.right, nativePadding[3] + safe.bottom);
+                fullScreenContent.setPadding(fullScreenPadding[0] + safe.left, fullScreenPadding[1] + safe.top,
+                        fullScreenPadding[2] + safe.right, fullScreenPadding[3] + safe.bottom);
             }
             window.setGravity(Gravity.FILL);
+            int width = fullScreenModuleContact ? ViewGroup.LayoutParams.MATCH_PARENT : hostWidth;
+            int height = fullScreenModuleContact ? ViewGroup.LayoutParams.MATCH_PARENT : hostHeight;
             WindowManager.LayoutParams attributes = window.getAttributes();
-            if (attributes.width != hostWidth || attributes.height != hostHeight) window.setLayout(hostWidth, hostHeight);
+            if (attributes.width != width || attributes.height != height) window.setLayout(width, height);
             return;
         }
         int horizontal = 0;
@@ -849,6 +875,12 @@ final class AiTestChatDialog extends Dialog {
         window.setGravity(Gravity.CENTER);
         WindowManager.LayoutParams attributes = window.getAttributes();
         if (attributes.width != width || attributes.height != height) window.setLayout(width, height);
+    }
+
+    private void captureFullScreenContent(View content) {
+        fullScreenContent = content;
+        fullScreenPadding = new int[]{content.getPaddingLeft(), content.getPaddingTop(),
+                content.getPaddingRight(), content.getPaddingBottom()};
     }
 
     private void sendMessage(String prompt, List<ChatImage> images, List<Document> documents, ChatMessage retryAnswer) {

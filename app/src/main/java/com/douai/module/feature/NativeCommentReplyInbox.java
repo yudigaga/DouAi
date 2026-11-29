@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.douai.module.diagnostics.DouAiLog;
 
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import io.github.libxposed.api.XposedInterface;
 
@@ -195,11 +196,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
     static NativeCommentReplyInbox install(XposedInterface framework, HostScanReport report,
                                           ClassLoader loader, Context context, Consumer<String> log,
                                           Runnable incomingSignal) throws Exception {
-        NativeCommentThreadLookup lookup = new NativeCommentThreadLookup(report, loader, log,
-                NativeCommentThreadLookup.preferencesStore(context));
-        NativeCommentReplyInbox inbox;
-        try { inbox = new NativeCommentReplyInbox(report, loader, log, lookup); }
-        catch (Exception failure) { lookup.close(); throw failure; }
+        NativeCommentReplyInbox inbox = forHost(report, loader, context, log);
         try {
             Method receive = HostTargets.method(report, "comment_reply_push_receive", loader);
             if (receive.getParameterTypes().length != 2
@@ -219,6 +216,19 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             if (inbox.handle == null) throw new IllegalStateException("Empty comment reply push hook");
             return inbox;
         } catch (Exception failure) { inbox.close(); throw failure; }
+    }
+
+    static NativeCommentReplyInbox forHost(HostScanReport report, ClassLoader loader, Context context,
+                                          Consumer<String> log) throws Exception {
+        // The 41.3.0 thread request builder has no callable constructor. Complete notices
+        // still go through the same account, work and parent-comment validation.
+        ThreadLookup lookup = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413 ? null
+                : new NativeCommentThreadLookup(report, loader, log, NativeCommentThreadLookup.preferencesStore(context));
+        try { return new NativeCommentReplyInbox(report, loader, log, lookup); }
+        catch (Exception failure) {
+            if (lookup != null) lookup.close();
+            throw failure;
+        }
     }
 
     boolean isCommentPush(Object message) throws Exception {

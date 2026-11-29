@@ -85,6 +85,24 @@ public final class AutoPlayHookTest {
         }
     }
 
+    @Test public void host413UsesO3AndRejectsForeignPlaybackCompletion() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Collections.emptyMap())) {
+            f.harness.invoke(TestRenderDispatcher.class.getMethod("completed", String.class),
+                    new TestRenderDispatcher(), "one");
+            idle();
+            assertEquals(0, f.panel.o3.nextCalls);
+            assertEquals(0, f.panel.B3.nextCalls);
+
+            f.completed("one");
+            assertEquals(1, f.panel.o3.nextCalls);
+            assertEquals(0, f.panel.B3.nextCalls);
+            Method firstFrame = TestRenderDispatcher.class.getMethod("onRenderFirstFrame",
+                    String.class, Class.forName("X.1U5H"));
+            assertTrue(f.harness.interceptors.containsKey(firstFrame));
+        }
+    }
+
     public static final class PagerContext {
         int nextCalls;
         int previousCalls;
@@ -124,6 +142,7 @@ public final class AutoPlayHookTest {
 
     public static final class FeedPanel {
         public PagerContext B3 = new PagerContext();
+        public PagerContext o3 = new PagerContext();
         public PanelPlayer V=new PanelPlayer();
         public FeedPager f;
         public DialogState L0 = new DialogState();

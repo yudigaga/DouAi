@@ -11,6 +11,7 @@ import android.view.ViewTreeObserver;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.ConfigurationApplyAction;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 
 import io.github.libxposed.api.XposedInterface;
@@ -95,6 +96,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
                                                             LocalOptions options, Consumer<String> log,
                                                             HiddenSafetyTaskContract hiddenContract) {
         HostBehaviorHooks hooks = new HostBehaviorHooks(options, log);
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         hooks.suppress(framework, report, loader, "remove_splash_ads", false,
                 "adv_ui_splash_gate");
         hooks.suppress(framework, report, loader, "remove_teen_dialog", false,
@@ -102,22 +104,31 @@ public final class HostBehaviorHooks implements AutoCloseable {
         hooks.installUpdates(framework, report, loader);
         hooks.suppress(framework, report, loader, "disable_double_tap_like", null,
                 "adv_ui_double_tap", "adv_ui_big_digg");
-        hooks.installHiddenSkip(framework, report, loader, hiddenContract);
-        hooks.suppress(framework, report, loader, "prevent_insert_video", null,
-                "adv_ui_insert_single", "adv_ui_insert_single_fallback",
-                "adv_ui_insert_list", "adv_ui_insert_list_fallback");
+        if (profile != HostAdaptation.PROFILE_413) {
+            hooks.installHiddenSkip(framework, report, loader, hiddenContract);
+        }
+        if (profile == HostAdaptation.PROFILE_413) {
+            // The shared insertion helpers also serve manual playback and safety reminders.
+            hooks.suppress(framework, report, loader, "prevent_insert_video", false,
+                    "adv_ui_insert_recommend_push", "adv_ui_insert_rank_data", "adv_ui_insert_rank_panel");
+        } else {
+            hooks.suppress(framework, report, loader, "prevent_insert_video", null,
+                    "adv_ui_insert_single", "adv_ui_insert_single_fallback",
+                    "adv_ui_insert_list", "adv_ui_insert_list_fallback");
+        }
         hooks.suppress(framework, report, loader, "block_long_press_speed", null,
                 "adv_ui_long_press_speed");
-        hooks.installBlackEdges(framework, report, loader);
-        if (com.douai.module.scan.HostAdaptation.currentProfile() == com.douai.module.scan.HostAdaptation.PROFILE_410) {
+        boolean scopedBottomSpace = hooks.installBlackEdges(framework, report, loader);
+        if (profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413) {
             try {
                 hooks.videoFraming = FeedVideoFraming.install(framework, report, loader,
-                        options != null && options.enabled("hide_video_black_edges"), hooks.log);
+                        options != null && options.enabled("hide_video_black_edges"), hooks.log,
+                        scopedBottomSpace ? () -> hooks.enabled("hide_video_black_edges") : null);
             } catch (Exception | LinkageError unavailable) {
                 hooks.log.accept("41 video framing unavailable: " + unavailable.getClass().getSimpleName());
             }
         }
-        if (com.douai.module.scan.HostAdaptation.currentProfile() == com.douai.module.scan.HostAdaptation.PROFILE_410) {
+        if (profile == HostAdaptation.PROFILE_410) {
             try {
                 hooks.videoPageEntry = VideoPageEntryHook.install(framework, report, loader,
                         options != null && options.enabled("hide_video_black_edges"), hooks.log);
@@ -292,7 +303,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
                         DouAiLog.Operation operation = DouAiLog.begin(key, "host_gate");
                         operation.finish(DouAiLog.Outcome.SUCCESS, "host_call_suppressed",
                                 "host_invoked=false;result_scope=local_interception;durable_effect=unobserved");
-                        return skippedResult;
+                        return returnsBoolean ? skippedResult : null;
                     }
                     return chain.proceed();
                 });
@@ -411,6 +422,10 @@ public final class HostBehaviorHooks implements AutoCloseable {
     private void installUpdates(XposedInterface framework, HostScanReport report, ClassLoader loader) {
         String key = "remove_update_dialog";
         BehaviorHookGroup group = newGroup(key);
+        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+            installOptionalUpdates413(framework, report, loader, key, group);
+            return;
+        }
         try {
             Class<?> notification = HostTargets.type(report, "adv_ui_update_dialog", loader);
             Class<?> bottom = HostTargets.type(report, "adv_ui_update_bottom", loader);
@@ -450,9 +465,37 @@ public final class HostBehaviorHooks implements AutoCloseable {
         } catch (Throwable failure) { group.fail(failure); }
     }
 
-    private void installBlackEdges(XposedInterface framework, HostScanReport report, ClassLoader loader) {
+    private void installOptionalUpdates413(XposedInterface framework, HostScanReport report, ClassLoader loader,
+                                           String key, BehaviorHookGroup group) {
+        try {
+            Method display = HostTargets.method(report, "adv_ui_optional_update_display", loader);
+            Class<?>[] expected = {Context.class, boolean.class, int.class, String.class,
+                    Runnable.class, Runnable.class, Runnable.class};
+            if (Modifier.isStatic(display.getModifiers()) || display.getReturnType() != void.class
+                    || !java.util.Arrays.equals(display.getParameterTypes(), expected)) {
+                throw new IllegalStateException("Optional update display contract changed");
+            }
+            group.add(framework, display, chain -> {
+                if (!enabled(key) || !Boolean.FALSE.equals(chain.getArg(1))) return chain.proceed();
+                // The host's dismiss wrapper invokes this callback to finish the popup task.
+                Object onDismiss = chain.getArg(5);
+                if (onDismiss != null && !(onDismiss instanceof Runnable)) return chain.proceed();
+                if (onDismiss instanceof Runnable dismiss) {
+                    try { dismiss.run(); }
+                    catch (RuntimeException failure) { DouAiLog.failure(key, "optional_dismiss_callback", failure); }
+                }
+                DouAiLog.event(key, "decision", "dialog_show_suppressed",
+                        "host_invoked=false;dialog_kind=optional_update;dismiss_callback_present=" + (onDismiss != null));
+                return null;
+            });
+            reportInstalled(key, 1);
+        } catch (Throwable failure) { group.fail(failure); }
+    }
+
+    private boolean installBlackEdges(XposedInterface framework, HostScanReport report, ClassLoader loader) {
         String key = "hide_video_black_edges";
         BehaviorHookGroup group = newGroup(key);
+        boolean scopedBottomSpace = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
         try {
             Method method = HostTargets.method(report, "adv_ui_black_spaces", loader);
             Field top = HostTargets.field(method.getDeclaringClass(), "i");
@@ -466,15 +509,34 @@ public final class HostBehaviorHooks implements AutoCloseable {
                 if (closed || !group.isActive()) return result;
                 try {
                     remember((View) top.get(chain.getThisObject()), key);
-                    remember((View) bottom.get(chain.getThisObject()), key);
+                    if (!scopedBottomSpace) remember((View) bottom.get(chain.getThisObject()), key);
                 } catch (ReflectiveOperationException | RuntimeException failure) {
                     rollbackViews(key);
                     group.fail(failure);
                 }
                 return result;
             });
-            reportInstalled(key, 1);
-        } catch (Throwable failure) { group.fail(failure); }
+            if (scopedBottomSpace) {
+                Method visibility = HostTargets.method(report, "component_bottom_space_visibility", loader);
+                if (visibility.getDeclaringClass() != bottom.getType() || visibility.getReturnType() != void.class
+                        || Modifier.isStatic(visibility.getModifiers())
+                        || !java.util.Arrays.equals(visibility.getParameterTypes(), new Class<?>[]{int.class, String.class})) {
+                    throw new IllegalStateException("Native BottomSpace visibility contract changed");
+                }
+                group.add(framework, visibility, chain -> {
+                    FeedVideoFraming framing = videoFraming;
+                    if (framing == null || !(chain.getThisObject() instanceof View view)
+                            || !(chain.getArg(0) instanceof Integer requested)) return chain.proceed();
+                    int visibilityForHost = framing.bottomSpaceVisibility(view, requested);
+                    if (visibilityForHost == requested) return chain.proceed();
+                    Object[] arguments = chain.getArgs().toArray();
+                    arguments[0] = visibilityForHost;
+                    return chain.proceed(arguments);
+                });
+            }
+            reportInstalled(key, scopedBottomSpace ? 2 : 1);
+            return scopedBottomSpace;
+        } catch (Throwable failure) { group.fail(failure); return false; }
     }
 
     private void installPublishButton(XposedInterface framework, HostScanReport report, ClassLoader loader) {

@@ -21,12 +21,12 @@ final class NativeVideoQuality extends VideoQualityHook.Access {
     private final Field videoProvider, sdkPlayer, manualResolver;
     private final Field session, sessionPlayer, primaryPlayer;
 
-    static NativeVideoQuality resolve(ClassLoader loader) throws ReflectiveOperationException {
+    static NativeVideoQuality resolve(ClassLoader loader, boolean douyin413) throws ReflectiveOperationException {
         if (loader == null) throw new IllegalArgumentException("Native video quality loader is required");
-        return new NativeVideoQuality(loader);
+        return new NativeVideoQuality(loader, douyin413);
     }
 
-    private NativeVideoQuality(ClassLoader loader) throws ReflectiveOperationException {
+    private NativeVideoQuality(ClassLoader loader, boolean douyin413) throws ReflectiveOperationException {
         componentType = type(loader, "com.ss.android.ugc.aweme.feed.plato.business.contentconsumption.resolution.FeedManualResolutionComponent");
         Class<?> base = type(loader, "com.ss.android.ugc.aweme.feed.plato.core.AbsFeedComponent");
         Class<?> factory = type(loader, "com.ss.android.ugc.aweme.feed.plato.business.contentconsumption.resolution.FeedManualResolutionComponentFactory");
@@ -34,7 +34,7 @@ final class NativeVideoQuality extends VideoQualityHook.Access {
         Class<?> lifecycle = type(loader, "com.ss.android.ugc.aweme.feed.plato.core.FeedLifecycleParams");
         Class<?> activityType = type(loader, "androidx.fragment.app.FragmentActivity");
         awemeType = type(loader, "com.ss.android.ugc.aweme.feed.model.Aweme");
-        resolutionType = type(loader, "X.0Gbn");
+        resolutionType = type(loader, douyin413 ? "X.1UA0" : "X.0Gbn");
         holderType = type(loader, "com.ss.android.ugc.aweme.feed.adapter.IFeedViewHolder");
         Class<?> ability = type(loader, "com.ss.android.ugc.aweme.o.oplayer.client.player.ability.DIPlayAbility");
         playAbilityType = type(loader, "com.ss.android.ugc.aweme.o.oplayer.client.player.ability.DPlayAbility");
@@ -48,13 +48,14 @@ final class NativeVideoQuality extends VideoQualityHook.Access {
         pageSelected = method(componentType, "onPageSelected", void.class, false, int.class);
         pause = method(componentType, "handlePauseP", void.class, false, lifecycle);
         Class<?> player = type(loader, "com.ss.android.ugc.playerkit.exp.PlayerSettingCenter");
-        playerGate = method(player, "Ge", boolean.class, true);
-        mp4Gate = method(player, "Ne", boolean.class, true);
+        playerGate = method(player, douyin413 ? "Se" : "Ge", boolean.class, true);
+        mp4Gate = method(player, douyin413 ? "af" : "Ne", boolean.class, true);
 
         visible = field(base, "i", boolean.class, false);
         activity = method(base, "getActivity", activityType, false);
         currentAweme = method(base, "getCurrentAweme", awemeType, false);
-        workTypeAllowed = method(type(loader, "X.07yJ"), "LIZIZ", boolean.class, true, awemeType);
+        Class<?> workType = type(loader, douyin413 ? "X.0uUc" : "X.07yJ");
+        workTypeAllowed = method(workType, "LIZIZ", boolean.class, true, awemeType);
         workId = method(awemeType, "getAid", String.class, false);
         supported = method(componentType, "getSupportedResolutionList", List.class, false);
         compare = method(resolutionType, "LIZ", int.class, true, resolutionType, resolutionType);
@@ -63,22 +64,23 @@ final class NativeVideoQuality extends VideoQualityHook.Access {
 
         currentHolder = method(base, "getCurrentViewHolder", holderType, false);
         holderWork = method(holderType, "getAweme", awemeType, false);
-        holderAbility = method(type(loader, "X.0H9C"), "LJII", ability, true, holderType);
-        request = method(playAbilityType, "LJJIII", void.class, false, resolutionType);
+        Class<?> abilityAccess = type(loader, douyin413 ? "X.0uyl" : "X.0H9C");
+        holderAbility = method(abilityAccess, "LJII", ability, true, holderType);
+        request = method(playAbilityType, douyin413 ? "LJII" : "LJJIII", void.class, false, resolutionType);
 
         Class<?> baseAbility = type(loader, "com.ss.android.ugc.aweme.o.oplayer.client.player.ability.DBasePlayAbility");
         Class<?> videoProviderType = type(loader, "com.ss.android.ugc.aweme.o.oplayer.client.player.provider.DVideoInfoProvider");
         Class<?> providerBase = type(loader, "com.ss.android.ugc.aweme.o.oplayer.client.player.provider.DPlayBaseProvider");
-        Class<?> playerProviderType = type(loader, "X.0Gsv");
-        Class<?> wrapperInterface = type(loader, "X.0Gr5");
-        wrapperType = type(loader, "X.0Gi9");
-        Class<?> sdkInterface = type(loader, "X.0GmS");
-        sdkPlayerType = type(loader, "X.0GaD");
-        sessionWrapperType = type(loader, "X.0GmU");
+        Class<?> playerProviderType = type(loader, douyin413 ? "X.0ukq" : "X.0Gsv");
+        Class<?> wrapperInterface = type(loader, douyin413 ? "X.0ukx" : "X.0Gr5");
+        wrapperType = type(loader, douyin413 ? "X.1U8G" : "X.0Gi9");
+        Class<?> sdkInterface = type(loader, douyin413 ? "X.1U8R" : "X.0GmS");
+        sdkPlayerType = type(loader, douyin413 ? "X.1U3K" : "X.0GaD");
+        sessionWrapperType = type(loader, douyin413 ? "X.1UAd" : "X.0GmU");
         sessionType = type(loader, "com.ss.android.ugc.aweme.player.sdk.psmv3.session.PlaySessionV3");
-        Class<?> sessionBase = type(loader, "X.0GmT");
-        switchingPlayerType = type(loader, "X.0GaE");
-        Class<?> resolverType = type(loader, "X.0GaG");
+        Class<?> sessionBase = type(loader, douyin413 ? "X.1UAe" : "X.0GmT");
+        switchingPlayerType = type(loader, douyin413 ? "X.1U3O" : "X.0GaE");
+        Class<?> resolverType = type(loader, douyin413 ? "X.1U3S" : "X.0GaG");
         if (!baseAbility.isAssignableFrom(playAbilityType) || !providerBase.isAssignableFrom(videoProviderType)
                 || !playerProviderType.isInterface() || !wrapperInterface.isAssignableFrom(wrapperType)
                 || !sdkInterface.isAssignableFrom(sdkPlayerType)
@@ -88,12 +90,12 @@ final class NativeVideoQuality extends VideoQualityHook.Access {
             throw new NoSuchMethodException("Native video quality provider hierarchy changed");
         videoProvider = field(baseAbility, "f", videoProviderType, false);
         playerProvider = method(providerBase, "LLIIIL", playerProviderType, false);
-        playerWrapper = method(playerProviderType, "LIZJ", wrapperInterface, false);
+        playerWrapper = method(playerProviderType, douyin413 ? "LJ" : "LIZJ", wrapperInterface, false);
         sdkPlayer = field(wrapperType, "LIZ", sdkInterface, false);
         session = field(sessionWrapperType, "b", sessionType, false);
-        sessionPlayer = field(sessionBase, "LJIIIIZZ", sdkInterface, false);
-        activePlayer = method(switchingPlayerType, "LJIILL", sdkPlayerType, false);
-        Class<?> primaryPlayerType = type(loader, "X.0Ggp");
+        sessionPlayer = field(sessionBase, douyin413 ? "LJIIIZ" : "LJIIIIZZ", sdkInterface, false);
+        activePlayer = method(switchingPlayerType, douyin413 ? "LJIJJ" : "LJIILL", sdkPlayerType, false);
+        Class<?> primaryPlayerType = type(loader, douyin413 ? "X.1UAY" : "X.0Ggp");
         if (!sdkPlayerType.isAssignableFrom(primaryPlayerType))
             throw new NoSuchMethodException("Native video quality primary player changed");
         primaryPlayer = field(switchingPlayerType, "b", primaryPlayerType, false);

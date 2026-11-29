@@ -64,9 +64,10 @@ public final class NavigationGlassClearance implements AutoCloseable {
         for(View node:inventory) {
             if(!(node instanceof ViewGroup) || !(node.getParent() instanceof RelativeLayout) || !within(node,root))continue;
             RelativeLayout parent=(RelativeLayout)node.getParent();
-            if(parent.getId()!=PARENT || !(node.getLayoutParams() instanceof RelativeLayout.LayoutParams))continue;
-            boolean carrier=node.getId()==CARRIER;
-            boolean legacy=node.getId()==RIGHT && legacyShape(node);
+            if(HomeUiHostContract.originalId(parent)!=PARENT || !(node.getLayoutParams() instanceof RelativeLayout.LayoutParams))continue;
+            int nodeId=HomeUiHostContract.originalId(node);
+            boolean carrier=nodeId==CARRIER;
+            boolean legacy=nodeId==RIGHT && legacyShape(node);
             if(!carrier && !legacy)continue;
             Branch old=branches.get(node);
             if(old!=null && old.parent==parent && old.raw==node.getLayoutParams())next.put(node,old);
@@ -426,7 +427,7 @@ public final class NavigationGlassClearance implements AutoCloseable {
                         +";state_path="+statePath(view);
                 int depth=0;
                 for(View page=view;page!=null && depth++<40;page=page.getParent() instanceof View?(View)page.getParent():null) {
-                    if(page.getId()==PARENT && page instanceof RelativeLayout) {
+                    if(HomeUiHostContract.originalId(page)==PARENT && page instanceof RelativeLayout) {
                         fallbackDetail+=";page="+Integer.toHexString(System.identityHashCode(page))+";page_bounds="+bounds(page);break;
                     }
                     if(page==root)break;
@@ -440,7 +441,8 @@ public final class NavigationGlassClearance implements AutoCloseable {
     }
     private String statePath(View view) {
         StringBuilder result=new StringBuilder();int depth=0;
-        boolean danmaku=view.getId()==DANMAKU_ICON || view.getId()==DANMAKU_FRAME;
+        int id=HomeUiHostContract.originalId(view);
+        boolean danmaku=id==DANMAKU_ICON || id==DANMAKU_FRAME;
         for(View current=view;current!=null && depth<5;depth++) {
             if(depth>0)result.append('>');
             android.view.animation.Animation animation=current.getAnimation();
@@ -499,7 +501,7 @@ public final class NavigationGlassClearance implements AutoCloseable {
         }
         @android.annotation.SuppressLint("ResourceType") // Exact Pro ID belongs to verified host 41.0.0, not module R.
         static boolean matches(View view) {
-            return view.getId()==0x7f0a93b7
+            return HomeUiHostContract.originalId(view)==0x7f0a93b7
                     && LiquidGlassTargets.hasClass(view,"com.ss.android.ugc.aweme.o.seekbar.views.seekbar.ProSeekBarView")
                     && view.getParent() instanceof ViewGroup
                     && LiquidGlassTargets.hasClass((View)view.getParent(),"com.ss.android.ugc.aweme.o.seekbar.DProSeekBar")
@@ -647,7 +649,8 @@ public final class NavigationGlassClearance implements AutoCloseable {
             capacityNodes.clear();progressContent.clear();
             for(View node:affected)for(View observer:observed)if(within(node,observer)) {
                 capacityNodes.add(node);
-                if(observer.getId()==PROGRESS || observer.getId()==ABOVE)progressContent.add(node);
+                int id=HomeUiHostContract.originalId(observer);
+                if(id==PROGRESS || id==ABOVE)progressContent.add(node);
                 break;
             }
         }
@@ -660,11 +663,14 @@ public final class NavigationGlassClearance implements AutoCloseable {
             List<View> roots=new ArrayList<>();roots.add(owner);
             if(carrier) {
                 for(int i=0;i<owner.getChildCount();i++) {
-                    View child=owner.getChildAt(i);if(child.getId()==PROGRESS || child.getId()==ABOVE)observed.add(child);
+                    View child=owner.getChildAt(i);
+                    int id=HomeUiHostContract.originalId(child);
+                    if(id==PROGRESS || id==ABOVE)observed.add(child);
                 }
                 for(View sibling:siblings.values())if(sibling!=owner && reaches(sibling,owner.getId(),siblings)) {
                     roots.add(sibling);
-                    if(sibling.getId()==METADATA || sibling.getId()==RIGHT)observed.add(sibling);
+                    int id=HomeUiHostContract.originalId(sibling);
+                    if(id==METADATA || id==RIGHT)observed.add(sibling);
                 }
             }else observed.add(owner);
             for(View node:inventory) {
@@ -701,7 +707,8 @@ public final class NavigationGlassClearance implements AutoCloseable {
                 if(view.getLayoutParams()!=null && view.getLayoutParams().height==ViewGroup.LayoutParams.MATCH_PARENT){unknownBounds=true;unknownView=view;continue;}
                 RectF box=bounds(view);
                 if(!finite(box)){if(view.getWidth()>0 && view.getHeight()>0){unknownBounds=true;unknownView=view;}continue;}
-                if(view.getId()!=PROGRESS && view.getId()!=ABOVE && intersectsRoot(box)) {
+                int id=HomeUiHostContract.originalId(view);
+                if(id!=PROGRESS && id!=ABOVE && intersectsRoot(box)) {
                     box.offset(0,shift);boxes.add(box);
                 }
             }
@@ -787,7 +794,8 @@ public final class NavigationGlassClearance implements AutoCloseable {
         for(int i=0;i<2;i++) {
             View child=view.getChildAt(i);
             if(!(child.getLayoutParams() instanceof ViewGroup.MarginLayoutParams))return false;
-            progress|=child.getId()==PROGRESS;above|=child.getId()==ABOVE;
+            int id=HomeUiHostContract.originalId(child);
+            progress|=id==PROGRESS;above|=id==ABOVE;
         }
         return progress && above;
     }
@@ -829,13 +837,14 @@ public final class NavigationGlassClearance implements AutoCloseable {
         View icon=view;
         View frame=null;
         boolean clipTarget=view instanceof FrameLayout && view.getClass().getName().equals(DANMAKU_CLIP);
-        if(view.getId()==DANMAKU_ICON && view.getParent() instanceof FrameLayout) {
+        int id=HomeUiHostContract.originalId(view);
+        if(id==DANMAKU_ICON && view.getParent() instanceof FrameLayout) {
             frame=(View)view.getParent();
-        }else if(view.getId()==DANMAKU_FRAME && view.getClass()==FrameLayout.class) {
+        }else if(id==DANMAKU_FRAME && view.getClass()==FrameLayout.class) {
             frame=view;
         }else if(clipTarget) {
             FrameLayout group=(FrameLayout)view;
-            for(int i=0;i<group.getChildCount();i++)if(group.getChildAt(i).getId()==DANMAKU_FRAME) {
+            for(int i=0;i<group.getChildCount();i++)if(HomeUiHostContract.originalId(group.getChildAt(i))==DANMAKU_FRAME) {
                 if(frame!=null)return null;
                 frame=group.getChildAt(i);
             }
@@ -843,7 +852,7 @@ public final class NavigationGlassClearance implements AutoCloseable {
         if(frame==null || frame.getClass()!=FrameLayout.class)return null;
         FrameLayout group=(FrameLayout)frame;
         icon=null;
-        for(int i=0;i<group.getChildCount();i++)if(group.getChildAt(i).getId()==DANMAKU_ICON) {
+        for(int i=0;i<group.getChildCount();i++)if(HomeUiHostContract.originalId(group.getChildAt(i))==DANMAKU_ICON) {
             if(icon!=null)return null;
             icon=group.getChildAt(i);
         }
@@ -851,7 +860,7 @@ public final class NavigationGlassClearance implements AutoCloseable {
                 || !attachedForBounds(icon) || icon.hasTransientState() || icon.getAnimation()!=null
                 || !icon.getMatrix().isIdentity() || icon.getRotationX()!=0 || icon.getRotationY()!=0
                 || !(icon.getLayoutParams() instanceof FrameLayout.LayoutParams))return null;
-        if(frame.getClass()!=FrameLayout.class || frame.getId()!=DANMAKU_FRAME || !attachedForBounds(frame)
+        if(frame.getClass()!=FrameLayout.class || HomeUiHostContract.originalId(frame)!=DANMAKU_FRAME || !attachedForBounds(frame)
                 || !(frame.getParent() instanceof FrameLayout))return null;
         FrameLayout clip=(FrameLayout)frame.getParent();
         if(!clip.getClass().getName().equals(DANMAKU_CLIP) || (clipTarget && clip!=view)
@@ -908,16 +917,16 @@ public final class NavigationGlassClearance implements AutoCloseable {
             if(!stableUnlaidNode(view) || !(view.getParent() instanceof FrameLayout))return null;
             animation=(View)view.getParent();
         }
-        if(animation.getId()!=DIGG_ANIMATION || !animation.getClass().getName().equals("com.ss.android.ugc.aweme.feed.widget.DiggAnimationLayout")
+        if(HomeUiHostContract.originalId(animation)!=DIGG_ANIMATION || !animation.getClass().getName().equals("com.ss.android.ugc.aweme.feed.widget.DiggAnimationLayout")
                 || !stableUnlaidNode(animation)
                 || !(animation.getParent() instanceof FrameLayout))return null;
         View frame=(View)animation.getParent();
-        if(frame.getId()!=DIGG_FRAME || !frame.isLaidOut() || frame.isLayoutRequested()
+        if(HomeUiHostContract.originalId(frame)!=DIGG_FRAME || !frame.isLaidOut() || frame.isLayoutRequested()
                 || !(frame.getParent() instanceof LinearLayout))return null;
         View action=(View)frame.getParent();
-        if(action.getId()!=DIGG_ACTION || action.isLayoutRequested() || !(action.getParent() instanceof FrameLayout))return null;
+        if(HomeUiHostContract.originalId(action)!=DIGG_ACTION || action.isLayoutRequested() || !(action.getParent() instanceof FrameLayout))return null;
         FrameLayout clip=(FrameLayout)action.getParent();
-        if(clip.getId()!=DIGG_CLIP || clip.isLayoutRequested() || !clip.getClipChildren()
+        if(HomeUiHostContract.originalId(clip)!=DIGG_CLIP || clip.isLayoutRequested() || !clip.getClipChildren()
                 || !clip.getClass().getName().equals("com.bytedance.highperformanceview.hpview.HPFrameLayout"))return null;
         return bounds(action);
     }

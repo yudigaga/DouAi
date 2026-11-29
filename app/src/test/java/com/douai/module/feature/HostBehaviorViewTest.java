@@ -407,6 +407,40 @@ public final class HostBehaviorViewTest {
         } finally { hook.close(); }
     }
 
+    public static final class UpdateDisplayFixture {
+        public void show(Context context, boolean force, int source, String entry,
+                         Runnable onShow, Runnable onDismiss, Runnable fallback) { }
+    }
+
+    @Test public void douyin413CompletesOnlyTheDismissCallbackForOptionalUpdatePrompts() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        Context context = RuntimeEnvironment.getApplication();
+        Method display = UpdateDisplayFixture.class.getDeclaredMethod("show", Context.class,
+                boolean.class, int.class, String.class,
+                Runnable.class, Runnable.class, Runnable.class);
+        Harness harness = new Harness();
+        UpdateDisplayFixture owner = new UpdateDisplayFixture();
+        int[] dismissed = new int[1];
+        Runnable optionalDismiss = () -> dismissed[0]++;
+        Runnable unexpected = () -> { throw new AssertionError("Optional dismissal invoked the wrong callback"); };
+        try (HostBehaviorHooks hooks = HostBehaviorHooks.install(harness.framework,
+                report(Map.of("adv_ui_optional_update_display", display)),
+                getClass().getClassLoader(), null, new LocalOptions(Map.of("remove_update_dialog", true)), null)) {
+            assertTrue(hooks.supports("remove_update_dialog"));
+            harness.invoke(display, owner, context, false, 0, "startup", unexpected, optionalDismiss, unexpected);
+            assertEquals(1, dismissed[0]);
+            assertEquals(0, harness.proceeded);
+            harness.invoke(display, owner, context, true, 0, "startup", unexpected, unexpected, unexpected);
+            hooks.setOptions(new LocalOptions(Map.of("remove_update_dialog", false)));
+            harness.invoke(display, owner, context, false, 0, "startup", unexpected, unexpected, unexpected);
+            assertEquals(2, harness.proceeded);
+            assertEquals(1, dismissed[0]);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
     private static HostScanReport report(Map<String, Method> methods) {
         java.util.ArrayList<RuleScanResult> results = new java.util.ArrayList<>();
         for (Map.Entry<String, Method> entry : methods.entrySet()) {

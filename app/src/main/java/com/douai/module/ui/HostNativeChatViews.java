@@ -439,7 +439,7 @@ final class HostNativeChatViews {
         try {
             android.content.pm.ApplicationInfo info = context.getPackageManager().getApplicationInfo(HOST_PACKAGE, 0);
             HostAdaptation.Profile profile = com.douai.module.scan.HostApkProfile.read(new java.io.File(info.sourceDir));
-            if (profile == null) throw incompatible("当前官方聊天适配支持抖音 40.6.0 / 40.8.0（40809900）/ 41.0.0（41009900）");
+            if (profile == null) throw incompatible("当前支持抖音 40.6.0 / 40.8.0（40809900）/ 41.0.0（41009900）/ 41.3.0（41309900）");
             return profile;
         } catch (android.content.pm.PackageManager.NameNotFoundException | java.io.IOException failure) {
             throw new ReflectiveOperationException("无法读取抖音版本", failure);

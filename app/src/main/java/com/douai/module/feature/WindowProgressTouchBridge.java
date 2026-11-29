@@ -11,7 +11,7 @@ import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.WeakHashMap;
 
-/** Refreshes the verified 41.0.0 delegate and scopes optional gesture filtering to managed sliders. */
+/** Refreshes the verified host delegate and scopes optional gesture filtering to managed sliders. */
 final class WindowProgressTouchBridge {
     private static final HostReflectionCache ACCESS = new HostReflectionCache();
     private static final String DELEGATE = "com.ss.android.ugc.aweme.o.seekbar.views.touch.ProTouchDelegateFrameLayout";
@@ -45,11 +45,12 @@ final class WindowProgressTouchBridge {
             Object entries = read(manager, "LIZJ");
             if (!(entries instanceof Iterable<?>)) return unmapped(seekbar,windowRoot);
             Object match = null;
+            String componentClass = HomeUiHostContract.progressDelegateComponent();
             int count = 0;
             for (Object entry : (Iterable<?>) entries) {
                 if (++count > 256) return unmapped(seekbar,windowRoot);
                 Object component = read(entry, "a");
-                if (component == null || !component.getClass().getName().equals("X.1R6X")
+                if (component == null || !component.getClass().getName().equals(componentClass)
                         || read(component, "j") != seekbar) continue;
                 if (match != null && match != component) return unmapped(seekbar,windowRoot);
                 match = component;
@@ -58,7 +59,8 @@ final class WindowProgressTouchBridge {
             Field cached = ACCESS.field(match.getClass(), "g");
             Method getBounds = ACCESS.publicNoArgMethod(match.getClass(), "getDelegateBound");
             if (cached == null || getBounds == null) return unmapped(seekbar,windowRoot);
-            Class<?> refresher = Class.forName("X.1R6Y", false, match.getClass().getClassLoader());
+            Class<?> refresher = Class.forName(HomeUiHostContract.progressLayoutRefresher(), false,
+                    match.getClass().getClassLoader());
             Object handler = refresher.getConstructor(match.getClass()).newInstance(match);
             if (!(handler instanceof Runnable)) return null;
             Object nativeBounds;

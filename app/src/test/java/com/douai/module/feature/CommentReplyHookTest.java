@@ -1758,6 +1758,19 @@ public final class CommentReplyHookTest {
         assertEquals("failed", history().get(0).status);
     }
 
+    @Test public void textOnlyHostSkipsVoiceRepliesBeforeReadingTheInbox() {
+        sender.textOnly = true;
+        configure(LocalOptions.REPLY_VOICE, true);
+        open();
+        hook.requestScan();
+        processReplies();
+
+        assertTrue(source.baselines.isEmpty());
+        assertTrue(source.scans.isEmpty());
+        assertTrue(generator.ids.isEmpty());
+        assertTrue(sender.sent.isEmpty());
+    }
+
     @Test public void voiceSubmissionWithoutAnAcceptedCallbackStillCleansUpAfterTenMinutesWithoutResending() throws Exception {
         configure(LocalOptions.REPLY_VOICE, true);
         sender.outcome = "submitted";
@@ -2304,8 +2317,10 @@ public final class CommentReplyHookTest {
         final List<Runnable> delayed = new ArrayList<>();
         boolean delaySubmission;
         boolean omitAccepted;
+        boolean textOnly;
         String outcome = "sent";
         String publishedId = "";
+        @Override public boolean isTextOnly() { return textOnly; }
         @Override public void send(CommentReplyEvent event, String text, SpeechPreparation.Audio audio, BooleanSupplier valid,
                                    BooleanSupplier beforeSend, Runnable accepted, Consumer<String> result,
                                    Consumer<String> publishedCommentId) {

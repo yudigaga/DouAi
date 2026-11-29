@@ -21,6 +21,7 @@ import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SidebarSettings;
 import com.douai.module.config.LiquidGlassSettings;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -55,23 +56,31 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
         hooks = new BehaviorHookGroup("home_sidebar", log == null ? ignored -> { } : log);
     }
 
+    public static boolean supports(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+
     public static HomeSidebarModuleHook install(XposedInterface framework, ClassLoader loader, LocalOptions options,
             BiConsumer<Activity, String> launcher, Runnable closeSidebar, Consumer<String> log) throws Exception {
         if (framework == null || loader == null || launcher == null) throw new IllegalArgumentException("Home sidebar bindings are required");
-        Class<?> moduleType = type(loader, "X.1ZZT");
-        Class<?> registryType = type(loader, "X.1Zan");
-        Class<?> homeRegistry = type(loader, "X.1ZZf");
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (!supports(profile)) throw new IllegalStateException("Home sidebar sections have no contract for the host profile");
+        boolean douyin413 = profile == HostAdaptation.PROFILE_413;
+        Class<?> moduleType = type(loader, douyin413 ? "X.0m9G" : "X.1ZZT");
+        Class<?> registryType = type(loader, douyin413 ? "X.0m7Y" : "X.1Zan");
+        Class<?> homeRegistry = type(loader, douyin413 ? "X.0m8V" : "X.1ZZf");
         if (!registryType.isAssignableFrom(homeRegistry)) throw new IllegalStateException("Home sidebar registry changed");
         Method moduleId = method(moduleType, "LIZLLL", String.class);
-        CacheAccess cache = new CacheAccess(loader, registryType, moduleType, moduleId);
+        CacheAccess cache = new CacheAccess(loader, registryType, moduleType, moduleId, profile);
         Class<?> legacy = type(loader, "com.ss.android.ugc.aweme.sidebar.panel.home.HomeSideBarFragmentV2");
         Class<?> combined = type(loader, "com.ss.android.ugc.aweme.sidebar.panel.combine.HomeSideBarLogicManager");
         Class<?> viewModel = type(loader, "com.ss.android.ugc.aweme.sidebar.core.viewmodel.HomeSideBarContainerViewModel");
+        String darkName = douyin413 ? "YF" : "cE";
         OwnerAccess[] accesses = {
-                new OwnerAccess(legacy, "jM", "onPageSelected", int.class, "D", "w", "y", homeRegistry, viewModel,
-                        moduleType, null),
+                new OwnerAccess(legacy, douyin413 ? "VJ" : "jM", "onPageSelected", int.class, "D", "w", "y",
+                        homeRegistry, viewModel, moduleType, null, darkName),
                 new OwnerAccess(combined, "LIZ", "LJJI", String.class, "j", "d", "f", homeRegistry, viewModel,
-                        moduleType, "U")
+                        moduleType, "U", darkName)
         };
         HomeSidebarModuleHook feature = new HomeSidebarModuleHook(options, launcher, closeSidebar, log);
         try {
@@ -275,7 +284,8 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
         Object tabs=cache.views.get(component);if(tabs instanceof Map<?,?>)views.addAll(((Map<?,?>)tabs).values());
         for(Object view:views) {
             if(!(view instanceof View))continue;
-            ViewGroup root=combined?cachedCombinedSectionRoot((View)view,list):cachedSectionRoot((View)view,list);
+            ViewGroup root = combined ? cachedCombinedSectionRoot((View) view, list)
+                    : cachedSectionRoot((View) view, list, cache.profile);
             if(root!=null && java.util.Objects.equals(root.getTag(),cache.moduleKind.invoke(dto)))roots.add(root);
         }
         return true;
@@ -292,10 +302,12 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
 
     /** Only the native grid under this owner's direct module child can establish cached identity. */
     @SuppressLint("ResourceType") // ID belongs to the verified host APK, not module resources.
-    static ViewGroup cachedSectionRoot(View cell, ViewGroup list) {
+    static ViewGroup cachedSectionRoot(View cell, ViewGroup list, HostAdaptation.Profile profile) {
+        if (!supports(profile)) return null;
+        int gridId = profile == HostAdaptation.PROFILE_413 ? 0x7f0a1a35 : 0x7f0a1a98;
         View current = cell;
         for (int depth = 0; current != null && depth < 12 && current != list; depth++) {
-            if (current.getId() == 0x7f0a1a98 && current.getParent() instanceof ViewGroup) {
+            if (current.getId() == gridId && current.getParent() instanceof ViewGroup) {
                 ViewGroup root = (ViewGroup) current.getParent();
                 if (root.getParent() == list) return root;
                 if (root.getParent() instanceof Section) {
@@ -444,13 +456,13 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
         final Field list, registry, viewModel, side;
         OwnerAccess(Class<?> owner, String buildName, String showName, Class<?> showArg,
                     String listName, String registryName, String viewModelName, Class<?> homeRegistry,
-                    Class<?> modelType, Class<?> moduleType, String sideName) throws Exception {
+                    Class<?> modelType, Class<?> moduleType, String sideName, String darkName) throws Exception {
             build = method(owner, buildName, ViewGroup.class, moduleType, ViewGroup.class);
             show = method(owner, showName, void.class, showArg);
             list = field(owner, listName, LinearLayout.class);
             registry = field(owner, registryName, homeRegistry);
             viewModel = field(owner, viewModelName, modelType);
-            isDark = method(modelType, "cE", boolean.class);
+            isDark = method(modelType, darkName, boolean.class);
             side = sideName == null ? null : field(owner, sideName, String.class);
         }
         boolean showsHome(Object owner) throws IllegalAccessException { return side == null || "left_sidebar".equals(side.get(owner)); }
@@ -462,16 +474,20 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
     }
 
     private static final class CacheAccess {
+        final HostAdaptation.Profile profile;
         final Class<?> componentType, combinedComponentType, itemType, notificationType;
         final Field readLock, entries, module, view, views, noticeRoot, combinedRegistry;
         final Method moduleId, moduleKind, moduleItems, businessType;
-        CacheAccess(ClassLoader loader, Class<?> registryType, Class<?> moduleType, Method moduleId) throws Exception {
+        CacheAccess(ClassLoader loader, Class<?> registryType, Class<?> moduleType, Method moduleId,
+                    HostAdaptation.Profile profile) throws Exception {
+            this.profile = profile;
+            boolean douyin413 = profile == HostAdaptation.PROFILE_413;
             componentType = type(loader, "com.ss.android.ugc.aweme.sidebar.component.BaseSideBarCellComponent");
             combinedComponentType = type(loader, "com.ss.android.ugc.aweme.sidebar.business.more.CombineCellComponent");
-            itemType = type(loader, "X.1ZZe");
+            itemType = type(loader, douyin413 ? "X.0m5L" : "X.1ZZe");
             notificationType = type(loader, "com.ss.android.ugc.aweme.sidebar.component.otherbusiness.msg.SideBarNotificationCellComponent");
             noticeRoot = field(notificationType, "s", ViewGroup.class);
-            combinedRegistry = field(combinedComponentType, "x", type(loader, "X.1ZZS"));
+            combinedRegistry = field(combinedComponentType, "x", type(loader, douyin413 ? "X.0m9E" : "X.1ZZS"));
             readLock = field(registryType, "b", java.util.concurrent.locks.ReentrantReadWriteLock.ReadLock.class);
             entries = field(registryType, "e", android.util.ArrayMap.class);
             module = field(componentType, "q", moduleType);

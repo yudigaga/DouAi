@@ -21,7 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** PROFILE_410: glass belongs to navigation; native controls may move without changing material. */
+/** Glass belongs to navigation; native controls may move without changing material. */
 final class LiquidGlassTargets {
     static final int MAX_NODES=4096, MAX_TARGETS=192;
     private static final int MAX_MOTION_TARGETS=96;
@@ -107,7 +107,7 @@ final class LiquidGlassTargets {
     private static boolean motionGroup(View view) {
         if(floating(view))return true;
         if(!(view instanceof ViewGroup))return false;
-        int id=view.getId();
+        int id=HomeUiHostContract.originalId(view);
         return id==0x7f0a15bb && hasClass(view,"androidx.appcompat.widget.LinearLayoutCompat")
                 || id==0x7f0a3ffc && hasClass(view,"com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildFrameLayout")
                 || id==0x7f0a4000 && view instanceof android.widget.RelativeLayout;
@@ -233,7 +233,7 @@ final class LiquidGlassTargets {
 
     static boolean floating(View view) {
         return hasClass(view,"com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar")
-                || hasClass(view,"X.1JgG");
+                || HomeUiHostContract.isBottomNavigation(view);
     }
 
     static List<View> nodes(View root) {

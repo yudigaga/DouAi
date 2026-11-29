@@ -8,15 +8,17 @@ import android.widget.Toast;
 
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 import io.github.libxposed.api.XposedInterface;
@@ -29,7 +31,8 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
     private final Field audioField;
     private final Method modelCopy;
     private final Method attachmentCopy;
-    private final Constructor<?> audioConstructor;
+    private final NativeCommentAudioModel audioModel;
+    private final CommentRoute route;
     private final Consumer<String> log;
     private final ThreadLocal<Boolean> reentry = new ThreadLocal<>();
     private volatile Context context;
@@ -45,12 +48,19 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
     NativeCommentSpeechHook(Class<?> model, Class<?> attachment, Class<?> audio,
                                       Method modelCopy, Method attachmentCopy, LocalOptions options,
                                       Consumer<String> log) throws Exception {
+        this(model, attachment, audio, modelCopy, attachmentCopy, options, log, null);
+    }
+
+    private NativeCommentSpeechHook(Class<?> model, Class<?> attachment, Class<?> audio,
+                                    Method modelCopy, Method attachmentCopy, LocalOptions options,
+                                    Consumer<String> log, CommentRoute route) throws ReflectiveOperationException {
         this.attachmentField = HostTargets.field(model, "A");
         this.textField = HostTargets.field(model, "a");
         this.audioField = HostTargets.field(attachment, "audio");
         this.modelCopy = modelCopy;
         this.attachmentCopy = attachmentCopy;
-        this.audioConstructor = audio.getConstructor(java.io.File.class, List.class, Long.class);
+        this.audioModel = NativeCommentAudioModel.resolve(audio);
+        this.route = route;
         this.options = options;
         this.log = log;
     }
@@ -58,16 +68,32 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
     public static NativeCommentSpeechHook install(XposedInterface framework, HostScanReport report,
                                                     ClassLoader loader, LocalOptions options,
                                                     Consumer<String> log) throws Exception {
+        Class<?> model = HostTargets.type(report, "comment_publish_model", loader);
+        Class<?> attachment = HostTargets.type(report, "comment_attachment_model", loader);
+        Class<?> audio = HostTargets.type(report, "comment_audio_model", loader);
+        Method checked = HostTargets.method(report, "comment_publish_submit_checked", loader);
+        boolean host413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        CommentRoute route = null;
+        if (host413) {
+            if (Modifier.isStatic(checked.getModifiers()) || checked.getReturnType() != boolean.class
+                    || checked.getParameterCount() != 1 || checked.getParameterTypes()[0] != model
+                    || HostTargets.field(model, "A").getType() != attachment
+                    || HostTargets.field(attachment, "audio").getType() != audio) {
+                throw new IllegalStateException("Checked comment speech contract changed");
+            }
+            route = new CommentRoute(model, HostTargets.method(report, "media_account_service", loader),
+                    HostTargets.method(report, "media_current_user", loader));
+        }
         NativeCommentSpeechHook hook = new NativeCommentSpeechHook(
-                HostTargets.type(report, "comment_publish_model", loader),
-                HostTargets.type(report, "comment_attachment_model", loader),
-                HostTargets.type(report, "comment_audio_model", loader),
+                model, attachment, audio,
                 HostTargets.method(report, "comment_publish_model_copy", loader),
                 HostTargets.method(report, "comment_attachment_copy", loader),
-                options, log == null ? ignored -> { } : log);
+                options, log == null ? ignored -> { } : log, route);
         try {
-            for (String id : new String[]{"comment_publish_submit", "comment_publish_submit_checked"}) {
-                Method method = HostTargets.method(report, id, loader);
+            Method[] methods = host413 ? new Method[]{checked} : new Method[]{
+                    HostTargets.method(report, "comment_publish_submit", loader), checked};
+            for (Method method : methods) {
+                String id = method == checked ? "comment_publish_submit_checked" : "comment_publish_submit";
                 XposedInterface.HookHandle handle = framework.hook(method).setId("DouAi.CommentSpeech." + id)
                         .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                         .intercept(chain -> hook.intercept(chain, method));
@@ -134,6 +160,7 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
     }
 
     Object intercept(XposedInterface.Chain chain, Method submit) throws Throwable {
+        Object deferred = submit.getReturnType() == boolean.class ? Boolean.FALSE : null;
         LocalOptions current = options;
         if (closed || Boolean.TRUE.equals(reentry.get())) {
             return chain.proceed();
@@ -154,7 +181,7 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
                     if (!candidate.draft.equals(text)) continue;
                     candidate.cancel();
                     toast("无法核实评论目标，语音操作已取消，草稿已保留");
-                    return null;
+                    return deferred;
                 }
             }
             throw failure;
@@ -163,20 +190,20 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
             gesture.restoreAfterNativeClick();
             if (!speechEnabled(current, true) || !gesture.claim()) {
                 toast("此语音操作已处理或输入目标已变化，草稿已保留");
-                return null;
+                return deferred;
             }
         } else if (!current.enabled("comment_tts") || context == null) return chain.proceed();
-        if (!text.startsWith("#") || text.substring(1).trim().isEmpty()) return gesture == null ? chain.proceed() : null;
+        if (!text.startsWith("#") || text.substring(1).trim().isEmpty()) return gesture == null ? chain.proceed() : deferred;
         Object attachment = attachmentField.get(original);
         if (!isTextOnly(attachment, text)) {
             if (gesture == null) return chain.proceed();
             gesture.cancel();
             toast("请先清除图片、音频等附件，再长按发送语音；草稿已保留");
-            return null;
+            return deferred;
         }
         if (context == null) {
             if (gesture != null) gesture.cancel();
-            toast("评论语音入口未就绪，草稿已保留"); return null;
+            toast("评论语音入口未就绪，草稿已保留"); return deferred;
         }
         String speechText = text.substring(1).trim();
         DouAiLog.Operation trace = gesture == null ? DouAiLog.begin("comment_tts", "native_publish_action")
@@ -184,18 +211,26 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
         trace.stage("speech_prepare", "chars=" + speechText.length() + ";attachment_text_only=true");
         Object model;
         Object copied;
+        CommentRoute.Identity identity;
         try {
+            identity = route == null ? null : route.identity(original);
             model = modelCopy.invoke(original);
             copied = attachmentCopy.invoke(attachment);
+            if (route != null) {
+                if (model == null || model == original || copied == null || copied == attachment) {
+                    throw new IllegalStateException("Comment copy is not detached");
+                }
+                route.preserve(original, model);
+            }
             attachmentField.set(model, copied);
         } catch (ReflectiveOperationException | RuntimeException failure) {
             trace.error("copy_comment_model", failure);
             trace.finish(DouAiLog.Outcome.FAILED, "model_copy_failed", "native_submit_observed=false");
-            if (gesture == null) throw failure;
-            gesture.cancel();
+            if (gesture == null && route == null) throw failure;
+            if (gesture != null) gesture.cancel();
             safeLog("Long-press comment model rejected; exception=" + failure.getClass().getSimpleName());
             toast("评论语音入口异常，草稿已保留");
-            return null;
+            return deferred;
         }
         Object receiver = chain.getThisObject();
         synchronized (this) {
@@ -203,7 +238,7 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
                 trace.finish(DouAiLog.Outcome.SKIPPED, "speech_busy", "native_submit_observed=false");
                 if (gesture != null) gesture.cancel();
                 toast("语音正在生成，请稍候");
-                return null;
+                return deferred;
             }
             toast("正在生成评论语音");
             long epoch = generation;
@@ -234,8 +269,18 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
                 }
                 boolean nativeSubmitStarted = false;
                 try {
+                    if (route != null && (!identity.equals(route.identity(model))
+                            || !Objects.equals(text, textField.get(original))
+                            || attachmentField.get(original) != attachment
+                            || !isTextOnly(attachment, text)
+                            || !identity.equals(route.identity(original)))) {
+                        trace.finish(DouAiLog.Outcome.CANCELLED, "draft_or_target_changed", "native_submit_observed=false");
+                        if (gesture != null) gesture.cancel();
+                        toast("账号、评论目标或草稿已变化，已取消语音发送");
+                        return;
+                    }
                     trace.stage("speech_ready", "bytes=" + result.file.length() + ";duration_ms=" + result.durationMillis);
-                    Object audio = audioConstructor.newInstance(result.file, CommentAudioWaveform.nativeFallback(), result.durationMillis);
+                    Object audio = audioModel.create(result.file, CommentAudioWaveform.nativeFallback(), result.durationMillis);
                     audioField.set(copied, audio);
                     HostTargets.field(copied.getClass(), "text").set(copied, new SpannableStringBuilder());
                     textField.set(model, "");
@@ -256,11 +301,54 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
                     toast("评论语音提交失败，请重试");
                 } finally {
                     reentry.remove();
-                    new Handler(Looper.getMainLooper()).postDelayed(result.file::delete, 600_000);
+                    if (nativeSubmitStarted) new Handler(Looper.getMainLooper()).postDelayed(result.file::delete, 600_000);
+                    else result.file.delete();
                 }
             }); }).run();
         }
-        return null;
+        return deferred;
+    }
+
+    private static final class CommentRoute {
+        private final Field work, reply, group, service, cid;
+        private final List<Field> fields;
+        private final Method accountService, currentUser;
+
+        CommentRoute(Class<?> model, Method accountService, Method currentUser) throws NoSuchFieldException {
+            this.accountService = accountService;
+            this.currentUser = currentUser;
+            work = HostTargets.field(model, "y");
+            reply = HostTargets.field(model, "p");
+            group = HostTargets.field(work.getType(), "groupId");
+            service = HostTargets.field(work.getType(), "serviceId");
+            cid = HostTargets.field(reply.getType(), "cid");
+            // The host's LIZ copy omits these fields read by checked submit and request construction.
+            fields = List.of(work, reply, HostTargets.field(model, "q"), HostTargets.field(model, "r"),
+                    HostTargets.field(model, "E"), HostTargets.field(model, "v"), HostTargets.field(model, "k"));
+        }
+
+        void preserve(Object original, Object copy) throws IllegalAccessException {
+            for (Field field : fields) field.set(copy, field.get(original));
+        }
+
+        Identity identity(Object model) throws ReflectiveOperationException {
+            Object user = currentUser.invoke(accountService.invoke(null));
+            Object uid = HostTargets.invoke(user, "getUid");
+            Object context = work.get(model);
+            Object target = reply.get(model);
+            Object workId = context == null ? null : group.get(context);
+            Object serviceId = context == null ? null : service.get(context);
+            Object targetId = target == null ? "" : cid.get(target);
+            if (!(uid instanceof String account) || account.isEmpty()
+                    || !(workId instanceof String video) || video.isEmpty()
+                    || serviceId != null && !(serviceId instanceof String) || !(targetId instanceof String comment)
+                    || target != null && comment.isEmpty()) {
+                throw new IllegalStateException("Missing native comment speech target");
+            }
+            return new Identity(account, video, (String) serviceId, comment);
+        }
+
+        private record Identity(String account, String work, String service, String reply) { }
     }
 
     static boolean isTextOnly(Object attachment, String text) {

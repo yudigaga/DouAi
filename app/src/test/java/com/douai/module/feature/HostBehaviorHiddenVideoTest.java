@@ -3,6 +3,7 @@ package com.douai.module.feature;
 import android.os.Bundle;
 
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostCandidate;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
@@ -97,6 +98,25 @@ public final class HostBehaviorHiddenVideoTest {
             Bundle diagnostic = new Bundle(); hooks.appendHiddenSkipDiagnostics(diagnostic);
             assertFalse(diagnostic.getBoolean("hidden_skip_installed"));
             assertFalse(diagnostic.getString("hidden_skip_failure", "").isEmpty());
+        }
+    }
+
+    @Test public void profile413LeavesTheHostsHiddenVideoRemovalPathInstalledOnlyByTheHost() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        Harness harness = new Harness();
+        HostScanReport targets = report(BasePanel.class.getMethod("deleteAweme", int.class, Object.class),
+                FullPanel.class.getMethod("deleteAweme", int.class, Object.class), legacy);
+        try (HostBehaviorHooks hooks = HostBehaviorHooks.installWithHiddenTaskContract(harness.framework,
+                targets, getClass().getClassLoader(), null,
+                new LocalOptions(Map.of("prevent_skip_hidden", true)), ignored -> { }, contract(legacy))) {
+            assertFalse(hooks.supports("prevent_skip_hidden"));
+            assertTrue(harness.interceptors.isEmpty());
+            Bundle diagnostic = new Bundle();
+            hooks.appendHiddenSkipDiagnostics(diagnostic);
+            assertEquals("", diagnostic.getString("hidden_skip_failure", ""));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
         }
     }
 

@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/assets/readme-banner.svg" alt="DouAi · 播放、内容与工具，各按你的习惯。" width="100%" />
+  <img src="assets/readme-banner.svg" alt="DouAi · 播放、内容与工具，各按你的习惯。" width="100%" />
 </p>
 
 # DouAi
 
-[下载正式版](https://github.com/yudigaga/DouAi/releases/latest) · [问题反馈](https://github.com/yudigaga/DouAi/issues) · [文档目录](docs/README.md)
+[下载正式版](https://github.com/yudigaga/DouAi/releases/latest) · [问题反馈](https://github.com/yudigaga/DouAi/issues)
 
 | 播放与手势 | 内容与下载 | AI 与数据 |
 | --- | --- | --- |
@@ -16,11 +16,11 @@
 
 DouAi 是面向抖音的增强模块，作者 **yudigaga**，使用 libxposed API 102。
 
-当前正式版：**0.3.1 / 202**。
+当前正式版：**0.3.10 / 211**。
 
-[下载 APK](https://github.com/yudigaga/DouAi/releases/download/v0.3.1/DouAi-0.3.1-release.apk) · [LSPosed 下载](https://github.com/Xposed-Modules-Repo/io.github.yudigaga.douai/releases/download/202-0.3.1/DouAi-0.3.1-release.apk)
+[下载 APK](https://github.com/yudigaga/DouAi/releases/download/v0.3.10/DouAi-0.3.10-release.apk) · [LSPosed 下载](https://github.com/Xposed-Modules-Repo/io.github.yudigaga.douai/releases/download/211-0.3.10/DouAi-0.3.10-release.apk)
 
-本版调整抖音 41 竖屏视频铺满后的原生边缘色带遮罩，改进侧栏与控件恢复，并完善九宫格双击点赞和导航图标。手动切页偶发短黑增加诊断。更新与验证范围见 [0.3.1 发布记录](docs/release-0.3.1.md)。
+适配抖音 41.3.0（内部构建 41309900），更新评论语音、播放画质、首页界面及原生会话相关适配。 变更和验证范围见 [0.3.10 发布记录](https://github.com/yudigaga/DouAi/releases/tag/v0.3.10)。
 
 ## 核心功能
 
@@ -44,6 +44,7 @@ DouAi 是面向抖音的增强模块，作者 **yudigaga**，使用 libxposed AP
 - 抖音 40.6.0 / 400601。
 - 抖音 40.8.0 / 400801，内部构建 40809900。
 - 抖音 41.0.0 / 410001，内部构建 41009900。
+- 抖音 41.3.0 / 410301，内部构建 41309900。功能覆盖以该版本的扫描诊断为准。
 
 同一 APK 内置上述版本的独立规则；其他版本或内部构建不保证兼容。
 
@@ -67,21 +68,15 @@ DouAi 是面向抖音的增强模块，作者 **yudigaga**，使用 libxposed AP
 
 本地分析记录默认关闭；日常采集和计算在本机完成，主动点击请求 AI 时才发送分析摘要。
 
-## 文档
+## 版本与帮助
 
-- [文档目录](docs/README.md)：查找功能说明与历史记录。
-- [完整帮助](docs/help.md)：设置入口和操作说明。
-- [0.3.1 发布记录](docs/release-0.3.1.md)：本版变化、下载及验证边界。
-- [构建与发布](docs/releasing.md)：构建方式、签名及发布状态。
-- [个人内容年志](docs/portrait-analysis.md)：统计口径、数据与解释边界。
-
-历史安装包见 [Releases](https://github.com/yudigaga/DouAi/releases)，历史说明保留在文档目录中。
+历史安装包和变更记录见 [Releases](https://github.com/yudigaga/DouAi/releases)。使用说明可在模块设置的「关于 → 帮助」离线查看。
 
 ## 赞助
 
 如果你喜欢 DouAi，欢迎请我喝杯咖啡 ☕，感谢支持！
 
-<img src="docs/assets/sponsor-wechat.png" alt="微信赞赏码" width="360" />
+<img src="assets/sponsor-wechat.png" alt="微信赞赏码" width="360" />
 
 ## 免责协议
 

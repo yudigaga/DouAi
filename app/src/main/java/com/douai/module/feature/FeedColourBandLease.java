@@ -12,21 +12,29 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 
 import androidx.annotation.RequiresApi;
+import com.douai.module.scan.HostAdaptation;
 
 import java.lang.ref.WeakReference;
 import java.util.function.BooleanSupplier;
 
-/** Owns only the temporary paint suppression of the verified 41.0.0 free-space colours. */
+/** Owns temporary paint suppression for verified host free-space colours. */
 final class FeedColourBandLease {
-    private static final int OVERLAY_ROOT=0x7f0a3ffa, COLOUR_CONTAINER=0x7f0a3fac;
     private static final int MAX_TRANSLATED_CHILDREN=8;
     private static final String OVERLAY_CLASS="com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout";
+    private final int overlayRoot;
+    private final int colourContainer;
     private WeakReference<View> hidden=new WeakReference<>(null);
     private WeakReference<ImageView> translatedTop=new WeakReference<>(null);
     private TopProof topProof;
     private TopWatch topWatch;
     private final float[] matrix=new float[9];
     private final Rect topVisible=new Rect(),cardVisible=new Rect();
+
+    FeedColourBandLease() {
+        boolean host413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        overlayRoot = host413 ? 0x7f0a3f3c : 0x7f0a3ffa;
+        colourContainer = host413 ? 0x7f0a3eed : 0x7f0a3fac;
+    }
 
     boolean sync(View card,int nativeWidth,boolean redundant) {
         return sync(card,nativeWidth,redundant,()->false);
@@ -36,7 +44,7 @@ final class FeedColourBandLease {
     boolean sync(View card,int nativeWidth,boolean redundant,BooleanSupplier fullCoverage) {
         if(Build.VERSION.SDK_INT<29){restore();return false;}
         if(!redundant){suspend();return false;}
-        View candidate=card.findViewById(COLOUR_CONTAINER);
+        View candidate=card.findViewById(colourContainer);
         if(!(candidate instanceof FrameLayout) || candidate.getClass()!=FrameLayout.class
                 || !(candidate.getParent() instanceof View)){restore();return false;}
         FrameLayout colours=(FrameLayout)candidate;
@@ -73,8 +81,8 @@ final class FeedColourBandLease {
         return changed;
     }
 
-    private static boolean isOverlay(View view) {
-        return view.getId()==OVERLAY_ROOT && OVERLAY_CLASS.equals(view.getClass().getName());
+    private boolean isOverlay(View view) {
+        return view.getId()==overlayRoot && OVERLAY_CLASS.equals(view.getClass().getName());
     }
 
     private void rememberTop(View card,FrameLayout colours,View parent,int nativeWidth) {
@@ -93,7 +101,7 @@ final class FeedColourBandLease {
 
     private ImageView verifiedTop(View card,FrameLayout colours,View parent,int nativeWidth) {
         TopProof proof=topProof;
-        if(proof==null || colours.getParent()!=parent || colours.getId()!=COLOUR_CONTAINER || !isOverlay(parent)
+        if(proof==null || colours.getParent()!=parent || colours.getId()!=colourContainer || !isOverlay(parent)
                 || !inCard(parent,card) || !colours.isShown() || colours.getHeight()<=0
                 || colours.getChildCount()>MAX_TRANSLATED_CHILDREN)return null;
         ImageView view=proof.view.get();

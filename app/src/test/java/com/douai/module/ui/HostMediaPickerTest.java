@@ -77,6 +77,23 @@ public final class HostMediaPickerTest {
         assertEquals("X.131D", activity.registry.intent.getSerializableExtra("extra_choose_parameters").getClass().getName());
     }
 
+    @Test public void douyin413AlbumUsesItsOwnLocalReturnParametersAndSourceUri() throws Exception {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        launch(true);
+        Object parameters = activity.registry.intent.getSerializableExtra("extra_choose_parameters");
+        assertEquals("X.10ZK", parameters.getClass().getName());
+        assertEquals(0x10, parameters.getClass().getField("a").getInt(parameters));
+        assertNull(parameters.getClass().getField("l").get(parameters));
+        assertFalse(parameters.getClass().getField("m").getBoolean(parameters));
+
+        Uri source = Uri.parse("content://media/external/video/media/41");
+        result(2012, media(true, "/future-cache/clip.mp4", source.toString()));
+        assertEquals(1, callbacks.get());
+        assertEquals(source, selected.get().get(0).uri);
+        assertFalse(HostMediaPicker.isPending(activity));
+        assertEquals(1, activity.registry.launches);
+    }
+
     @Test public void launchesTheOfficialImageAlbumWithFreshLocalReturnParameters() throws Exception {
         launch(false);
         assertTrue(HostMediaPicker.isPending(activity));

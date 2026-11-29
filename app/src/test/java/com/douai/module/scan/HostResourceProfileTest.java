@@ -8,6 +8,7 @@ public final class HostResourceProfileTest {
         assertEquals("A2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_406));
         assertEquals("A2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_408));
         assertEquals("B2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_410));
+        assertEquals("A2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_413));
         assertThrows(IllegalArgumentException.class, () -> HostResourceProfile.feedItemParamsField(null));
     }
 

@@ -27,6 +27,7 @@ import com.douai.module.feature.FollowListSnapshot;
 import com.douai.module.feature.NativeFollowLists;
 import com.douai.module.feature.NativeMessagingHooks;
 import com.douai.module.feature.ProfileListEntry;
+import com.douai.module.scan.HostAdaptation;
 
 import org.junit.After;
 import org.json.JSONArray;
@@ -447,6 +448,22 @@ public final class ModuleSettingsReferenceTest {
         toggle(comment, "语音评论").setChecked(true);
         assertTrue(store.getBoolean("comment_voice", false));
         assertTrue(store.getBoolean("reply_voice", false));
+    }
+
+    @Test public void douyin413KeepsTheSavedVoiceReplyChoice() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try {
+            store.values.put(LocalOptions.REPLY_VOICE, true);
+            View reply = openCategory("AUTO_REPLY");
+            Switch voice = toggle(reply, "语音回复");
+            assertTrue(voice.isChecked());
+            assertFalse(containsText(reply, "关闭此项可使用文字评论回复"));
+            voice.setChecked(false);
+            assertFalse(store.getBoolean(LocalOptions.REPLY_VOICE, true));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
     }
 
     @Test

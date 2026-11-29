@@ -3,16 +3,21 @@ package com.douai.module.feature;
 import android.content.Context;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.Looper;
+import android.view.View;
 
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -59,6 +64,10 @@ public final class CommentVoiceHook implements AutoCloseable {
                                             Consumer<String> log) throws Exception {
         CommentVoiceHook hook = new CommentVoiceHook(options, log == null ? ignored -> { } : log);
         try {
+            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+                hook.installRecordingPreview(framework, report, loader);
+                return hook;
+            }
             Method input = HostTargets.method(report, "comment_audio_upload", loader);
             Method path = HostTargets.method(report, "comment_uploader_path", loader);
             Method listener = HostTargets.method(report, "comment_uploader_listener", loader);
@@ -139,6 +148,53 @@ public final class CommentVoiceHook implements AutoCloseable {
             if (failure instanceof Exception) throw (Exception) failure;
             throw (Error) failure;
         }
+    }
+
+    private void installRecordingPreview(XposedInterface framework, HostScanReport report, ClassLoader loader)
+            throws Exception {
+        Method preview = HostTargets.method(report, "comment_voice_preview_recorded", loader);
+        Class<?> recording = HostTargets.type(report, "comment_voice_preview_model", loader);
+        if (Modifier.isStatic(preview.getModifiers()) || preview.getReturnType() != void.class
+                || preview.getParameterCount() != 1 || !preview.getParameterTypes()[0].isAssignableFrom(recording)) {
+            throw new NoSuchMethodException("Native comment recording preview contract changed");
+        }
+        Field view = HostTargets.field(preview.getDeclaringClass(), "t");
+        Field file = HostTargets.field(recording, "LIZIZ");
+        Field wave = HostTargets.field(recording, "LIZJ");
+        Field duration = HostTargets.field(recording, "LIZLLL");
+        if (view.getType() != View.class || file.getType() != File.class || wave.getType() != List.class
+                || duration.getType() != Long.class || file.getModifiers() != Modifier.PUBLIC
+                || wave.getModifiers() != Modifier.PUBLIC || duration.getModifiers() != Modifier.PUBLIC) {
+            throw new NoSuchFieldException("Native comment recording fields changed");
+        }
+        add(framework, preview, "Preview", chain -> {
+            Object event = chain.getArg(0);
+            Prepared replacement = prepared;
+            if (closed || !options.enabled("comment_voice_replace") || replacement == null
+                    || !replacement.file.isFile() || Looper.myLooper() != Looper.getMainLooper()
+                    || event == null || event.getClass() != recording) return chain.proceed();
+            Object anchor = view.get(chain.getThisObject());
+            File originalFile = (File) file.get(event);
+            if (!(anchor instanceof View editor) || !editor.isAttachedToWindow() || !editor.hasWindowFocus()
+                    || originalFile == null || !originalFile.isFile()
+                    || isSynthesizedAudio(originalFile.getAbsolutePath())) return chain.proceed();
+
+            Object originalWave = wave.get(event);
+            Object originalDuration = duration.get(event);
+            try {
+                file.set(event, replacement.file);
+                wave.set(event, CommentAudioWaveform.nativeFallback());
+                duration.set(event, replacement.durationMillis);
+                Object result = chain.proceed();
+                DouAiLog.event("comment_voice_replace", "preview", "recording_replaced",
+                        "duration_ms=" + replacement.durationMillis + ";publish_ack=false");
+                return result;
+            } finally {
+                file.set(event, originalFile);
+                wave.set(event, originalWave);
+                duration.set(event, originalDuration);
+            }
+        });
     }
 
     public void setContext(Context context) {

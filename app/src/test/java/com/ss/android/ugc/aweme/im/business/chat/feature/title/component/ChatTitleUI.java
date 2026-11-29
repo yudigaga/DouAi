@@ -8,6 +8,8 @@ import com.bytedance.ies.dmt.ui.widget.DmtTextView;
 public final class ChatTitleUI {
     public static int createCalls;
 
+    public static DmtTextView LJLIIIL(int id, Context context) { return (DmtTextView) LJLIIL(id, context); }
+
     public static TextView LJLIIL(int id, Context context) {
         createCalls++;
         TextView title = new DmtTextView(context);

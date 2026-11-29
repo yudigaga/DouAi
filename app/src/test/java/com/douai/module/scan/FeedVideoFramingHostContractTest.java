@@ -17,6 +17,44 @@ import static org.junit.Assume.assumeTrue;
 import static org.junit.Assert.*;
 
 public final class FeedVideoFramingHostContractTest {
+    @Test public void host413HasDistinctNativeBlackSpacesAndSelectedVideoRenderer() throws Exception {
+        String path = System.getenv("DOUAI_TEST_APK");
+        assumeTrue(path != null && new File(path).isFile());
+        assumeTrue(HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_413);
+        String feed = "Lcom/ss/android/ugc/aweme/feed/";
+        String view = "Landroid/view/View;";
+        String panel = feed + "panel/BaseListFragmentPanel;";
+        String bottom = feed + "ui/bottom/BottomSpace;";
+        String player = feed + "adapter/IFeedPlayerView;";
+        try (ZipFile apk = new ZipFile(path)) {
+            Method spaces = method(type(apk, 30, panel), "LLLJL");
+            assertEquals("V", spaces.getReturnType());
+            assertTrue(spaces.getParameterTypes().isEmpty());
+            assertTrue(fieldAccess(spaces, panel, "i", view, "IGET_OBJECT"));
+            assertTrue(fieldAccess(spaces, panel, "j", bottom, "IGET_OBJECT"));
+            assertTrue(calls(spaces, view, "setVisibility"));
+            assertTrue(calls(spaces, bottom, "LIZIZ"));
+            ClassDef bottomSpace = type(apk, 19, bottom);
+            Method visibility = method(bottomSpace, "LIZIZ");
+            assertEquals(java.util.List.of("I", "Ljava/lang/String;"), visibility.getParameterTypes());
+            assertEquals("V", visibility.getReturnType());
+            assertTrue(calls(visibility, view, "setVisibility"));
+            assertTrue(calls(method(bottomSpace, "setVisibility"), bottom, "LIZIZ"));
+
+            ClassDef holder = type(apk, 30, feed + "adapter/VideoViewHolder;");
+            var params = java.util.stream.StreamSupport.stream(holder.getFields().spliterator(), false)
+                    .filter(field -> field.getName().equals("A2")).findFirst().orElseThrow();
+            assertEquals(feed + "model/VideoItemParams;", params.getType());
+            assertEquals(player, method(holder, "getFeedPlayerView").getReturnType());
+            Method renderer = method(type(apk, 24, feed + "ui/FeedVideoPlayerView;"), "getVideoView");
+            assertEquals(view, renderer.getReturnType());
+            assertTrue(calls(renderer, "LX/0umc;", "getView"));
+            Method state = method(type(apk, 46, "LX/1agb;"), "LJJIJIIJIL");
+            assertEquals(java.util.List.of("Ljava/lang/String;", "Z"), state.getParameterTypes());
+            assertEquals("V", state.getReturnType());
+        }
+    }
+
     @Test public void ordinaryFeedAdaptsTheSurfaceReturnedByThePlayerAndReadsEncodedVideoDimensions() throws Exception {
         String path=System.getenv("DOUAI_TEST_APK"); assumeTrue(path!=null && new File(path).isFile());
         assumeTrue(HostApkTestProfile.is410(new File(path)));
@@ -79,6 +117,39 @@ public final class FeedVideoFramingHostContractTest {
             }
         }
     }
+
+    @Test public void host413BuildsSeparateNativeColourBandsInItsDedicatedOverlay() throws Exception {
+        String path = System.getenv("DOUAI_TEST_APK");
+        assumeTrue(path != null && new File(path).isFile());
+        assumeTrue(HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_413);
+        String feed = "Lcom/ss/android/ugc/aweme/feed/";
+        String view = "Landroid/view/View;";
+        String group = "Landroid/view/ViewGroup;";
+        String image = "Landroid/widget/ImageView;";
+        String presenter = feed + "quick/presenter/FeedFreeSpaceColouringPresenter;";
+        String colouring = feed + "ui/colouring/VerticalVideoColouring;";
+        try (ZipFile apk = new ZipFile(path)) {
+            Method overlay = method(type(apk, 23, "LX/055J;"), "LIZ");
+            assertTrue(creates(overlay, "Lcom/ss/android/ugc/aweme/view/MeasureOnceCheckDrawChildRelativeLayout;"));
+            assertTrue(literal(overlay, 0x7f0a3f3c));
+            assertTrue(literal(overlay, 0x7f0a3eed));
+            Method inflate = method(type(apk, 23, "LY/AgS546S0000000_2;"), "inflate$6");
+            assertTrue(creates(inflate, "Landroid/widget/FrameLayout;"));
+            assertTrue(literal(inflate, 0x7f0a3eed));
+            Method bind = method(type(apk, 30, feed + "quick/uimodule/FeedRootModule;"), "LJIIIZ");
+            assertTrue(literal(bind, 0x7f0a3eed));
+            assertTrue(fieldAccess(bind, presenter, "coverContainer", group, "IPUT_OBJECT"));
+            ClassDef painter = type(apk, 21, colouring);
+            for (String[] edge : new String[][]{{"LIZLLL", "getTop"}, {"LIZJ", "getBottom"}}) {
+                Method paint = method(painter, edge[0]);
+                assertTrue(calls(paint, view, edge[1]));
+                assertTrue(creates(paint, image));
+                assertTrue(calls(paint, image, "setImageDrawable"));
+                assertTrue(calls(paint, group, "addView"));
+            }
+        }
+    }
+
     private static ClassDef type(ZipFile zip,int n,String name)throws Exception {
         try(var in=new BufferedInputStream(zip.getInputStream(zip.getEntry("classes"+n+".dex")))){
             for(ClassDef c:DexBackedDexFile.fromInputStream(Opcodes.getDefault(),in).getClasses())if(name.equals(c.getType()))return c;

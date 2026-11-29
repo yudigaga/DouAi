@@ -59,6 +59,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             send(event, text, audio, valid, beforeSend, accepted, result);
         }
         default boolean owns(Object model) { return false; }
+        default boolean isTextOnly() { return false; }
         @Override default void close() { }
     }
     interface Generator extends AutoCloseable {
@@ -191,6 +192,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                     publisher.sendReply(event, text, audio, valid, before, accepted, result, publishedCommentId);
                 }
                 @Override public boolean owns(Object model) { return publisher.ownsPublish(model); }
+                @Override public boolean isTextOnly() { return publisher.isTextOnly(); }
                 @Override public void close() { publisher.close(); }
             };
             LongSupplier account = () -> {
@@ -315,6 +317,11 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
 
     void requestScan() {
         if (!enabled() || !foreground) { DouAiLog.event("auto_comment_reply", "scan_eligibility", "disabled_or_background", "enabled=" + enabled() + ";foreground=" + foreground); return; }
+        if (options.enabled(LocalOptions.REPLY_VOICE) && sender.isTextOnly()) {
+            diagnostic = "当前抖音版本的评论自动回复仅支持文字";
+            DouAiLog.event("auto_comment_reply", "scan_eligibility", "voice_host_unavailable", "scan_started=false");
+            return;
+        }
         long account = account();
         if (account <= 0) { DouAiLog.event("auto_comment_reply", "scan_eligibility", "account_unavailable", "ready=false"); diagnostic = "等待登录"; return; }
         if (sessionAccount != account) {
@@ -483,6 +490,11 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 if (!valid(task)) { complete(task, "cancelled"); return; }
                 task.settings = options;
                 task.trace.configuration(task.settings.diagnosticRevision(), "live_at_generation");
+            }
+            if (task.settings.enabled(LocalOptions.REPLY_VOICE) && sender.isTextOnly()) {
+                task.stage = "speech";
+                fail(task, "当前抖音版本的评论自动回复仅支持文字");
+                return;
             }
             if ("ai".equals(task.settings.text("reply_mode", "fixed"))) {
                 task.stage = "media";

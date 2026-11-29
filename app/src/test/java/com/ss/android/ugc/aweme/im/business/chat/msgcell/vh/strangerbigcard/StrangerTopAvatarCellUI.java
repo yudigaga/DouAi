@@ -10,6 +10,7 @@ import com.ss.android.ugc.exview.ImAvatarImageView;
 
 /** Test representation of the host's pure large-avatar layout, without relationship binding. */
 public final class StrangerTopAvatarCellUI {
+    public View LJJ(Context context, ViewGroup parent) { return LJJIIJZLJL(context, parent); }
     public View LJJIIJ(Context context, ViewGroup parent) { return LJJIIJZLJL(context, parent); }
     public View LJJIIJZLJL(Context context, ViewGroup parent) {
         float density = context.getResources().getDisplayMetrics().density;

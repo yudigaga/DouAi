@@ -217,7 +217,8 @@ public final class HomeUiCustomization implements AutoCloseable {
                 if (key == null || !configured(key)) continue;
                 if(role==null && "feed_collect".equals(key)) {
                     ImageState previous=images.get(image);
-                    if(previous!=null && previous.owner==null && previous.originalId==0x7f0a2439 && "feed_collect".equals(previous.key)) {
+                    if(previous!=null && previous.owner==null && HomeUiHostContract.originalId(previous.originalId)==0x7f0a2439
+                            && "feed_collect".equals(previous.key)) {
                         previous.close();images.remove(image);continue;
                     }
                 }
@@ -307,6 +308,16 @@ public final class HomeUiCustomization implements AutoCloseable {
         List<TextView> result = new ArrayList<>();
         for (TextView label : foundLabels.keySet()) if (within(label, navigationOwner)) result.add(label);
         return Collections.unmodifiableList(result);
+    }
+
+    int nativeTopTitleSize(TextView title,int requestedPx) {
+        if(closed || requestedPx<0 || !HomeUiHostContract.is413())return requestedPx;
+        LabelState state=labels.get(title);
+        if(state==null || !state.top || !within(title,state.owner) || !within(state.owner,root))return requestedPx;
+        state.originalSize=requestedPx;
+        // The original delegate compares and writes whole pixels when its native measurement runs again.
+        state.appliedSize=state.desiredSize(true,hideLabels && state.asset!=null);
+        return (int)state.appliedSize;
     }
 
     public static List<Target> availableTargets() { return availableTargets(null); }
@@ -528,13 +539,19 @@ public final class HomeUiCustomization implements AutoCloseable {
             boolean changed=false;
             for (int i=0;i<4;i++) { applied[i]=i==1 && icon!=null?icon:original[i]; changed|=current[i]!=applied[i]; }
             if (changed) text.setCompoundDrawables(applied[0],applied[1],applied[2],applied[3]);
-            appliedSize=hide && next!=null?0:Math.min(originalSize,TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,top?14:11,text.getResources().getDisplayMetrics()));
+            appliedSize=desiredSize(top,hide && next!=null);
             if (Float.compare(text.getTextSize(),appliedSize)!=0) {text.setTextSize(TypedValue.COMPLEX_UNIT_PX,appliedSize);changed=true;}
             appliedPadding=icon==null?originalPadding:dp(text,3);
             if (text.getCompoundDrawablePadding()!=appliedPadding) {text.setCompoundDrawablePadding(appliedPadding);changed=true;}
             appliedFont=hide && next!=null?false:originalFont;
             if (text.getIncludeFontPadding()!=appliedFont) {text.setIncludeFontPadding(appliedFont);changed=true;}
             return changed;
+        }
+        float desiredSize(boolean top,boolean hidden) {
+            if(hidden)return 0;
+            float cap=TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,top?14:11,text.getResources().getDisplayMetrics());
+            float size=Math.min(originalSize,cap);
+            return top && HomeUiHostContract.is413()?(int)size:size;
         }
         @Override public void close() {
             Drawable[] current=text.getCompoundDrawables(); boolean changed=false;
@@ -605,7 +622,7 @@ public final class HomeUiCustomization implements AutoCloseable {
         Map<ViewGroup,List<NavigationState>> found=new IdentityHashMap<>();
         for(NavigationState state:navigation.values()) {
             state.group=null;
-            String type=hasClass(state.owner,TOP)?"com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar":"X.1JgG";
+            String type=hasClass(state.owner,TOP)?MAIN_TITLE_BAR:HomeUiHostContract.bottomNavigationClass();
             View ancestor=state.owner.getParent() instanceof View?(View)state.owner.getParent():null;
             for(int depth=0;ancestor!=null && depth<=64;depth++) {
                 if(ancestor instanceof ViewGroup && hasClass(ancestor,type)) {
@@ -728,7 +745,8 @@ public final class HomeUiCustomization implements AutoCloseable {
         List<TextView> result=new ArrayList<>();
         if(reported instanceof TextView && within((View)reported,owner))result.add((TextView)reported);
         if(bottom)for(int id:new int[]{0x7f0aaefe,0x7f0ab57a}) {
-            View known=owner.findViewById(id);if(known instanceof TextView && !result.contains(known))result.add((TextView)known);
+            View known=HomeUiHostContract.find(owner,id);
+            if(known instanceof TextView && !result.contains(known))result.add((TextView)known);
         }
         return result;
     }
@@ -746,9 +764,9 @@ public final class HomeUiCustomization implements AutoCloseable {
     /** Verified 41 zlo's existing vertical image/title branch; never create a second icon above k. */
     @android.annotation.SuppressLint("ResourceType") // Verified zlo image/title IDs belong to the host APK.
     private static ImageView nativeNavigationIcon(TextView title) {
-        if(title.getId()!=0x7f0ab57a || !(title.getParent() instanceof ViewGroup))return null;
-        ViewGroup parent=(ViewGroup)title.getParent();if(parent.getId()!=0x7f0ab579)return null;
-        View image=parent.findViewById(0x7f0ab578);
+        if(HomeUiHostContract.originalId(title)!=0x7f0ab57a || !(title.getParent() instanceof ViewGroup))return null;
+        ViewGroup parent=(ViewGroup)title.getParent();if(HomeUiHostContract.originalId(parent)!=0x7f0ab579)return null;
+        View image=HomeUiHostContract.find(parent,0x7f0ab578);
         return image instanceof ImageView && image.getParent()==parent?(ImageView)image:null;
     }
     private boolean configured(String key) { return icons.containsKey(key); }
@@ -807,7 +825,7 @@ public final class HomeUiCustomization implements AutoCloseable {
             Object content=getter.invoke(owner);
             if(!(content instanceof ImageView))return null;
             ImageView image=(ImageView)content;
-            return image.getId()==0x7f0abc18 && within(image,owner) && within(image,root)
+            return HomeUiHostContract.originalId(image)==0x7f0abc18 && within(image,owner) && within(image,root)
                     ?new TopCornerTarget("nav_top:"+identity,image):null;
         }catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable) {
             once("home_ui_customization: top_corner_contract_unavailable");return null;
@@ -815,21 +833,24 @@ public final class HomeUiCustomization implements AutoCloseable {
     }
     @android.annotation.SuppressLint("ResourceType") // Fixed artwork roles exist only in the verified direct-child pair.
     private IconState collectRole(ImageView image) {
-        if(image.getId()!=0x7f0a2010 && image.getId()!=0x7f0a2439)return null;
+        int id=HomeUiHostContract.originalId(image);
+        if(id!=0x7f0a2010 && id!=0x7f0a2439)return null;
         if(!within(image,root) || !(image.getParent() instanceof FrameLayout))return null;
         FrameLayout frame=(FrameLayout)image.getParent();
-        if(frame.getId()!=0x7f0a240b || !(frame.getParent() instanceof ViewGroup))return null;
+        if(HomeUiHostContract.originalId(frame)!=0x7f0a240b || !(frame.getParent() instanceof ViewGroup))return null;
         ViewGroup owner=(ViewGroup)frame.getParent();
-        if(!within(owner,root) || owner.getId()!=0x7f0a204e || !hasClass(owner,"androidx.constraintlayout.widget.ConstraintLayout"))return null;
+        if(!within(owner,root) || HomeUiHostContract.originalId(owner)!=0x7f0a204e
+                || !hasClass(owner,"androidx.constraintlayout.widget.ConstraintLayout"))return null;
         for(int i=0;i<owner.getChildCount();i++) {
             View child=owner.getChildAt(i);
-            if(child.getId()==0x7f0a240b && child!=frame)return null;
+            if(HomeUiHostContract.originalId(child)==0x7f0a240b && child!=frame)return null;
         }
         View selected=null,normal=null;
         for(int i=0;i<frame.getChildCount();i++) {
             View child=frame.getChildAt(i);
-            if(child.getId()==0x7f0a2010){if(selected!=null)return null;selected=child;}
-            if(child.getId()==0x7f0a2439){if(normal!=null)return null;normal=child;}
+            int childId=HomeUiHostContract.originalId(child);
+            if(childId==0x7f0a2010){if(selected!=null)return null;selected=child;}
+            if(childId==0x7f0a2439){if(normal!=null)return null;normal=child;}
         }
         if(!(selected instanceof ImageView) || !hasClass(selected,"com.airbnb.lottie.LottieAnimationView")
                 || !(normal instanceof ImageView) || hasClass(normal,"com.airbnb.lottie.LottieAnimationView"))return null;
@@ -837,20 +858,19 @@ public final class HomeUiCustomization implements AutoCloseable {
     }
     @android.annotation.SuppressLint("ResourceType") // IDs belong to the verified host APK, not module R.
     private static String feedImageKey(ImageView image) {
-        int id=image.getId();
-        if(id==View.NO_ID) {
+        if(image.getId()==View.NO_ID) {
             // In the host's grouped like layout the named ID belongs to the owner, not its artwork.
             if(!(image.getParent() instanceof FrameLayout))return null;
             FrameLayout owner=(FrameLayout)image.getParent();
-            if(owner.getId()!=0x7f0a30ca || !hasClass(owner,"com.ss.android.ugc.aweme.feed.widget.DiggAnimationLayout")
+            if(HomeUiHostContract.originalId(owner)!=0x7f0a30ca || !hasClass(owner,"com.ss.android.ugc.aweme.feed.widget.DiggAnimationLayout")
                     || !(owner.getParent() instanceof FrameLayout)
-                    || ((FrameLayout)owner.getParent()).getId()!=0x7f0a30d6)return null;
+                    || HomeUiHostContract.originalId((View)owner.getParent())!=0x7f0a30d6)return null;
             String type=image.getClass().getName();
             return "com.ss.android.ugc.aweme.feed.widget.DiggAnimationView".equals(type)
                     || "com.ss.android.ugc.aweme.feed.widget.DiggAnimationViewV2".equals(type)?"feed_like":null;
         }
-        // Verified 41.0.0 image children, not the containing action slots.
-        switch(id) {
+        // These IDs identify artwork children within the native action layouts.
+        switch(HomeUiHostContract.originalId(image)) {
             case 0x7f0a30ca:return "feed_like";
             case 0x7f0a254e:return "feed_comment";
             case 0x7f0a2010:return "feed_collect";

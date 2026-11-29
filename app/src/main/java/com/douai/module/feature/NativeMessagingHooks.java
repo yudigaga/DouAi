@@ -20,6 +20,7 @@ import com.douai.module.config.AutomationHistoryStore;
 import com.douai.module.config.AutomationHistoryStore.Reason;
 import com.douai.module.config.AutomationHistoryStore.Stage;
 import com.douai.module.config.SubmissionLedger;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import io.github.libxposed.api.XposedInterface;
 import org.json.JSONObject;
@@ -119,6 +120,7 @@ public final class NativeMessagingHooks implements AutoCloseable {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> entry) { return size() > 512; }
     };
     private final BehaviorHookGroup recall;
+    private volatile NativeRecall413 recall413;
     private final BehaviorHookGroup receive;
     private Method sdkUid;
     private Method sdkBean;
@@ -369,6 +371,8 @@ public final class NativeMessagingHooks implements AutoCloseable {
             if (invalidate) generation.incrementAndGet();
             if (mediaChanged) ai.clearHistory();
         }
+        NativeRecall413 localRecall = recall413;
+        if (localRecall != null && !value.enabled("prevent_message_recall")) localRecall.clear();
         if (invalidate) {
             cancelReplies();
             dispatcher.cancelKind(AutomationHistoryStore.REPLY);
@@ -456,6 +460,11 @@ public final class NativeMessagingHooks implements AutoCloseable {
 
     private void installRecall(XposedInterface framework, HostScanReport report, ClassLoader loader) {
         try {
+            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+                recall413 = NativeRecall413.install(framework, recall, report, loader, () -> options);
+                log.accept("Local recalled text display registered for 41.3");
+                return;
+            }
             Method update = HostTargets.method(report, "adv_im_db_update", loader);
             sdkUid = HostTargets.method(report, "adv_im_uid", loader);
             recall.add(framework, update, chain -> {
@@ -691,6 +700,11 @@ public final class NativeMessagingHooks implements AutoCloseable {
         if (incoming == null) {
             DouAiLog.event("auto_reply", "receipt_skipped", "policy", "source=" + source);
             safeLog("Automatic reply receipt skipped source=" + source + " reason=policy");
+            return;
+        }
+        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413
+                && current.enabled(LocalOptions.REPLY_VOICE) && audioSender == null) {
+            DouAiLog.event("auto_reply", "receipt_skipped", "voice_host_unavailable", "source=" + source);
             return;
         }
         String recipient = Long.toString(incoming.sender);
@@ -1623,6 +1637,8 @@ public final class NativeMessagingHooks implements AutoCloseable {
         if (ownsDispatcher) dispatcher.close();
         receive.close();
         recall.close();
+        NativeRecall413 localRecall = recall413;
+        if (localRecall != null) localRecall.clear();
         if (audioSender != null) audioSender.close();
         sdk = null;
         synchronized (CONTACTS_OWNER_LOCK) {

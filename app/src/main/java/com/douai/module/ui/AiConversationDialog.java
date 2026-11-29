@@ -38,6 +38,7 @@ public final class AiConversationDialog {
         }
         AiTestChatDialog dialog = null;
         try {
+            // Keep the complete module chat, including its Skill suggestions and draft editor.
             dialog = new AiTestChatDialog(activity, snapshot, true, true, nativeViews,
                     manualSearch(activity, store));
             dialog.enableSkills(AiSkills.Entry.CONTACT);
@@ -48,6 +49,7 @@ public final class AiConversationDialog {
                 edit(activity, store, snapshot);
             });
             dialog.show();
+            DouAiLog.event("ai_contacts", "native_views", "opened", "host_ui=true");
             return dialog;
         } catch (RuntimeException | LinkageError failure) {
             if (dialog != null) dialog.dismiss();

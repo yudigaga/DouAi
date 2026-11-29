@@ -29,12 +29,18 @@ public final class HomeSidebarGestureHook implements AutoCloseable {
         hooks = new BehaviorHookGroup("home_sidebar_gesture", log == null ? ignored -> { } : log);
     }
 
+    public static boolean supports(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+
     public static HomeSidebarGestureHook install(XposedInterface framework, ClassLoader loader,
             LocalOptions options, Consumer<String> log) throws Exception {
-        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_410) {
-            throw new IllegalStateException("Home sidebar gesture only covers the reviewed 41.0 host");
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (!supports(profile)) {
+            throw new IllegalStateException("Home sidebar gesture has no contract for the host profile");
         }
-        HomeSidebarGestureHook feature = new HomeSidebarGestureHook(new Bindings(loader), options, log);
+        HomeSidebarGestureHook feature = new HomeSidebarGestureHook(
+                new Bindings(loader, profile == HostAdaptation.PROFILE_413), options, log);
         try {
             // Read before the pager can pause the feed for its drawer. A touch inside the drawer must
             // not replace the earlier observation with the host's temporary paused state.
@@ -140,23 +146,24 @@ public final class HomeSidebarGestureHook implements AutoCloseable {
         final Method homeData, live, sideAbility, sideVisible, closeSidebar;
         final Field pagingEnabled, currentWork, photoPosition, images;
         final Object sidebar;
-        Bindings(ClassLoader loader) throws Exception {
+        Bindings(ClassLoader loader, boolean douyin413) throws Exception {
             Class<?> pager = type(loader, "com.ss.android.ugc.aweme.homepage.slide.pager.MainScrollableViewPager");
             Class<?> scrollable = type(loader, "com.ss.android.ugc.aweme.base.ui.ScrollableViewPager");
             activityType = type(loader, "androidx.fragment.app.FragmentActivity");
             awemeType = type(loader, "com.ss.android.ugc.aweme.feed.model.Aweme");
             Class<?> data = type(loader, "com.ss.android.ugc.aweme.homepage.api.data.HomePageDataViewModel");
             Class<?> proxy = type(loader, "com.ss.android.ugc.aweme.sidebar.HomeSideBarServiceProxy");
-            Class<?> side = type(loader, "X.1aOQ");
+            Class<?> side = type(loader, douyin413 ? "X.0lZg" : "X.1aOQ");
             dispatch=method(pager,"dispatchTouchEvent",boolean.class,MotionEvent.class);
-            area = method(pager, "LJLJJL", boolean.class, float.class, String.class);
+            area = method(pager, douyin413 ? "LJLJJLL" : "LJLJJL", boolean.class, float.class, String.class);
             childrenCanScroll = method(pager, "LJIILIIL", boolean.class, int.class, int.class, int.class, View.class, boolean.class);
-            bottomTab = method(pager, "LJLJJLL", String.class);
+            bottomTab = method(pager, douyin413 ? "LJLJL" : "LJLJJLL", String.class);
             topTab = method(pager, "getCurrentTopTabId", String.class);
-            mainPage = method(pager, "LJLL", boolean.class);
+            mainPage = method(pager, douyin413 ? "LJLLI" : "LJLL", boolean.class);
             sidebarAvailable = method(proxy, "isLeftSideBarPageInMain", boolean.class);
             sidebar = proxy.getField("INSTANCE").get(null);
-            homeData = method(type(loader, "X.0tvg"), "LIZ", data, activityType);
+            homeData = douyin413 ? method(data, "FF", data, activityType)
+                    : method(type(loader, "X.0tvg"), "LIZ", data, activityType);
             if (!Modifier.isStatic(homeData.getModifiers())) throw new NoSuchMethodException("Home data lookup is not static");
             pagingEnabled = field(scrollable, "m", boolean.class);
             currentWork = field(data, "j", awemeType);
@@ -164,9 +171,9 @@ public final class HomeSidebarGestureHook implements AutoCloseable {
             images = field(awemeType, "images", List.class);
             live = method(awemeType, "isLive", boolean.class);
             sideAbility = method(type(loader, "com.ss.android.ugc.aweme.ability.EzHomePage"), "LJ", side);
-            sideVisible = side.getMethod("Y1", String.class);
+            sideVisible = side.getMethod(douyin413 ? "H1" : "Y1", String.class);
             if (sideVisible.getReturnType() != boolean.class) throw new NoSuchMethodException("Sidebar visibility contract changed");
-            closeSidebar = side.getMethod("Z1", boolean.class);
+            closeSidebar = side.getMethod(douyin413 ? "I1" : "Z1", boolean.class);
             if (closeSidebar.getReturnType() != void.class) throw new NoSuchMethodException("Sidebar close contract changed");
         }
         private static Class<?> type(ClassLoader loader, String name) throws ClassNotFoundException { return Class.forName(name, false, loader); }

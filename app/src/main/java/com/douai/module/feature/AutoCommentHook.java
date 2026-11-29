@@ -295,6 +295,11 @@ public final class AutoCommentHook implements Application.ActivityLifecycleCallb
                 safeLog("Automatic comment skipped by author scope");
                 return;
             }
+            if (voice(task) && publisher.isTextOnly()) {
+                task.textFallback = true;
+                task.trace.stage("voice_fallback", "reason=host_audio_unavailable;selected_fallback=text");
+                safeLog("Automatic comment voice unavailable on this host; using the text fallback");
+            }
             task.trace.stage("queue_admitted", "target_ref=" + DouAiLog.reference(aid) + ";delay_seconds=" + options.integer("comment_delay_seconds", 3));
             task.trace.wrap(() -> queue.offer(identity, task, Math.max(2, Math.min(3600, options.integer("comment_delay_seconds", 3))) * 1000L)).run();
         } catch (ReflectiveOperationException | RuntimeException failure) {

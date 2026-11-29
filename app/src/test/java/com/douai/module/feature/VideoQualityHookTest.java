@@ -2,6 +2,7 @@ package com.douai.module.feature;
 
 import android.os.SystemClock;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -40,6 +41,14 @@ public final class VideoQualityHookTest {
         NativeGates.answer = false;
         NativeGates.playerCalls = 0;
         NativeGates.mp4Calls = 0;
+    }
+
+    @Test public void highestNativeQualitySupportsOnlyMappedHostBuilds() {
+        assertFalse(VideoQualityHook.supports(null));
+        assertFalse(VideoQualityHook.supports(HostAdaptation.PROFILE_406));
+        assertFalse(VideoQualityHook.supports(HostAdaptation.PROFILE_408));
+        assertTrue(VideoQualityHook.supports(HostAdaptation.PROFILE_410));
+        assertTrue(VideoQualityHook.supports(HostAdaptation.PROFILE_413));
     }
 
     @Test public void aMissingOptionKeepsNativeFactoryAndBackendAnswersAndNeverRequestsAQuality() throws Throwable {

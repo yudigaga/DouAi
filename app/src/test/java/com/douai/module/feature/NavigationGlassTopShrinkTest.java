@@ -17,6 +17,7 @@ import android.widget.RelativeLayout;
 import android.widget.TextView;
 import com.douai.module.config.HomeUiCustomizationSettings;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.tabstrip.container.MainTabStripNew;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.tabstrip.item.HomeTopTabItemViewNew.NativeThemeTop;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.tabstrip.scroll.MainTabStripScrollView;
@@ -100,6 +101,85 @@ public class NavigationGlassTopShrinkTest {
             assertEquals(12,host.scrollParams.leftMargin);assertEquals(12,host.scrollParams.rightMargin);
             s.restore();assertEquals(-1,s.ownerParams.width);assertEquals(44,s.centerParams.height);
         }
+    }
+
+    @Test public void douyin413CompactsItsRenumberedTitleBarAndPreservesNativeAnchors() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Scene scene = new Scene(-1, 44, true)) {
+            HostStrip strip = new HostStrip(scene, View.LAYOUT_DIRECTION_LTR, 12, 12);
+            use413Ids(scene, strip);
+            for (int i = 0; i < 4; i++) strip.tab("tab_" + i);
+
+            scene.start(false);
+            int original = scene.owner.getWidth();
+            assertTrue(scene.geometry.topCapacityDiagnostic().contains("result=accepted"));
+            try (NavigationItemVisibility hidden = new NavigationItemVisibility(scene.tabs.get(0).item)) {
+                hidden.hide();
+                scene.refresh();
+                assertTrue(scene.owner.getWidth() < original);
+                assertTrue(scene.geometry.topCapacityDiagnostic().contains("result=accepted"));
+                assertEquals("The LTR layout retains the anchor on the native More button",
+                        strip.more.getId(), strip.scrollParams.getRule(RelativeLayout.LEFT_OF));
+            }
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test public void douyin413KeepsTheCapsuleWhenTheHostRefreshesUncenteredScrollMargins() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Scene scene = new Scene(-1, 44, true)) {
+            HostStrip strip = new HostStrip(scene, View.LAYOUT_DIRECTION_LTR, 32, 40);
+            use413Ids(scene, strip);
+            strip.scrollParams.removeRule(RelativeLayout.CENTER_HORIZONTAL);
+            for (int index = 0; index < 4; index++) strip.tab("tab_" + index);
+            scene.start(false);
+            int compactWidth = scene.owner.getWidth();
+            assertEquals(232, compactWidth);
+
+            strip.scrollParams.setMarginStart(0);
+            strip.scrollParams.setMarginEnd(0);
+            strip.scrollParams.leftMargin = 0;
+            strip.scrollParams.rightMargin = 0;
+            ((View) strip.row.getParent()).requestLayout();
+            layout(scene.root);
+            scene.refresh();
+            scene.refresh();
+
+            assertTrue(scene.geometry.topCapacityDiagnostic(), scene.geometry.topCapacityDiagnostic().contains("result=accepted"));
+            assertEquals(compactWidth, scene.owner.getWidth());
+            assertEquals(32, strip.scrollParams.getMarginStart());
+            assertEquals(40, strip.scrollParams.getMarginEnd());
+            for (Tab tab : scene.tabs) {
+                assertFalse(Rect.intersects(bounds(scene.owner, tab.item), bounds(scene.owner, scene.menu)));
+                assertFalse(Rect.intersects(bounds(scene.owner, tab.item), bounds(scene.owner, scene.search)));
+            }
+            assertFalse(scene.geometry.refresh(scene.labels()));
+            scene.restore();
+            assertEquals(0, strip.scrollParams.getMarginStart());
+            assertEquals(0, strip.scrollParams.getMarginEnd());
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    private static void use413Ids(Scene scene, HostStrip strip) {
+        scene.owner.setId(0x7f0a27c4);
+        scene.center.setId(0x7f0abae9);
+        scene.menu.setId(0x7f0aba99);
+        scene.search.setId(0x7f0abac6);
+        strip.strip.setId(0x7f0a4e8e);
+        strip.strip.getChildAt(1).setId(0x7f0a4f8b);
+        strip.more.setId(0x7f0ad286);
+        strip.scrollParams.addRule(RelativeLayout.LEFT_OF, strip.more.getId());
+        strip.scrollParams.addRule(RelativeLayout.START_OF, strip.more.getId());
+        strip.row.setId(0x7f0a9d88);
+        FrameLayout indicator = (FrameLayout) strip.row.getChildAt(0);
+        indicator.setId(0x7f0ad325);
+        indicator.getChildAt(0).setId(0x7f0ad326);
+        indicator.getChildAt(1).setId(0x7f0ad327);
     }
 
     @Test public void host41SixControlsDoNotReserveFullScreenCenteringSpace() {

@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.widget.TextView;
 
 import com.douai.module.config.ExtendedSettings;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.ui.ModuleTheme;
 import com.google.gson.annotations.SerializedName;
 
@@ -41,9 +42,13 @@ public final class CommentToolsHookTest {
         groupRoot.addView(a);
         // The host's blockView is a separate FrameLayout; the action group lives under getView().
         groupRoot.addView(new android.widget.FrameLayout(activity));
-        assertNull(CommentToolsHook.actionList(groupRoot));
+        assertNull(CommentToolsHook.actionList(groupRoot, HostAdaptation.PROFILE_410));
         a.setId(0x7f0ad256);
-        assertSame(a,CommentToolsHook.actionList(groupRoot));
+        assertSame(a, CommentToolsHook.actionList(groupRoot, HostAdaptation.PROFILE_410));
+        assertNull(CommentToolsHook.actionList(groupRoot, HostAdaptation.PROFILE_413));
+        a.setId(0x7f0acff6);
+        assertNull(CommentToolsHook.actionList(groupRoot, HostAdaptation.PROFILE_410));
+        assertSame(a, CommentToolsHook.actionList(groupRoot, HostAdaptation.PROFILE_413));
         android.view.View nativeRow = new android.view.View(activity);
         int[] calls={0,0};
         nativeRow.setOnClickListener(v->calls[0]++);

@@ -139,6 +139,47 @@ public final class NativeAiConversationTest {
         }
     }
 
+    @Test public void douyin413OpensTheSavedContactWithNativeViewsAndLocalSkills() throws Exception {
+        dialog.dismiss();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        AiModelConfig contact = nativeContactConfiguration();
+        HostSettingsStore store = new HostSettingsStore(activity);
+        new AiModelSettings(List.of(contact), contact.id).save(store);
+        int creations = ChatTitleUI.createCalls;
+        int inflations = activity.hostInflations;
+
+        Dialog opened = AiConversationDialog.show(activity, store, contact);
+        assertNotNull(opened);
+        try {
+            WindowManager.LayoutParams attributes = opened.getWindow().getAttributes();
+            android.graphics.Rect bounds = activity.getWindowManager().getCurrentWindowMetrics().getBounds();
+            assertEquals(bounds.width(), attributes.width);
+            assertEquals(bounds.height(), attributes.height);
+            assertEquals(0, attributes.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            View conversation = opened.getWindow().getDecorView();
+            View content = conversation.findViewWithTag("ai.chat");
+            assertEquals(0x7f0a1f8c, content.getId());
+            assertEquals(inflations + 1, activity.hostInflations);
+            int initialPadding = content.getPaddingBottom();
+            WindowInsets keyboard = new WindowInsets.Builder()
+                    .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, 320))
+                    .setVisible(WindowInsets.Type.ime(), true).build();
+            conversation.dispatchApplyWindowInsets(keyboard);
+            int keyboardPadding = content.getPaddingBottom();
+            assertTrue(keyboardPadding > initialPadding);
+            conversation.dispatchApplyWindowInsets(keyboard);
+            assertEquals(keyboardPadding, content.getPaddingBottom());
+            EditText composer = conversation.findViewWithTag("ai.chat.input");
+            assertTrue(composer instanceof SearchableEditText);
+            assertEquals(0x7f0a7bf4, composer.getId());
+            assertEquals(creations + 1, ChatTitleUI.createCalls);
+            composer.setText("/");
+            assertNotNull(conversation.findViewWithTag("ai.chat.skill.摘要"));
+        } finally {
+            opened.dismiss();
+        }
+    }
+
     @Test public void contactImageSkillUsesTheNativeAssistantRow() throws Exception {
         SkillServices services = SkillServices.forContext(activity);
         services.authorize(services.find(SkillServices.MOCK_IMAGE), 0);
@@ -1088,11 +1129,12 @@ public final class NativeAiConversationTest {
 
         @Override public View inflate(int resource, ViewGroup parent, boolean attach) {
             if (resource != 0x7f0d194a && resource != 0x7f0d194b && resource != 0x7f0d194c
-                    && resource != 0x7f0d1954 && resource != 0x7f0d1955 && resource != 0x7f0d1956) {
+                    && resource != 0x7f0d1954 && resource != 0x7f0d1955 && resource != 0x7f0d1956
+                    && resource != 0x7f0d1912 && resource != 0x7f0d1913 && resource != 0x7f0d1914) {
                 return platform.inflate(resource, parent, attach);
             }
-            resource = HostResourceProfile.canonicalId(HostProfileFixture.profile(getContext()), resource);
-            if (resource != 0x7f0d194a && resource != 0x7f0d194b && resource != 0x7f0d194c)
+            int canonical = HostResourceProfile.canonicalId(HostProfileFixture.profile(getContext()), resource);
+            if (canonical != 0x7f0d194a && canonical != 0x7f0d194b && canonical != 0x7f0d194c)
                 return platform.inflate(resource, parent, attach);
             ((HostActivity) getContext()).hostInflations++;
             FrameLayout root = new FrameLayout(getContext());

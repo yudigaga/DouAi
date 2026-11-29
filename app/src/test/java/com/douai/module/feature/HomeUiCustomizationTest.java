@@ -22,6 +22,7 @@ import android.widget.TextView;
 import com.douai.module.config.HomeUiCustomizationSettings;
 import com.douai.module.config.HomeUiIconFixtures;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import com.ss.android.ugc.aweme.feed.widget.DiggAnimationLayout;
 import com.ss.android.ugc.aweme.feed.widget.DiggAnimationView;
 import com.ss.android.ugc.aweme.feed.widget.DiggAnimationViewV2;
@@ -237,6 +238,41 @@ public class HomeUiCustomizationTest {
             top.r.A.unavailable=true;top.r.selectionUnavailable=true;custom.sync();assertEquals(Color.GREEN,drawColor(title.getCompoundDrawables()[1]));
         } finally {root.getResources().getConfiguration().uiMode=originalMode;custom.close();a.finish();}
     }
+
+    @Test public void douyin413RoutesManagedNativeTitleSizeAndRestoresTheHostRequest() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root = new FrameLayout(activity);
+        TextView title = new TextView(activity);
+        title.setText("推荐");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_PX, 64);
+        root.addView(new NativeThemeTop(activity, title));
+        TextView unrelated = new TextView(activity);
+        root.addView(unrelated);
+        String icons = HomeUiCustomizationSettings.putIcons("{}", "nav_top:homepage_hot", fourIcons());
+        try {
+            try (HomeUiCustomization customization = new HomeUiCustomization(root, options(icons, false), null)) {
+                int cap = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, title.getResources().getDisplayMetrics());
+                assertEquals(cap, customization.nativeTopTitleSize(title, cap + 30));
+                assertEquals(cap + 30, customization.nativeTopTitleSize(unrelated, cap + 30));
+                title.setTextSize(TypedValue.COMPLEX_UNIT_PX, cap);
+                customization.sync();
+                assertEquals(cap, title.getTextSize(), 0f);
+
+                customization.setOptions(options(icons, true));
+                assertEquals(0, customization.nativeTopTitleSize(title, cap + 40));
+                title.setTextSize(TypedValue.COMPLEX_UNIT_PX, 0);
+                customization.sync();
+                assertEquals(0, title.getTextSize(), 0f);
+            }
+            int cap = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, title.getResources().getDisplayMetrics());
+            assertEquals(cap + 40, title.getTextSize(), 0f);
+        } finally {
+            activity.finish();
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
     @Test public void customPixelsIgnoreHostTintWhileNativeTintAlphaAndOtherDrawablesRemainOwnedByHost() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();FrameLayout root=new FrameLayout(a);
         BottomTab tab=new BottomTab(a,"homepage_home","首页");root.addView(tab);TextView title=tab.getTabTitle();
@@ -451,6 +487,54 @@ public class HomeUiCustomizationTest {
             assertEquals(View.VISIBLE,primary.getVisibility());assertEquals(View.GONE,branch.getVisibility());
         } finally {custom.close();a.finish();}
     }
+    @Test public void douyin413ReusesItsBottomImageAndDoesNotReplaceStaleFeedArtwork() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try {
+            FrameLayout root = new FrameLayout(activity);
+            BottomTab tab = new BottomTab(activity, "HOME", "首页");
+            root.addView(tab);
+            tab.getTabTitle().setVisibility(View.GONE);
+            android.widget.LinearLayout branch = new android.widget.LinearLayout(activity);
+            branch.setId(0x7f0ab3d8);
+            branch.setOrientation(android.widget.LinearLayout.VERTICAL);
+            ImageView image = new ImageView(activity);
+            image.setId(0x7f0ab3d7);
+            Drawable original = new ColorDrawable(Color.MAGENTA);
+            image.setImageDrawable(original);
+            branch.addView(image);
+            TextView label = new TextView(activity);
+            label.setId(0x7f0ab3da);
+            label.setText("首页");
+            branch.addView(label);
+            tab.addView(branch);
+            ImageView comment = new ImageView(activity);
+            comment.setId(0x7f0a24aa);
+            Drawable originalComment = new ColorDrawable(Color.RED);
+            comment.setImageDrawable(originalComment);
+            root.addView(comment);
+            ImageView stale = new ImageView(activity);
+            stale.setId(0x7f0a254e);
+            Drawable originalStale = new ColorDrawable(Color.YELLOW);
+            stale.setImageDrawable(originalStale);
+            root.addView(stale);
+
+            String json = icon(icon("{}", "nav_bottom:homepage_home", Color.BLUE), "feed_comment", Color.GREEN);
+            try (HomeUiCustomization custom = new HomeUiCustomization(root, options(json, false), null)) {
+                assertEquals(Color.BLUE, drawColor(image.getDrawable()));
+                assertNull(label.getCompoundDrawables()[1]);
+                assertEquals(Color.GREEN, drawColor(comment.getDrawable()));
+                assertSame(originalStale, stale.getDrawable());
+            }
+            assertSame(original, image.getDrawable());
+            assertSame(originalComment, comment.getDrawable());
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();
+        }
+    }
+
     @Test public void nativeDoubleLayerImageUsesItsVerifiedTitlesSelectionAcrossBothThemesRatherThanItsOwnFlags() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();FrameLayout root=new FrameLayout(a);
         OwnerSelectedTab tab=new OwnerSelectedTab(a);root.addView(tab);tab.getTabTitle().setId(0x7f0aaefe);tab.getTabTitle().setVisibility(View.GONE);
