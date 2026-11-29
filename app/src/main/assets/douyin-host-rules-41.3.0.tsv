@@ -198,3 +198,24 @@ adv_im_recall_read_main	message	method	LX/1bNr;		getMsg	(Ljava/lang/String;ZZ)Lc
 adv_im_recall_read_split	message	method	LX/1bNs;		getMsg	(Ljava/lang/String;ZZ)Lcom/bytedance/im/core/model/Message;								
 adv_im_recall_legacy_notice	message	method	Lcom/ss/android/ugc/aweme/im/business/chat/msgcell/common/content/onlymigration/recall/RecallCellUI;		LJJLIIIIJ	(Lcom/bytedance/im/core/model/Message;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;								
 adv_im_recall_modern_notice	message	method	Lcom/ss/android/ugc/aweme/im/business/chat/msgcell/common/content/recallcell/RecallTextCellUI;		LJIJJLI	(LX/1I3c;ILjava/util/List;)V								
+dm_speech_conversation	message_voice	method	Lcom/ss/android/ugc/aweme/im/sdk/chat/SessionInfo;		getConversationId	()Ljava/lang/String;								
+dm_speech_audio_destroy	message_voice	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/audio/logic/AudioLogic;		onDestroy	()V								
+dm_speech_private_session	message_voice	class	LX/1H84;										Ljava/lang/Long;|Ljava/lang/String;	avatarUid|shareUserId
+dm_speech_record_event	message_voice	method	LY/AsS3243S0100000_40;		LIZIZ	(LX/1HKQ;LX/1HJX;)V	im_feed_bottom_reply_bar|oAHC onRecordComplete, exists: 						I|Ljava/lang/Object;	$t|l0
+dm_speech_record_model	message_voice	class	LX/1HJX;										Ljava/io/File;|Ljava/lang/Long;|Ljava/util/List;	LIZ|LIZIZ|LIZJ
+dm_speech_record_state	message_voice	class	LX/1HKQ;											RECORD_START|RECORD_COMPLETE|RECORD_CANCEL
+portrait_comment_context_holder	comment_tts	class	Lcom/ss/android/ugc/aweme/comment/keyboard/refactor/BaseCmtInputModule;										LX/0foA;	e
+portrait_comment_editor_field	comment_tts	class	Lcom/ss/android/ugc/aweme/comment/keyboard/refactor/inputbar/edit/AbsInputBarEditModule;										Lcom/ss/android/ugc/aweme/comment/widget/CommentMentionEditText;	n
+comment_reply_own_fetch	comment_reply	method	LX/0zS4;		getMineComment	(JI)Lio/reactivex/Observable;								
+comment_reply_own_provider	comment_reply	class	LX/0zgm;											b
+comment_reply_own_response	comment_reply	class	Lcom/ss/android/ugc/aweme/socialnotice/bean/MineCommentResponse;											items|hasMore|minTime
+comment_reply_thread_fetch	comment_reply	method	LX/0fsC;		LJIJJ	(LX/0fVu;)Lbolts/Task;								
+comment_reply_thread_builder	comment_reply	class	LX/0fVv;											LIZ|LJII|LJIIIZ|LJIIJJI|LJIIJ|LJJII|LJJIII
+comment_reply_thread_request	comment_reply	class	LX/0fVu;											
+comment_reply_thread_response	comment_reply	class	Lcom/ss/android/ugc/aweme/comment/model/CommentItemList;											items|cursor|hasMore|mergeCursor
+comment_reply_task_wait	comment_reply	method	Lbolts/Task;		LJIJJ	(JLjava/util/concurrent/TimeUnit;)Z								
+comment_reply_task_result	comment_reply	method	Lbolts/Task;		getResult	()Ljava/lang/Object;								
+comment_reply_task_faulted	comment_reply	method	Lbolts/Task;		isFaulted	()Z								
+comment_reply_task_error	comment_reply	method	Lbolts/Task;		LJIIL	()Ljava/lang/Exception;								
+comment_reply_task_cancelled	comment_reply	method	Lbolts/Task;		isCancelled	()Z								
+adv_player_sdk_nominal_speed_adjustment	playback	method	LX/1VtS;		LJJIIJ	(F)F		Lcom/ss/android/ugc/playerkit/exp/PlayerSettingCenter;|Ljava/lang/Math;						

@@ -35,6 +35,21 @@ public final class LogRepairContractsTest {
         assertEquals(DouAiLog.configurationRevision(Collections.singletonMap("set", new java.util.LinkedHashSet<>(List.of("a", "b")))),
                 DouAiLog.configurationRevision(Collections.singletonMap("set", new java.util.LinkedHashSet<>(List.of("b", "a")))));
     }
+
+    @Test public void reusedDigestEncoderPreservesTheCompleteTypedUtf8Format() throws Exception {
+        String payload = "x".repeat(4095) + "😀汉字" + "y".repeat(4100) + '\ud800';
+        Map<String, Object> values = Map.of("value", payload, "enabled", true, "set", java.util.Set.of("β", "a"));
+        String session = new JSONObject(DouAiLog.manifest()).getString("session_id");
+        java.security.MessageDigest reference = java.security.MessageDigest.getInstance("SHA-256");
+        reference.update(session.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        for (String token : List.of("enabled", Boolean.class.getName(), "true", "set", "string_set:2", "a", "β",
+                "value", "string", payload)) {
+            reference.update((token.length() + ":" + token + ";").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        StringBuilder expected = new StringBuilder("cfg_");
+        for (byte value : reference.digest()) expected.append(String.format(java.util.Locale.ROOT, "%02x", value));
+        assertEquals(expected.toString(), DouAiLog.configurationRevision(values));
+    }
     @Test public void asyncTaskAndItsChildrenRetainTheirEffectiveConfigurationAcrossHotUpdate() throws Exception {
         capture(); String before = DouAiLog.configurationRevision(Collections.singletonMap("prompt", "old"));
         String after = DouAiLog.configurationRevision(Collections.singletonMap("prompt", "new"));

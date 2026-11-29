@@ -66,6 +66,29 @@ public final class ChatMediaLoaderTest {
         assertThrows(UnsupportedOperationException.class, () -> document.images.add(image(Color.RED)));
     }
 
+    @Test public void documentPreviewUsesABoundedTemporaryCopyOfTheSelectedLocalFile() throws Exception {
+        byte[] bytes = "笔记\njust a local fixture\n".getBytes(StandardCharsets.UTF_8);
+        File selected = writeFile("notes.md", bytes);
+        File temporary;
+        try (ChatMediaLoader.LocalDocumentPreview preview = ChatMediaLoader.stageDocumentPreview(context,
+                Uri.fromFile(selected))) {
+            assertEquals("notes.md", preview.name);
+            assertEquals("txt", preview.format);
+            temporary = preview.file;
+            assertTrue(temporary.getName().endsWith(".txt"));
+            assertNotEquals(selected, temporary);
+            assertArrayEquals(bytes, Files.readAllBytes(temporary.toPath()));
+        }
+        assertFalse(temporary.exists());
+        assertArrayEquals(bytes, Files.readAllBytes(selected.toPath()));
+
+        File tooLarge = writeFile("large.txt", new byte[1024 * 1024 + 1]);
+        assertThrows(IllegalArgumentException.class,
+                () -> ChatMediaLoader.stageDocumentPreview(context, Uri.fromFile(tooLarge)));
+        assertThrows(IllegalArgumentException.class,
+                () -> ChatMediaLoader.stageDocumentPreview(context, Uri.parse("https://example.test/notes.txt")));
+    }
+
     @Test public void attachmentEntryPointAllowsTextAtFullVisualBudgetAndBoundsImageInput() throws Exception {
         File text = writeFile("message.txt", "selected file text".getBytes(StandardCharsets.UTF_8));
         ChatMediaLoader.Document document = ChatMediaLoader.loadAttachment(context, Uri.fromFile(text),

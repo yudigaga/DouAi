@@ -2,6 +2,7 @@ package com.douai.module.ui;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.os.Handler;
 import android.view.View;
@@ -49,6 +50,7 @@ final class AiSkillVideoCards {
     private final Supplier<Activity> owner;
     private final Runnable notifyRows;
     private final Consumer<String> status;
+    private final boolean preferHostViewer;
 
     private final Runnable tick = this::refresh;
     private final Map<UUID, String> notes = new LinkedHashMap<>();
@@ -57,14 +59,14 @@ final class AiSkillVideoCards {
     private Work poll;
     private Work action;
     private AlertDialog confirmation;
-    private AiSkillVideoPreview player;
+    private Dialog player;
     private boolean loaded;
     private boolean foreground;
     private int nextIndex;
 
     AiSkillVideoCards(Context context, Handler main, ExecutorService worker, SkillVideoJobs jobs,
                       Supplier<SkillStore> store, Supplier<Activity> owner, Runnable notifyRows,
-                      Consumer<String> status) {
+                      Consumer<String> status, boolean preferHostViewer) {
         this.context = context;
         this.main = main;
         this.worker = worker;
@@ -73,6 +75,7 @@ final class AiSkillVideoCards {
         this.owner = owner;
         this.notifyRows = notifyRows;
         this.status = status;
+        this.preferHostViewer = preferHostViewer;
     }
 
     void watch(SkillVideoJobs.Scope scope, List<UUID> retainedIds) {
@@ -114,7 +117,7 @@ final class AiSkillVideoCards {
             open.dismiss();
         }
         if (player != null) {
-            AiSkillVideoPreview open = player;
+            Dialog open = player;
             player = null;
             open.dismiss();
         }
@@ -269,16 +272,38 @@ final class AiSkillVideoCards {
                 return;
             }
             if (player != null) player.dismiss();
-            AiSkillVideoPreview preview = new AiSkillVideoPreview(activity, file);
-            preview.setOnDismissListener(ignored -> { if (player == preview) player = null; });
-            player = preview;
-            try {
-                preview.show();
-            } catch (RuntimeException unavailable) {
-                player = null;
-                status.accept(PLAY_FAILED);
+            if (preferHostViewer) {
+                Watch openedIn = watch;
+                Dialog nativePreview = HostAiVideoViewer.create(activity, file, () -> main.post(() -> {
+                    if (player == null && watch == openedIn && currentOwner() == activity) {
+                        showModulePlayer(activity, file);
+                    }
+                }));
+                if (nativePreview != null && showPlayer(nativePreview)) return;
             }
+            showModulePlayer(activity, file);
         });
+    }
+
+    private void showModulePlayer(Activity activity, File file) {
+        try {
+            if (showPlayer(new AiSkillVideoPreview(activity, file))) return;
+        } catch (RuntimeException unavailable) {
+            // The owner window may have stopped before the preview was created.
+        }
+        status.accept(PLAY_FAILED);
+    }
+
+    private boolean showPlayer(Dialog preview) {
+        preview.setOnDismissListener(ignored -> { if (player == preview) player = null; });
+        player = preview;
+        try {
+            preview.show();
+            return true;
+        } catch (RuntimeException unavailable) {
+            player = null;
+            return false;
+        }
     }
 
     private void prepareCancel(SkillVideoJobs.Job job) {

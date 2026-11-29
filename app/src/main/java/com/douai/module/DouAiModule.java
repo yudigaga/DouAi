@@ -772,17 +772,18 @@ public final class DouAiModule extends XposedModule {
         }
         boolean initial = desiredConfigurationSnapshot == null;
         ConfigurationChanges changes = ConfigurationChanges.between(lastConfigurationValues, snapshot.values);
-        if (initial || !changes.isEmpty()) {
+        boolean changed = initial || !changes.isEmpty();
+        if (changed) {
             // These references express desired state, independently of each consumer's actual completion.
             desiredConfigurationSnapshot = snapshot;
             currentSettings = snapshot.features;
             extendedSettings = snapshot.extended;
             localOptions = snapshot.options;
             lastConfigurationValues = snapshot.values;
+            DouAiLog.configRevision("config_revision_pending");
         } else snapshot = desiredConfigurationSnapshot;
         configurationReadStatus = ConfigurationReadStatus.READY;
         configurationReadFailureClass = null;
-        DouAiLog.configRevision(DouAiLog.configurationRevision(snapshot.values));
         DouAiLog.Operation operation = DouAiLog.begin("configuration", initial ? "initial_snapshot" : "preference_publication");
         try {
             operation.stage("desired_snapshot_accepted", "initial=" + initial + ";key_count=" + snapshot.values.size());
@@ -797,7 +798,25 @@ public final class DouAiModule extends XposedModule {
             operation.error("publication_setup", failure);
             operation.finish(DouAiLog.Outcome.FAILED, "configuration_publication_unavailable", "desired_snapshot_retained=true");
             DouAiLog.failure("configuration", "publication_setup", failure);
+        } finally {
+            if (changed) enqueueDiagnosticRevision(snapshot);
         }
+    }
+
+    private void enqueueDiagnosticRevision(ConfigurationSnapshot snapshot) {
+        // Startup hooks can use committed settings before the diagnostics digest is available.
+        hostWorkQueue.submit(() -> {
+            if (desiredConfigurationSnapshot != snapshot) return;
+            String revision = snapshot.options.diagnosticRevision();
+            synchronized (this) {
+                if (desiredConfigurationSnapshot == snapshot) DouAiLog.configRevision(revision);
+            }
+        }).whenComplete((ignored, failure) -> {
+            if (failure == null) return;
+            synchronized (this) {
+                if (desiredConfigurationSnapshot == snapshot) DouAiLog.configRevision("config_revision_unavailable");
+            }
+        });
     }
 
     /** Rebind late-installed/replaced receivers without rereading mutable preferences or replaying successes. */
@@ -1581,7 +1600,8 @@ public final class DouAiModule extends XposedModule {
                 moduleLog(6, TAG, "Direct-message voice workflow failed: " + directMessageSpeechHookFailure);
             }
         }
-        if (hashLongPressVoiceHook == null && directMessageSpeechHook != null && nativeCommentSpeechHook != null) {
+        if (hashLongPressVoiceHook == null && nativeCommentSpeechHook != null
+                && (directMessageSpeechHook != null || hostProfile == HostAdaptation.PROFILE_413)) {
             HashLongPressVoiceHook candidate = null;
             try {
                 candidate = HashLongPressVoiceHook.install(hookFramework(), hostScanReport, hostClassLoader,
@@ -1720,9 +1740,17 @@ public final class DouAiModule extends XposedModule {
         snapshot.putBoolean("feature.comment_tts.installed", nativeCommentSpeechHook != null);
         snapshot.putString("feature.comment_tts.failure", nativeCommentSpeechHookFailure);
         snapshot.putBoolean("feature.recall_background.installed", recallHighlightHook != null && recallHighlightHook.isActive());
-        snapshot.putBoolean("feature.dm_speech.installed", directMessageSpeechHook != null);
+        DirectMessageSpeechHook directSpeech = directMessageSpeechHook;
+        snapshot.putBoolean("feature.dm_speech.installed", directSpeech != null);
+        snapshot.putBoolean("feature.dm_speech.tts_supported", directSpeech != null && directSpeech.supportsTextToSpeech());
+        if (directSpeech != null && !directSpeech.supportsTextToSpeech())
+            snapshot.putString("feature.dm_speech.dependency_state", "partial");
         snapshot.putString("feature.dm_speech.failure", directMessageSpeechHookFailure);
-        snapshot.putBoolean("feature.hash_long_press_voice.installed", hashLongPressVoiceHook != null);
+        HashLongPressVoiceHook hashSpeech = hashLongPressVoiceHook;
+        snapshot.putBoolean("feature.hash_long_press_voice.installed", hashSpeech != null);
+        snapshot.putBoolean("feature.hash_long_press_voice.message_supported", hashSpeech != null && hashSpeech.supportsMessageLongPress());
+        if (hashSpeech != null && !hashSpeech.supportsMessageLongPress())
+            snapshot.putString("feature.hash_long_press_voice.dependency_state", "partial");
         snapshot.putString("feature.hash_long_press_voice.failure", hashLongPressVoiceHookFailure);
         for (String key : new String[]{"toolbar_enabled", "long_press_action", "double_tap_action"}) {
             snapshot.putBoolean("feature." + key + ".installed",

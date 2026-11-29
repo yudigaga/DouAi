@@ -1650,6 +1650,8 @@ public final class ModuleSettingsScreen {
         List<String> availableActions = new ArrayList<>(reading41() ? allActions : allActions.subList(0, 8));
         if ("double_tap".equals(prefix)
                 && com.douai.module.scan.HostAdaptation.currentProfile() == com.douai.module.scan.HostAdaptation.PROFILE_413) {
+            availableActions.add("seek_back_10");
+            availableActions.add("seek_forward_10");
             availableActions.add("like");
         }
         String[] actionLabels = availableActions.stream()

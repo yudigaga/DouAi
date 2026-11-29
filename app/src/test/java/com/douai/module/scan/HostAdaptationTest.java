@@ -77,7 +77,10 @@ public final class HostAdaptationTest {
                     "adv_ui_splash_gate", "adv_ui_teen_guide", "adv_ui_optional_update_display",
                     "adv_ui_insert_recommend_push", "adv_ui_insert_rank_data", "adv_ui_insert_rank_panel",
                     "adv_im_local_recall", "adv_im_recall_update_main", "adv_im_recall_update_split",
-                    "adv_im_recall_legacy_notice", "adv_im_recall_modern_notice")));
+                    "adv_im_recall_legacy_notice", "adv_im_recall_modern_notice",
+                    "dm_speech_record_event", "dm_speech_private_session", "portrait_comment_context_holder",
+                    "comment_reply_own_fetch", "comment_reply_thread_fetch", "comment_reply_thread_builder",
+                    "adv_player_sdk_nominal_speed_adjustment")));
             assertFalse(ids.contains("adv_ui_hidden_recall_task"));
         }
     }

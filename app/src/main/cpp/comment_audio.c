@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <string.h>
 
 JNIEXPORT jobject JNICALL
 Java_com_douai_module_feature_NativeCommentAudioModel_create413(
@@ -21,4 +22,22 @@ Java_com_douai_module_feature_NativeCommentAudioModel_create413(
     (*env)->SetObjectField(env, audio, length, duration);
     (*env)->SetObjectField(env, audio, video_id, NULL);
     return audio;
+}
+
+JNIEXPORT jobject JNICALL
+Java_com_douai_module_feature_NativeCommentThreadBuilder_allocate413(
+        JNIEnv *env, jclass owner, jclass type) {
+    (void)owner;
+    if (type == NULL) return NULL;
+    jclass class_type = (*env)->GetObjectClass(env, type);
+    if (class_type == NULL) return NULL;
+    jmethodID get_name = (*env)->GetMethodID(env, class_type, "getName", "()Ljava/lang/String;");
+    if (get_name == NULL) return NULL;
+    jstring name = (jstring)(*env)->CallObjectMethod(env, type, get_name);
+    if (name == NULL || (*env)->ExceptionCheck(env)) return NULL;
+    const char *chars = (*env)->GetStringUTFChars(env, name, NULL);
+    if (chars == NULL) return NULL;
+    int matching_type = strcmp(chars, "X.0fVv") == 0;
+    (*env)->ReleaseStringUTFChars(env, name, chars);
+    return matching_type ? (*env)->AllocObject(env, type) : NULL;
 }

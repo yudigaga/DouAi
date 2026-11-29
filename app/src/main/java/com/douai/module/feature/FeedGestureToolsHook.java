@@ -263,9 +263,11 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             }
             hook.installDoubleTap(framework, report, loader);
             hook.installSpeed(framework, report, loader);
-            if (PlaybackBookmarks.enabled()) {
+            if (supportsGestureSeek(HostAdaptation.currentProfile(), "double_tap")) {
                 try { hook.positions = new PlaybackPositionAccess(report, loader); }
                 catch (Exception | LinkageError failure) { hook.safeLog("Playback position unavailable: " + failure.getClass().getSimpleName()); }
+            }
+            if (PlaybackBookmarks.enabled()) {
                 hook.installPlaybackExpansion(framework, report, loader);
                 PlaybackBookmarks.attach(hook.bookmarkNavigation);
                 currentTools = new WeakReference<>(hook);
@@ -552,17 +554,24 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         for (String id : ACTION_IDS) if (id.equals(action)) return action;
         return "none";
     }
+
+    public static boolean supportsGestureSeek(HostAdaptation.Profile profile, String prefix) {
+        return profile == HostAdaptation.PROFILE_410
+                || (profile == HostAdaptation.PROFILE_413 && "double_tap".equals(prefix));
+    }
+
     private String assignedAction(String prefix,int region) {
         return assignedAction(options,prefix,region);
     }
     private String assignedAction(LocalOptions current,String prefix,int region) {
         String action=regionAction(current,prefix,region);
+        if ("seek_back_10".equals(action) || "seek_forward_10".equals(action)) {
+            return positions != null && supportsGestureSeek(HostAdaptation.currentProfile(), prefix) ? action : "none";
+        }
         if ("double_tap".equals(prefix) && "like".equals(action)
                 && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) return action;
         if ((com.douai.module.config.SidebarSettings.isFeedAction(action)||"like".equals(action))
                 && !PlaybackBookmarks.enabled()) return "none";
-        if (("seek_back_10".equals(action)||"seek_forward_10".equals(action))
-                && (!PlaybackBookmarks.enabled()||positions==null)) return "none";
         return action;
     }
 
@@ -1251,7 +1260,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         try {
             Object work=awemeAccessor.invoke(holder);
             PlaybackPositionAccess.Snapshot snapshot=positions.snapshot(panel(holder),holder,work,readAid(work));
-            if(snapshot!=null)ensureExplicitSeekObserver(snapshot.player,positions.seek);
+            if(snapshot!=null && expansion!=null)ensureExplicitSeekObserver(snapshot.player,positions.seek);
             return snapshot;
         } catch(ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return null; }
     }
@@ -1391,7 +1400,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
 
     private void updateCommentAuthor(Object holder,String aid) {
         try {Object panel=panel(holder);Object work=awemeAccessor.invoke(holder);
-            if(positions!=null&&positions.holder.invoke(panel)==holder&&aid!=null&&aid.equals(readAid(work))) {
+            if(PlaybackBookmarks.enabled()&&positions!=null&&positions.holder.invoke(panel)==holder&&aid!=null&&aid.equals(readAid(work))) {
                 Object author=HostTargets.invoke(work,"getAuthorUid");
                 LoadedCommentSearchHook.setWorkAuthor(PlaybackBookmarks.account(),aid,author instanceof String?(String)author:"");
             }
@@ -1479,7 +1488,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                         if(expansion!=null)expansion.action(action);
                         break;
                     case "seek_back_10": case "seek_forward_10":
-                        if (PlaybackBookmarks.enabled()) {
+                        if (positions != null) {
                             PlaybackPositionAccess.Snapshot at = playbackSnapshot(holder,root);
                             long delta = action.equals("seek_back_10") ? -10_000L : 10_000L;
                             if (at == null || !seekCaptured(holder,root,at,at.millis+delta))
@@ -2086,7 +2095,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                     if (speedOperation == operation) speedOperation = null;
                     return;
                 }
-                float reported = speedReader.readEffective(currentPlayer);
+                float reported = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413
+                        ? speedReader.readEffectiveOrPending(currentPlayer) : speedReader.readEffective(currentPlayer);
                 if (revision != speedRevision || ownedSpeedPlayer.get() != currentPlayer) {
                     operation.finish(DouAiLog.Outcome.CANCELLED, "readback_revision_changed", "requested=" + requested);
                     if (speedOperation == operation) speedOperation = null;
@@ -2102,11 +2112,14 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                     return;
                 }
                 if (attempt == 2) {
-                    operation.finish(DouAiLog.Outcome.UNCONFIRMED, "readback_mismatch",
-                            "requested=" + requested + ";reported=" + reported + ";attempts=3");
+                    boolean awaitingSample = Float.isNaN(reported);
+                    operation.finish(DouAiLog.Outcome.UNCONFIRMED,
+                            awaitingSample ? "readback_unavailable" : "readback_mismatch",
+                            "requested=" + requested + ";reported=" + (awaitingSample ? "pending" : reported)
+                                    + ";attempts=3;engine_sample_pending=" + awaitingSample);
                     if (speedOperation == operation) speedOperation = null;
                     safeLog("Gesture speed readback unconfirmed: requested=" + requested + "; reported="
-                            + reported + "; setter completed, playback may update asynchronously");
+                            + (awaitingSample ? "pending" : reported) + "; setter completed, playback may update asynchronously");
                 }
             } catch (ReflectiveOperationException | RuntimeException failure) {
                 operation.error("speed_readback", failure);

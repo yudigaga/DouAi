@@ -54,6 +54,10 @@ public final class EnginePlaybackSpeedHooksTest {
         public FakeParams setSpeed(float speed) { this.speed = speed; return this; }
     }
 
+    public static final class FakeNominalRate {
+        public float adjust(float speed) { return speed == 1f ? 1.01f : speed; }
+    }
+
     public static final class FakeNative {
         float actualSpeed = 1.25f;
         final Map<Integer, Float> options = new HashMap<>();
@@ -389,6 +393,20 @@ public final class EnginePlaybackSpeedHooksTest {
         }
     }
 
+    @Test public void onlyTheOwnedNormalSpeedRequestSkipsTheNativeRateCompensation() throws Throwable {
+        try (Fixture f = new Fixture(false, true)) {
+            Method adjust = method(FakeNominalRate.class, "adjust", float.class);
+            FakeNominalRate rate = new FakeNominalRate();
+            assertEquals(1.01f, (Float) f.harness.invoke(adjust, rate, 1f), 0f);
+            f.manual.apply(1f, () -> {
+                assertEquals(1f, (Float) f.harness.call(adjust, rate, 1f), 0f);
+                assertEquals(2f, (Float) f.harness.call(adjust, rate, 2f), 0f);
+            });
+            f.manual.restore(() -> assertEquals(1.01f, (Float) f.harness.call(adjust, rate, 1f), 0f));
+            assertEquals(1.01f, (Float) f.harness.invoke(adjust, rate, 1f), 0f);
+        }
+    }
+
     static final class Fixture implements AutoCloseable {
         final Handler main = new Handler(Looper.getMainLooper());
         final Harness harness = new Harness();
@@ -443,6 +461,7 @@ public final class EnginePlaybackSpeedHooksTest {
         methods.put("adv_player_sdk_media_params_caller", ENGINE_PARAMS);
         if (includeDirectSpeedCaller) {
             methods.put("adv_player_sdk_direct_speed_caller", method(FakeFacade.class, "writePlaybackParams", float.class));
+            methods.put("adv_player_sdk_nominal_speed_adjustment", method(FakeNominalRate.class, "adjust", float.class));
         }
         ArrayList<RuleScanResult> results = new ArrayList<>();
         methods.forEach((id, target) -> results.add(new RuleScanResult(id, "fixture", Collections.singletonList(
@@ -533,8 +552,8 @@ public final class EnginePlaybackSpeedHooksTest {
             catch (InvocationTargetException failure) { throw failure.getCause(); }
         }
 
-        void call(Method target, Object owner, Object... arguments) throws ReflectiveOperationException {
-            try { invoke(target, owner, arguments); }
+        Object call(Method target, Object owner, Object... arguments) throws ReflectiveOperationException {
+            try { return invoke(target, owner, arguments); }
             catch (ReflectiveOperationException failure) { throw failure; }
             catch (Throwable failure) { throw new InvocationTargetException(failure); }
         }

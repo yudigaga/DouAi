@@ -1,5 +1,9 @@
 package com.douai.module.feature;
 
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+
 import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostCandidate;
 import com.douai.module.scan.HostScanReport;
@@ -10,6 +14,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,7 +46,7 @@ public final class NativeCommentReplyInboxTest {
         inbox = new NativeCommentReplyInbox(report(), getClass().getClassLoader(), diagnostics::add);
     }
 
-    @Test public void douyin413RepliesOnlyWhenTheNoticeAlreadyProvesTheOwnedTarget() throws Exception {
+    @Test public void douyin413KeepsProvenRepliesWhenContextLookupIsUnavailable() throws Exception {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
         try (NativeCommentReplyInbox reader = NativeCommentReplyInbox.forHost(
@@ -56,7 +61,48 @@ public final class NativeCommentReplyInboxTest {
             assertEquals(1, events.size());
             assertEquals("403", events.get(0).incomingId);
             assertEquals("103", events.get(0).rootId);
+            assertTrue(diagnostics.stream().anyMatch(value -> value.contains("lookup unavailable")));
         } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void douyin413FactoryRecoversRecentSparseNoticeFromVerifiedHostThread() throws Exception {
+        NativeCommentThreadLookupTest.LookupHarness host = NativeCommentThreadLookupTest.harness("101", "402", 180);
+        Notice recent = sparseNotice("recent", "402", "200", 220);
+        Notice old = sparseNotice("old", "403", "200", 209);
+        implementation.pages.add(page(false, 0, 0, recent, old));
+        Context context = new ContextWrapper(null) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                ClassLoader loader = getClass().getClassLoader();
+                SharedPreferences.Editor editor = (SharedPreferences.Editor) Proxy.newProxyInstance(loader,
+                        new Class<?>[]{SharedPreferences.Editor.class}, (proxy, method, args) -> {
+                            if ("putLong".equals(method.getName())) return proxy;
+                            if ("commit".equals(method.getName())) return true;
+                            throw new AssertionError(method.getName());
+                        });
+                return (SharedPreferences) Proxy.newProxyInstance(loader, new Class<?>[]{SharedPreferences.class},
+                        (proxy, method, args) -> {
+                            if ("getLong".equals(method.getName())) return args[1];
+                            if ("edit".equals(method.getName())) return editor;
+                            throw new AssertionError(method.getName());
+                        });
+            }
+        };
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (NativeCommentReplyInbox reader = NativeCommentReplyInbox.forHost(
+                NativeCommentThreadLookupTest.report(), getClass().getClassLoader(), context, diagnostics::add)) {
+            List<CommentReplyEvent> events = reader.scan(100, 210, () -> true);
+            assertEquals(1, events.size());
+            assertEquals("402", events.get(0).incomingId);
+            assertEquals("101", events.get(0).rootId);
+            assertSame(host.incoming, events.get(0).targetComment);
+            assertEquals(220, events.get(0).createdAt);
+            assertEquals(Collections.singletonList(0L), host.own.starts);
+        } finally {
+            host.lookup.close();
+            HostAdaptation.setCurrentProfile(previous);
+        }
     }
 
     @Test public void sparseNoticeRecoversFromVerifiedOwnRootAndTheActualIncomingThreadModel() throws Exception {

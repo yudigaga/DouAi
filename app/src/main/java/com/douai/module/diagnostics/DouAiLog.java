@@ -1,6 +1,10 @@
 package com.douai.module.diagnostics;
 
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -111,33 +115,42 @@ public final class DouAiLog {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update(SESSION.getBytes(StandardCharsets.UTF_8));
+            CharsetEncoder encoder = StandardCharsets.UTF_8.newEncoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE).onUnmappableCharacter(CodingErrorAction.REPLACE);
+            ByteBuffer bytes = ByteBuffer.allocate(4096);
             for (String key : new java.util.TreeSet<>(values.keySet())) {
-                digestText(digest, key); Object value = values.get(key);
-                if (value == null) digestText(digest, "null");
-                else if (value instanceof String) { digestText(digest, "string"); digestText(digest, (String) value); }
+                digestText(digest, encoder, bytes, key);
+                Object value = values.get(key);
+                if (value == null) digestText(digest, encoder, bytes, "null");
+                else if (value instanceof String) {
+                    digestText(digest, encoder, bytes, "string");
+                    digestText(digest, encoder, bytes, (String) value);
+                }
                 else if (value instanceof Boolean || value instanceof Integer || value instanceof Long
                         || value instanceof Float || value instanceof Double) {
-                    digestText(digest, value.getClass().getName()); digestText(digest, String.valueOf(value));
+                    digestText(digest, encoder, bytes, value.getClass().getName());
+                    digestText(digest, encoder, bytes, String.valueOf(value));
                 } else if (value instanceof java.util.Set<?>) {
                     java.util.TreeSet<String> ordered = new java.util.TreeSet<>();
                     for (Object item : (java.util.Set<?>) value) {
                         if (!(item instanceof String)) return "config_revision_unavailable";
                         ordered.add((String) item);
                     }
-                    digestText(digest, "string_set:" + ordered.size());
-                    for (String item : ordered) digestText(digest, item);
+                    digestText(digest, encoder, bytes, "string_set:" + ordered.size());
+                    for (String item : ordered) digestText(digest, encoder, bytes, item);
                 } else return "config_revision_unavailable";
             }
             StringBuilder result = new StringBuilder("cfg_");
-            for (byte b : digest.digest()) result.append(String.format(Locale.ROOT, "%02x", b));
+            String hex = "0123456789abcdef";
+            for (byte b : digest.digest()) result.append(hex.charAt((b & 0xff) >>> 4)).append(hex.charAt(b & 15));
             return result.toString();
         } catch (RuntimeException | java.security.NoSuchAlgorithmException unavailable) { return "config_revision_unavailable"; }
     }
-    private static void digestText(MessageDigest digest, String value) {
+    private static void digestText(MessageDigest digest, CharsetEncoder encoder, ByteBuffer bytes, String value) {
         digest.update(Integer.toString(value.length()).getBytes(StandardCharsets.UTF_8)); digest.update((byte) ':');
-        java.nio.charset.CharsetEncoder encoder = StandardCharsets.UTF_8.newEncoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE);
-        java.nio.CharBuffer chars = java.nio.CharBuffer.wrap(value); java.nio.ByteBuffer bytes = java.nio.ByteBuffer.allocate(4096);
+        encoder.reset();
+        bytes.clear();
+        CharBuffer chars = CharBuffer.wrap(value);
         while (true) {
             java.nio.charset.CoderResult status = encoder.encode(chars, bytes, true);
             bytes.flip(); digest.update(bytes); bytes.clear();

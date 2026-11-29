@@ -220,12 +220,20 @@ final class NativeCommentReplyInbox implements AutoCloseable {
 
     static NativeCommentReplyInbox forHost(HostScanReport report, ClassLoader loader, Context context,
                                           Consumer<String> log) throws Exception {
-        // The 41.3.0 thread request builder has no callable constructor. Complete notices
-        // still go through the same account, work and parent-comment validation.
-        ThreadLookup lookup = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413 ? null
-                : new NativeCommentThreadLookup(report, loader, log, NativeCommentThreadLookup.preferencesStore(context));
-        try { return new NativeCommentReplyInbox(report, loader, log, lookup); }
-        catch (Exception failure) {
+        ThreadLookup lookup;
+        try {
+            lookup = new NativeCommentThreadLookup(report, loader, log, NativeCommentThreadLookup.preferencesStore(context));
+        } catch (Exception | LinkageError unavailable) {
+            if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) throw unavailable;
+            lookup = null;
+            DouAiLog.event("comment_reply_inbox", "availability", "thread_lookup_unavailable",
+                    "error=" + unavailable.getClass().getSimpleName());
+        }
+        try {
+            NativeCommentReplyInbox inbox = new NativeCommentReplyInbox(report, loader, log, lookup);
+            if (lookup == null) inbox.safeLog("Comment reply context lookup unavailable");
+            return inbox;
+        } catch (Exception failure) {
             if (lookup != null) lookup.close();
             throw failure;
         }

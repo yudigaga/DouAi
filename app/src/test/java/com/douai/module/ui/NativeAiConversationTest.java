@@ -194,6 +194,39 @@ public final class NativeAiConversationTest {
         assertNotNull(row(1).findViewWithTag("ai.chat.image"));
     }
 
+    @Test public void douyin413AttachmentKeepsItsPreviewEntryAfterSending() throws Exception {
+        dialog.dismiss();
+        worker.shutdownNow();
+        historyWorker.shutdownNow();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        List<android.net.Uri> reads = new ArrayList<>();
+        android.net.Uri source = android.net.Uri.parse("content://local-fixture/document/notes.txt");
+        open(new FakeSession(), (context, uri, kind, budget) -> {
+            reads.add(uri);
+            assertEquals(AiTestChatDialog.AttachmentKind.FILE, kind);
+            return new AiTestChatDialog.LoadedMedia("notes.txt", "附件内容", Collections.emptyList());
+        });
+        historyWorker.runAllOnThread();
+        ShadowLooper.idleMainLooper();
+
+        java.lang.reflect.Method selection = AiTestChatDialog.class.getDeclaredMethod("loadMedia",
+                android.net.Uri.class, AiTestChatDialog.AttachmentKind.class);
+        selection.setAccessible(true);
+        selection.invoke(dialog, source, AiTestChatDialog.AttachmentKind.FILE);
+        View card = nativeViews.root.findViewWithTag("ai.chat.pending_card");
+        assertNotNull(card);
+        assertTrue(card.isClickable());
+        assertTrue("Adding a document should only stage its URI", reads.isEmpty());
+        submit("请阅读附件");
+        worker.runAllOnThread();
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(List.of(source), reads);
+        View attachment = row(0).findViewWithTag("ai.chat.preview_attachment");
+        assertNotNull(attachment);
+        assertTrue(attachment.isClickable());
+    }
+
     @Test public void explicitContactCreationConfiguresAndRendersItsOwnImageSkill() throws Exception {
         dialog.dismiss();
         open(new FakeSession(), null, ChatImageLoader::thumbnail);

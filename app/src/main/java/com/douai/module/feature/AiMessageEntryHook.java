@@ -356,6 +356,8 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
         private static final int NATIVE_ROW_AVATAR = 0x7f0a10e4;
         private static final int NATIVE_ROW_TITLE = 0x7f0a9fa0;
         private static final int NATIVE_ROW_HINT = 0x7f0a9f1c;
+        private static final int NATIVE_ROW_TIMESTAMP = 0x7f0ab833;
+        private static final String NATIVE_ROW_LIGHT_TEXT = "com.ss.android.ugc.aweme.im.widget.IMLightTextView";
         final View list;
         final ViewGroup parent;
         final ViewGroup.LayoutParams originalParams;
@@ -452,7 +454,9 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
             Activity activity = (Activity) wrapper.getContext();
             minimumListRowHeight = dp(activity, 64);
             rowsHeight = dp(activity, 64 * models.size());
-            if (!tryBindNativeRows(activity, models, open)) bindLocalRows(activity, models, open);
+            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+                bindNativeRows(activity, models, open);
+            } else bindLocalRows(activity, models, open);
             resize();
             ModuleTheme.bind(wrapper);
         }
@@ -508,47 +512,54 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
         }
 
         @SuppressLint("ResourceType") // Resource IDs belong to the verified host APK.
-        private boolean tryBindNativeRows(Activity activity, List<AiModelConfig> models, Consumer<String> open) {
-            if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) return false;
-            List<View> nativeRows = new ArrayList<>(models.size());
-            int height = 0;
-            int nativeRowHeight = 0;
-            try {
-                LayoutInflater inflater = LayoutInflater.from(activity);
-                for (AiModelConfig model : models) {
-                    View row = inflater.inflate(NATIVE_ROW_LAYOUT, rows, false);
+        private void bindNativeRows(Activity activity, List<AiModelConfig> models, Consumer<String> open) {
+            int localHeight = minimumListRowHeight;
+            int height = 0, largestRow = 0, nativeCount = 0;
+            for (AiModelConfig model : models) {
+                View row = null;
+                String stage = "inflate";
+                int rowHeight = localHeight;
+                try {
+                    row = LayoutInflater.from(activity).inflate(NATIVE_ROW_LAYOUT, rows, false);
+                    stage = "row_height";
                     ViewGroup.LayoutParams params = row.getLayoutParams();
                     if (params == null || params.height <= 0) {
                         throw new IllegalStateException("Unexpected native conversation row height");
                     }
+                    stage = "row_controls";
                     bindNativeRow(row, model, open);
-                    height += params.height;
-                    nativeRowHeight = Math.max(nativeRowHeight, params.height);
-                    nativeRows.add(row);
+                    stage = "attach";
+                    rows.addView(row);
+                    rowHeight = params.height;
+                    nativeCount++;
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                    if (row != null && row.getParent() == rows) rows.removeView(row);
+                    DouAiLog.event("ai_contacts", "row_layout", "native_layout_unavailable",
+                            "fallback=local_row;stage=" + stage + ";error_type=" + unavailable.getClass().getSimpleName());
+                    bindLocalRows(activity, Collections.singletonList(model), open);
                 }
-                for (View row : nativeRows) rows.addView(row);
-            } catch (RuntimeException | LinkageError unavailable) {
-                rows.removeAllViews();
-                DouAiLog.event("ai_contacts", "row_layout", "native_layout_unavailable",
-                        "fallback=local_row;error_type=" + unavailable.getClass().getSimpleName());
-                return false;
+                height += rowHeight;
+                largestRow = Math.max(largestRow, rowHeight);
             }
             rowsHeight = height;
-            if (nativeRowHeight > 0) minimumListRowHeight = nativeRowHeight;
-            DouAiLog.event("ai_contacts", "row_layout", "native_layout_bound", "count=" + nativeRows.size());
-            return true;
+            if (largestRow > 0) minimumListRowHeight = largestRow;
+            if (nativeCount > 0) DouAiLog.event("ai_contacts", "row_layout", "native_layout_bound",
+                    "count=" + nativeCount + ";fallback_count=" + (models.size() - nativeCount));
         }
 
-        static void bindNativeRow(View row, AiModelConfig model, Consumer<String> open) {
+        static void bindNativeRow(View row, AiModelConfig model, Consumer<String> open) throws ReflectiveOperationException {
             View title = row.findViewById(NATIVE_ROW_TITLE);
             View hint = row.findViewById(NATIVE_ROW_HINT);
             View avatar = row.findViewById(NATIVE_ROW_AVATAR);
-            if (row.getId() != NATIVE_ROW_ID || !(title instanceof TextView)
-                    || !(hint instanceof TextView) || !(avatar instanceof ImageView)) {
+            if (row.getId() != NATIVE_ROW_ID || !(avatar instanceof ImageView)) {
                 throw new IllegalStateException("Unexpected native conversation row controls");
             }
-            ((TextView) title).setText(model.messageContactDisplayName());
-            ((TextView) hint).setText(modelCaption(model));
+            // The host holder initializes this BoringLayout label from an IM session timestamp.
+            // Local AI rows have no IM session and must leave the label out of measurement.
+            View timestamp = row.findViewById(NATIVE_ROW_TIMESTAMP);
+            if (timestamp != null) timestamp.setVisibility(View.GONE);
+            setNativeRowText(title, model.messageContactDisplayName());
+            setNativeRowText(hint, modelCaption(model));
             Bitmap bitmap = AiContactAvatar.load(model.messageContactAvatar);
             if (bitmap != null) {
                 // A local drawable bypasses Fresco's network image rounding.
@@ -558,6 +569,23 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
             }
             ModuleTheme.preserveColors(row);
             bindRowClick(row, model, open);
+        }
+
+        private static void setNativeRowText(View view, CharSequence text) throws ReflectiveOperationException {
+            if (view instanceof TextView label) {
+                label.setText(text);
+                return;
+            }
+            if (view == null || !NATIVE_ROW_LIGHT_TEXT.equals(view.getClass().getName())) {
+                throw new IllegalStateException("Unexpected native conversation row text widget");
+            }
+            Method setter = ACCESSORS.declaredMethod(view.getClass(), "LIZJ",
+                    "(Ljava/lang/CharSequence;Ljava/lang/Integer;Landroid/text/StaticLayout;)V");
+            if (setter == null || Modifier.isStatic(setter.getModifiers())) {
+                throw new NoSuchMethodException("IMLightTextView text binding");
+            }
+            // The native binding supplies no cached width or layout for newly composed text.
+            setter.invoke(view, text, null, null);
         }
 
         private static void bindRowClick(View row, AiModelConfig model, Consumer<String> open) {

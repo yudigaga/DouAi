@@ -74,6 +74,50 @@ public class PlaybackReadingHostContractTest {
             if(ins instanceof NarrowLiteralInstruction n && n.getNarrowLiteral()==1000 && ins.getOpcode().name().startsWith("DIV_INT"))ms=true;
         assertTrue("chapter display converts milliseconds into seconds",ms);
     }
+
+    @Test public void douyin413ReadsTheCurrentMediaAndSeeksUsingTheNativePercentage() throws Exception {
+        String path = System.getenv("DOUAI_TEST_APK");
+        assumeTrue(path != null && !path.isBlank());
+        File apk = new File(path);
+        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        String eligibility = "LX/0ufE;";
+        Set<String> wanted = new HashSet<>(List.of(INFO, MAN, PANEL, SIM, VH, eligibility));
+        Map<String, ClassDef> types = new HashMap<>();
+        try (ZipFile zip = new ZipFile(apk)) {
+            for (String dex : List.of("classes24.dex", "classes30.dex", "classes39.dex", "classes42.dex")) {
+                try (var in = new BufferedInputStream(zip.getInputStream(zip.getEntry(dex)))) {
+                    for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), in).getClasses()) {
+                        if (wanted.remove(type.getType())) types.put(type.getType(), type);
+                    }
+                }
+            }
+        }
+        assertTrue(wanted.toString(), wanted.isEmpty());
+        method(types, PANEL, "getCurrentViewHolderP", PREFIX + "feed/adapter/IFeedViewHolder;");
+        method(types, PANEL, "LLJJJJLIIL", MAN);
+        method(types, INFO, "LJJJJZ", SIM);
+        field(types, SIM, "aid", STR);
+        field(types, SIM, "sourceId", STR);
+        method(types, INFO, "getCurrentPosition", "J");
+        method(types, INFO, "getDuration", "J");
+        method(types, MAN, "seek", "V", "F");
+        method(types, eligibility, "LIZIZ", "Z", WORK);
+
+        boolean hundred = false;
+        List<String> ops = new ArrayList<>();
+        for (var ins : method(types, VH, "A3", "V").getImplementation().getInstructions()) {
+            if (ins instanceof NarrowLiteralInstruction n && n.getNarrowLiteral() == Float.floatToIntBits(100f)) hundred = true;
+            if (ins instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m) {
+                ops.add(m.getDefiningClass() + "->" + m.getName());
+            } else ops.add(ins.getOpcode().name());
+        }
+        int multiply = ops.indexOf("MUL_FLOAT_2ADDR");
+        int duration = ops.indexOf(INFO + "->getDuration");
+        int divide = ops.indexOf("DIV_FLOAT_2ADDR");
+        int seek = ops.indexOf(MAN + "->seek");
+        assertTrue(hundred && multiply >= 0 && duration > multiply && divide > duration && seek > divide);
+    }
+
     static Method method(Map<String,ClassDef> types,String owner,String name,String result,String... args){
         for(var m:types.get(owner).getMethods())if(m.getName().equals(name)&&m.getReturnType().equals(result)
                 &&m.getParameterTypes().equals(Arrays.asList(args)))return m;

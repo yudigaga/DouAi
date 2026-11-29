@@ -11,6 +11,7 @@ import android.widget.Toast;
 
 import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 
 import java.lang.ref.WeakReference;
@@ -61,15 +62,8 @@ public final class HashLongPressVoiceHook implements AutoCloseable {
                                                 DirectMessageSpeechHook messages,
                                                 NativeCommentSpeechHook comments,
                                                 Consumer<String> log) throws Exception {
-        Method drawerBind = HostTargets.method(report, "auto_message_editor_bind", loader);
-        Field send = HostTargets.field(drawerBind.getDeclaringClass(), "s");
-        Field editor = HostTargets.field(drawerBind.getDeclaringClass(), "m");
-        Field session = HostTargets.field(drawerBind.getDeclaringClass(), "e");
-        Method conversation = HostTargets.method(report, "dm_speech_conversation", loader);
-        if (!View.class.isAssignableFrom(send.getType()) || !EditText.class.isAssignableFrom(editor.getType())
-                || session.getType() != conversation.getDeclaringClass()) {
-            throw new IllegalStateException("Native send drawer ownership changed");
-        }
+        boolean messageBindings = messages != null && messages.supportsTextToSpeech();
+        Method conversation = messageBindings ? HostTargets.method(report, "dm_speech_conversation", loader) : null;
         Class<?> base = HostTargets.type(report, "portrait_comment_context_holder", loader);
         Field state = HostTargets.field(base, "e");
         Class<?> editorModule = HostTargets.type(report, "portrait_comment_editor_field", loader);
@@ -92,18 +86,7 @@ public final class HashLongPressVoiceHook implements AutoCloseable {
         HashLongPressVoiceHook hook = new HashLongPressVoiceHook(options, messages, comments,
                 conversation, state, log);
         try {
-            hook.add(framework, drawerBind, "BindMessage", chain -> {
-                Object result = chain.proceed();
-                try {
-                    Object owner = chain.getThisObject();
-                    Object rawSend = send.get(owner);
-                    Object rawEditor = editor.get(owner);
-                    if (rawSend instanceof View && rawEditor instanceof EditText) {
-                        hook.bindMessage(owner, (View) rawSend, (EditText) rawEditor);
-                    }
-                } catch (ReflectiveOperationException | RuntimeException failure) { hook.bindingFailed(failure); }
-                return result;
-            });
+            if (messageBindings) hook.installMessageBindings(framework, report, loader);
             hook.add(framework, editorBind, "BindCommentEditor", chain -> {
                 Object result = chain.proceed();
                 try {
@@ -156,6 +139,32 @@ public final class HashLongPressVoiceHook implements AutoCloseable {
             if (failure instanceof Exception) throw (Exception) failure;
             throw (Error) failure;
         }
+    }
+
+    public boolean supportsMessageLongPress() { return conversation != null; }
+
+    private void installMessageBindings(XposedInterface framework, HostScanReport report, ClassLoader loader)
+            throws Exception {
+        Method drawerBind = HostTargets.method(report, "auto_message_editor_bind", loader);
+        Field send = HostTargets.field(drawerBind.getDeclaringClass(), "s");
+        Field editor = HostTargets.field(drawerBind.getDeclaringClass(), "m");
+        Field session = HostTargets.field(drawerBind.getDeclaringClass(), "e");
+        if (!View.class.isAssignableFrom(send.getType()) || !EditText.class.isAssignableFrom(editor.getType())
+                || session.getType() != conversation.getDeclaringClass()) {
+            throw new IllegalStateException("Native send drawer ownership changed");
+        }
+        add(framework, drawerBind, "BindMessage", chain -> {
+            Object result = chain.proceed();
+            try {
+                Object owner = chain.getThisObject();
+                Object rawSend = send.get(owner);
+                Object rawEditor = editor.get(owner);
+                if (rawSend instanceof View && rawEditor instanceof EditText) {
+                    bindMessage(owner, (View) rawSend, (EditText) rawEditor);
+                }
+            } catch (ReflectiveOperationException | RuntimeException failure) { bindingFailed(failure); }
+            return result;
+        });
     }
 
     static Method uniqueRender(Class<?> owner) {
@@ -365,6 +374,7 @@ public final class HashLongPressVoiceHook implements AutoCloseable {
         if (context == null) throw new IllegalStateException("Missing comment context");
         Object group = HostTargets.field(context.getClass(), "groupId").get(context);
         Object service = HostTargets.field(context.getClass(), "serviceId").get(context);
+        if (service == null && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) service = "";
         Object cid = reply == null ? "" : reply.getClass().getMethod("getCid").invoke(reply);
         if (!(group instanceof String) || ((String) group).isEmpty() || !(service instanceof String)
                 || !(cid instanceof String) || reply != null && ((String) cid).isEmpty()) {

@@ -1,6 +1,8 @@
 package com.douai.module.feature;
 
 import org.junit.Test;
+import java.io.File;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
@@ -9,6 +11,40 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public final class DirectMessageSpeechHookTest {
+    public static final class Recording413 {
+        public File file = new File("native");
+        public Long duration = 500L;
+        public List<Float> wave = List.of(0.2f);
+        public Integer mode = 1;
+        public Long timestamp = 2000L;
+    }
+
+    @Test public void replacementPreservesTheRecordingObjectAndRestoresItAfterTheCallback() throws Throwable {
+        Recording413 recording = new Recording413();
+        File originalFile = recording.file;
+        List<Float> originalWave = recording.wave;
+        File replacement = new File("replacement");
+        IllegalStateException nativeFailure = new IllegalStateException();
+        try {
+            DirectMessageSpeechHook.replaceRecordingPayload(recording, Recording413.class.getField("file"),
+                    Recording413.class.getField("duration"), Recording413.class.getField("wave"),
+                    new DirectMessageSpeechHook.AudioFile(replacement, 1000L), () -> {
+                        assertEquals(replacement, recording.file);
+                        assertEquals(Long.valueOf(1000), recording.duration);
+                        assertTrue(recording.wave.isEmpty());
+                        assertEquals(Integer.valueOf(1), recording.mode);
+                        assertEquals(Long.valueOf(2000), recording.timestamp);
+                        throw nativeFailure;
+                    });
+            fail("Expected the original callback failure");
+        } catch (IllegalStateException observed) {
+            assertTrue(observed == nativeFailure);
+        }
+        assertEquals(originalFile, recording.file);
+        assertEquals(Long.valueOf(500), recording.duration);
+        assertTrue(recording.wave == originalWave);
+    }
+
     @Test public void cancelledPendingSpeechRetainsItsTraceForALateWorker() throws Exception {
         DirectMessageSpeechHook.Pending request = new DirectMessageSpeechHook.Pending(null, null, null, null,
                 "private-conversation-secret", "#private-body-secret");

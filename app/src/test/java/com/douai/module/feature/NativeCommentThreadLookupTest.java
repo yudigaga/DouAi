@@ -764,7 +764,7 @@ public final class NativeCommentThreadLookupTest {
         value.hasMore = more; value.cursor = cursor; value.mergeCursor = merge; return value;
     }
 
-    private static HostScanReport report() throws Exception {
+    static HostScanReport report() throws Exception {
         List<RuleScanResult> rules = new ArrayList<>(NativeCommentReplyInboxTest.report().getRuleResults());
         add(rules, "comment_reply_own_fetch", OwnFetch.class, OwnFetch.class.getMethod("getMineComment", long.class, int.class));
         add(rules, "comment_reply_own_provider", OwnProvider.class, null);

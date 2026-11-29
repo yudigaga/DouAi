@@ -61,7 +61,8 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
     private final OwnCursorStore ownCursorStore;
     private final Method ownFetch, threadFetch, contextFactory, workResolver, commentUser;
     private final Method taskWait, taskResult, taskFaulted, taskError, taskCancelled;
-    private final Constructor<?> builderConstructor, requestConstructor;
+    private final NativeCommentThreadBuilder builderFactory;
+    private final Constructor<?> requestConstructor;
     private final Class<?> ownResponseClass, threadResponseClass, commentClass, noticeClass, workClass, userClass;
     private final Field provider, ownItems, ownMore, ownMin, ownStatus;
     private final Field threadItems, threadMore, threadCursor, threadMerge, threadStatus;
@@ -143,7 +144,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         workResolver = HostTargets.method(report, "portrait_comment_aweme_resolver", loader);
         Class<?> builderClass = HostTargets.type(report, "comment_reply_thread_builder", loader);
         Class<?> requestClass = HostTargets.type(report, "comment_reply_thread_request", loader);
-        builderConstructor = builderClass.getConstructor();
+        builderFactory = NativeCommentThreadBuilder.resolve(builderClass);
         requestConstructor = requestClass.getConstructor(builderClass);
         threadFetch = HostTargets.method(report, "comment_reply_thread_fetch", loader);
         Class<?> contextClass = contextFactory.getReturnType();
@@ -243,7 +244,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
                 Object context = contextFactory.invoke(null, root.work);
                 Object resolved = context == null ? null : workResolver.invoke(null, context);
                 if (!workClass.isInstance(resolved) || !root.aid.equals(string(workAid.get(resolved)))) throw contract();
-                Object builder = builderConstructor.newInstance();
+                Object builder = builderFactory.create();
                 builderContext.set(builder, context);
                 builderRoot.set(builder, root.cid);
                 builderCursor.set(builder, Long.valueOf(cursor));

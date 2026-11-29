@@ -9,6 +9,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 /** The command getter must not be confused with the host's numeric player metrics. */
 public final class HostPlaybackSpeedAccessTest {
@@ -179,6 +180,21 @@ public final class HostPlaybackSpeedAccessTest {
         assertNull(failure.getCause());
         assertEquals(1, player.requestedCalls);
         assertEquals(0, player.effectiveCalls);
+    }
+
+    @Test public void pendingEngineSampleNeverUsesTheRequestedSpeedAsReadback() throws Exception {
+        EffectivePlayer player = new EffectivePlayer();
+        HostPlaybackSpeedAccess access = HostPlaybackSpeedAccess.of(
+                EffectivePlayer.class.getMethod("query", Command.class),
+                player.requestedCommand, player.effectiveCommand);
+        player.effectiveValue = -1f;
+        assertTrue(Float.isNaN(access.readEffectiveOrPending(player)));
+        player.effectiveValue = 1.01f;
+        assertEquals(1.01f, access.readEffectiveOrPending(player), 0f);
+        player.effectiveValue = 0f;
+        assertThrows(IllegalStateException.class, () -> access.readEffectiveOrPending(player));
+        assertEquals(0, player.requestedCalls);
+        assertEquals(3, player.effectiveCalls);
     }
 
     @Test public void unavailableOrInvalidEffectiveSpeedNeverFallsBackToCachedRequestedSpeed() throws Exception {

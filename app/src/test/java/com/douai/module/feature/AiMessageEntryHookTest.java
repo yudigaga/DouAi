@@ -2,6 +2,8 @@ package com.douai.module.feature;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Context;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,8 +19,10 @@ import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.FeatureSettings;
 import com.douai.module.config.HostSettingsStore;
 import com.douai.module.config.SettingsStore;
+import com.douai.module.scan.HostAdaptation;
 import com.ss.android.ugc.aweme.im.sdk.module.session.rips.MessagesFragment3;
 import com.ss.android.ugc.aweme.im.sdk.module.session.rips.list.MessageListRvLinearLayoutManager;
+import com.ss.android.ugc.aweme.im.widget.IMLightTextView;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -72,6 +76,96 @@ public final class AiMessageEntryHookTest {
         assertEquals("AI · local-model", detail.getText().toString());
         assertTrue(row.performClick());
         assertEquals("native-contact", opened.get());
+    }
+
+    @Test public void douyin413UsesTheOriginalLightTextSetterForBothContactSlots() throws Exception {
+        MessageActivity activity = activity();
+        try {
+            FrameLayout row = new FrameLayout(activity);
+            row.setId(0x7f0aa6fa);
+            IMLightTextView title = new IMLightTextView(activity);
+            title.setId(0x7f0a9fa0);
+            row.addView(title);
+            IMLightTextView caption = new IMLightTextView(activity);
+            caption.setId(0x7f0a9f1c);
+            row.addView(caption);
+            ImageView avatar = new ImageView(activity);
+            avatar.setId(0x7f0a10e4);
+            row.addView(avatar);
+            AiModelConfig contact = AiModelConfig.fromJson(new JSONObject().put("id", "contact-413")
+                    .put("name", "联系人").put("modelName", "configured-model"));
+            AtomicReference<String> opened = new AtomicReference<>();
+
+            AiMessageEntryHook.InlineContacts.bindNativeRow(row, contact, opened::set);
+
+            assertEquals("联系人", title.getText());
+            assertEquals("AI · configured-model", caption.getText());
+            assertTrue(row.performClick());
+            assertEquals("contact-413", opened.get());
+        } finally { activity.finish(); }
+    }
+
+    @Test public void douyin413MeasuresLocalContactWithoutAnUnboundNativeTimestamp() throws Exception {
+        MessageActivity activity = activity();
+        try {
+            FrameLayout row = nativeContactRow(activity);
+            AiModelConfig contact = model("timestamp-free", true, "会话助手");
+            AiMessageEntryHook.InlineContacts.bindNativeRow(row, contact, ignored -> { });
+            row.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(72, View.MeasureSpec.EXACTLY));
+            assertEquals(View.GONE, row.findViewById(0x7f0ab833).getVisibility());
+            assertEquals("会话助手", ((IMLightTextView) row.findViewById(0x7f0a9fa0)).getText());
+            assertEquals("AI · test", ((IMLightTextView) row.findViewById(0x7f0a9f1c)).getText());
+        } finally { activity.finish(); }
+    }
+
+    @Test public void douyin413KeepsNativeRowsWhenOneContactNeedsTheLocalFallback() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        MessageActivity activity = activity();
+        try {
+            View list = list(activity, root(activity));
+            AiMessageEntryHook.InlineContacts insertion = AiMessageEntryHook.InlineContacts.attach(activity, list);
+            assertNotNull(insertion);
+            FrameLayout nativeRow = nativeContactRow(activity);
+            AtomicInteger count = new AtomicInteger();
+            activity.rowInflater = new LayoutInflater(activity) {
+                @Override public LayoutInflater cloneInContext(Context context) { return this; }
+                @Override public View inflate(int resource, ViewGroup root, boolean attach) {
+                    assertEquals(0x7f0d1b3e, resource);
+                    assertFalse(attach);
+                    if (count.getAndIncrement() == 0) return nativeRow;
+                    throw new IllegalStateException("Invalid fixture row");
+                }
+            };
+            AtomicReference<String> opened = new AtomicReference<>();
+            insertion.bind(List.of(model("native", true, "原生行"), model("local", true, "备用行")), opened::set);
+            assertEquals(2, insertion.rows.getChildCount());
+            assertTrue("The successfully bound native row stays attached", nativeRow == insertion.rows.getChildAt(0));
+            assertTrue(insertion.rows.getChildAt(0).performClick());
+            assertEquals("native", opened.get());
+            assertTrue(insertion.rows.getChildAt(1).performClick());
+            assertEquals("local", opened.get());
+        } finally {
+            activity.finish();
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    private static FrameLayout nativeContactRow(Context context) {
+        FrameLayout row = new FrameLayout(context);
+        row.setId(0x7f0aa6fa);
+        row.setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1, 72));
+        for (int id : new int[]{0x7f0a9fa0, 0x7f0a9f1c, 0x7f0ab833}) {
+            IMLightTextView text = new IMLightTextView(context);
+            text.setId(id);
+            text.setUseBoringLayout(id == 0x7f0ab833);
+            row.addView(text, new FrameLayout.LayoutParams(-2, -2));
+        }
+        ImageView avatar = new ImageView(context);
+        avatar.setId(0x7f0a10e4);
+        row.addView(avatar);
+        return row;
     }
 
     @Test public void repeatedDiscoveryReusesClassAccessorsButReadsFreshHostState() throws Exception {
@@ -507,6 +601,11 @@ public final class AiMessageEntryHookTest {
     }
     public static final class MessageActivity extends Activity {
         final FragmentManager fragments = new FragmentManager();
+        LayoutInflater rowInflater;
+        @Override public Object getSystemService(String name) {
+            return rowInflater != null && LAYOUT_INFLATER_SERVICE.equals(name)
+                    ? rowInflater : super.getSystemService(name);
+        }
         public FragmentManager getSupportFragmentManager() { return fragments; }
     }
     public static final class FragmentManager {

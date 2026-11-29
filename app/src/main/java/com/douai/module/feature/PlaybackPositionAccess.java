@@ -1,10 +1,11 @@
 package com.douai.module.feature;
 
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
-/** 41-only position access. The host accepts percentages; everything else here uses milliseconds. */
+/** Uses the native percentage seek on supported hosts and milliseconds for local positions. */
 final class PlaybackPositionAccess {
     static final class Snapshot {
         final String aid;
@@ -25,7 +26,9 @@ final class PlaybackPositionAccess {
         position=info.getMethod("getCurrentPosition");
         duration=info.getMethod("getDuration");
         seek=manager.getMethod("seek",float.class);
-        media=info.getMethod("LJIILLIIL");
+        String mediaGetter = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413
+                ? "LJJJJZ" : "LJIILLIIL";
+        media=info.getMethod(mediaGetter);
         if(!info.isAssignableFrom(manager) || holder.getDeclaringClass()!=player.getDeclaringClass()
                 || !Modifier.isStatic(eligible.getModifiers()) || eligible.getReturnType()!=boolean.class
                 || position.getReturnType()!=long.class || duration.getReturnType()!=long.class

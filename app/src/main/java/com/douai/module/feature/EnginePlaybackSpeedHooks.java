@@ -78,6 +78,7 @@ final class EnginePlaybackSpeedHooks implements AutoCloseable {
             hooks.add(framework, cached, "cached_params", hooks::interceptCached);
             hooks.add(framework, media, "media_params", hooks::interceptMedia);
             hooks.add(framework, nativeTarget, "native_option", hooks::interceptNative);
+            hooks.installNominalSpeedAdjustment(framework, report, loader);
             hooks.deoptimizeSdkCallers(framework, report, loader);
             hooks.record("installed", "all", Float.NaN, null, false, false, null);
             return hooks;
@@ -92,6 +93,34 @@ final class EnginePlaybackSpeedHooks implements AutoCloseable {
                 || target.getReturnType() != void.class || target.getParameterCount() != 1
                 || target.getParameterTypes()[0].isPrimitive()) {
             throw new IllegalStateException("Playback parameter setter relationship changed");
+        }
+    }
+
+    private void installNominalSpeedAdjustment(XposedInterface framework, HostScanReport report, ClassLoader loader) {
+        String rule = "adv_player_sdk_nominal_speed_adjustment";
+        if (!report.getResults().containsKey(rule)) return;
+        try {
+            Method adjust = HostTargets.method(report, rule, loader);
+            if (Modifier.isStatic(adjust.getModifiers()) || Modifier.isAbstract(adjust.getModifiers())
+                    || adjust.getReturnType() != float.class || adjust.getParameterCount() != 1
+                    || adjust.getParameterTypes()[0] != float.class) {
+                throw new IllegalStateException("Native normal-speed adjustment changed");
+            }
+            add(framework, adjust, "owned_nominal_speed", chain -> {
+                GestureSpeedOverride.ScopeToken scope = GestureSpeedOverride.captureScope();
+                if (!closed && scope != null && !scope.restoring()
+                        && Float.valueOf(1f).equals(scope.desired()) && Float.valueOf(1f).equals(chain.getArg(0))) {
+                    try {
+                        DouAiLog.event("auto_speed", "nominal_speed", "owned_normal_speed_retained",
+                                "requested=1.0;readback=false;result_scope=local_sdk_target");
+                    } catch (RuntimeException ignored) { }
+                    return 1f;
+                }
+                return chain.proceed();
+            });
+        } catch (Exception | LinkageError unavailable) {
+            try { log.accept("Native normal-speed adjustment unavailable: " + unavailable.getClass().getSimpleName()); }
+            catch (RuntimeException ignored) { }
         }
     }
 

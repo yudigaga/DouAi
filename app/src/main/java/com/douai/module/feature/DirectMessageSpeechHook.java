@@ -63,6 +63,10 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
     private final Method recordEvent;
     private final Method localExt;
     private final Method messageConversation;
+    private final boolean recordOnly;
+    private final Field recordVariant;
+    private final Field recordSession;
+    private final Class<?> privateSession;
     private final Constructor<?> callbackConstructor;
     private final Constructor<?> recordConstructor;
     private final Object recordComplete;
@@ -86,22 +90,35 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
                                       LocalOptions options, Consumer<String> log) throws Exception {
         this.options = options;
         this.log = log;
-        inputApi = HostTargets.method(report, "dm_speech_input_api", loader);
-        content = HostTargets.method(report, "dm_speech_content", loader);
-        editText = HostTargets.method(report, "dm_speech_edit_text", loader);
+        recordOnly = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        inputApi = recordOnly ? null : HostTargets.method(report, "dm_speech_input_api", loader);
+        content = recordOnly ? null : HostTargets.method(report, "dm_speech_content", loader);
+        editText = recordOnly ? null : HostTargets.method(report, "dm_speech_edit_text", loader);
         conversationId = HostTargets.method(report, "dm_speech_conversation", loader);
         recordEvent = HostTargets.method(report, "dm_speech_record_event", loader);
-        localExt = HostTargets.method(report, "dm_speech_message_local_ext", loader);
-        messageConversation = HostTargets.method(report, "dm_speech_message_conversation", loader);
-        callbackConstructor = recordEvent.getDeclaringClass().getConstructor(Object.class, int.class);
+        localExt = recordOnly ? null : HostTargets.method(report, "dm_speech_message_local_ext", loader);
+        messageConversation = recordOnly ? null : HostTargets.method(report, "dm_speech_message_conversation", loader);
+        callbackConstructor = recordOnly ? null : recordEvent.getDeclaringClass().getConstructor(Object.class, int.class);
         Class<?> recordType = HostTargets.type(report, "dm_speech_record_model", loader);
-        recordConstructor = recordType.getConstructor();
+        recordConstructor = recordOnly ? null : recordType.getConstructor();
         recordFile = HostTargets.field(recordType, "LIZ");
         recordDuration = HostTargets.field(recordType, "LIZIZ");
         recordWave = HostTargets.field(recordType, "LIZJ");
         Class<?> stateType = HostTargets.type(report, "dm_speech_record_state", loader);
         recordComplete = HostTargets.field(stateType, "RECORD_COMPLETE").get(null);
         recordStart = HostTargets.field(stateType, "RECORD_START").get(null);
+        recordVariant = recordOnly ? HostTargets.field(recordEvent.getDeclaringClass(), "$t") : null;
+        recordSession = recordOnly ? HostTargets.field(Class.forName(AUDIO_LOGIC, false, loader), "n") : null;
+        privateSession = recordOnly ? HostTargets.type(report, "dm_speech_private_session", loader) : null;
+        if (recordOnly && (recordVariant.getType() != int.class
+                || recordSession.getType() != conversationId.getDeclaringClass()
+                || privateSession.getSuperclass() != recordSession.getType()
+                || recordEvent.getReturnType() != void.class
+                || !java.util.Arrays.equals(recordEvent.getParameterTypes(), new Class<?>[]{stateType, recordType})
+                || recordFile.getType() != File.class || recordDuration.getType() != Long.class
+                || recordWave.getType() != List.class)) {
+            throw new IllegalStateException("Native private recording contract changed");
+        }
     }
 
     public static DirectMessageSpeechHook install(XposedInterface framework, HostScanReport report,
@@ -110,28 +127,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
         DirectMessageSpeechHook hook = new DirectMessageSpeechHook(report, loader, options,
                 log == null ? ignored -> { } : log);
         try {
-            for (String id : new String[]{"dm_speech_send_click", "dm_speech_send_confirm"}) {
-                hook.add(framework, HostTargets.method(report, id, loader), id, chain -> {
-                    Object ui = HostTargets.read(chain.getThisObject(), id.endsWith("confirm") ? "LIZIZ" : "l0");
-                    Object view = chain.getArg(0);
-                    boolean eligible = ui != null && ui.getClass().getName().equals(
-                            "com.ss.android.ugc.aweme.im.business.chat.feature.input.drawer.new.InputDrawerUI2")
-                            && view instanceof View && ((View) view).isShown() && ((View) view).hasWindowFocus();
-                    if (!eligible) return chain.proceed();
-                    Boolean old = hook.userAction.get();
-                    hook.userAction.set(Boolean.TRUE);
-                    try { return chain.proceed(); }
-                    finally { if (old == null) hook.userAction.remove(); else hook.userAction.set(old); }
-                });
-            }
-            hook.add(framework, HostTargets.method(report, "dm_speech_send", loader), "Send", hook::send);
-            hook.add(framework, HostTargets.method(report, "dm_speech_audio_create", loader), "AudioCreate", chain -> {
-                Object result = chain.proceed();
-                Object logic = chain.getThisObject();
-                Object session = HostTargets.read(logic, "m");
-                if (session != null) synchronized (hook.audioLogics) { hook.audioLogics.put(session, new WeakReference<>(logic)); }
-                return result;
-            });
+            if (!hook.recordOnly) hook.installSynthesis(framework, report, loader);
             hook.add(framework, hook.recordEvent, "RecordComplete", hook::replaceRecording);
             hook.add(framework, HostTargets.method(report, "dm_speech_audio_destroy", loader), "AudioDestroy", chain -> {
                 Object logic = chain.getThisObject();
@@ -142,25 +138,52 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
                 synchronized (hook.recordingTraces) { DouAiLog.Operation trace = hook.recordingTraces.remove(logic); if (trace != null) trace.finish(DouAiLog.Outcome.CANCELLED, "audio_logic_destroyed", "record_complete_observed=false"); }
                 return chain.proceed();
             });
-            hook.add(framework, HostTargets.method(report, "dm_speech_upload_enqueue", loader), "Queue", chain -> {
-                QueueEvidence evidence = hook.submitting.get();
-                if (evidence != null) {
-                    Object message = chain.getArg(0);
-                    Object raw = hook.localExt.invoke(message);
-                    if (raw instanceof Map<?, ?> && evidence.file.getAbsolutePath().equals(((Map<?, ?>) raw).get("localpath"))
-                            && evidence.conversation.equals(hook.messageConversation.invoke(message))) {
-                        evidence.queued = true;
-                        evidence.trace.stage("native_audio_queued", "local_path_matches=true;conversation_matches=true;remote_ack=false");
-                    }
-                }
-                return chain.proceed();
-            });
             return hook;
         } catch (Throwable failure) {
             hook.close();
             if (failure instanceof Exception) throw (Exception) failure;
             throw (Error) failure;
         }
+    }
+
+    public boolean supportsTextToSpeech() { return !recordOnly; }
+
+    private void installSynthesis(XposedInterface framework, HostScanReport report, ClassLoader loader) throws Exception {
+        for (String id : new String[]{"dm_speech_send_click", "dm_speech_send_confirm"}) {
+            add(framework, HostTargets.method(report, id, loader), id, chain -> {
+                Object ui = HostTargets.read(chain.getThisObject(), id.endsWith("confirm") ? "LIZIZ" : "l0");
+                Object view = chain.getArg(0);
+                boolean eligible = ui != null && ui.getClass().getName().equals(
+                        "com.ss.android.ugc.aweme.im.business.chat.feature.input.drawer.new.InputDrawerUI2")
+                        && view instanceof View && ((View) view).isShown() && ((View) view).hasWindowFocus();
+                if (!eligible) return chain.proceed();
+                Boolean old = userAction.get();
+                userAction.set(Boolean.TRUE);
+                try { return chain.proceed(); }
+                finally { if (old == null) userAction.remove(); else userAction.set(old); }
+            });
+        }
+        add(framework, HostTargets.method(report, "dm_speech_send", loader), "Send", this::send);
+        add(framework, HostTargets.method(report, "dm_speech_audio_create", loader), "AudioCreate", chain -> {
+            Object result = chain.proceed();
+            Object logic = chain.getThisObject();
+            Object session = HostTargets.read(logic, "m");
+            if (session != null) synchronized (audioLogics) { audioLogics.put(session, new WeakReference<>(logic)); }
+            return result;
+        });
+        add(framework, HostTargets.method(report, "dm_speech_upload_enqueue", loader), "Queue", chain -> {
+            QueueEvidence evidence = submitting.get();
+            if (evidence != null) {
+                Object message = chain.getArg(0);
+                Object raw = localExt.invoke(message);
+                if (raw instanceof Map<?, ?> && evidence.file.getAbsolutePath().equals(((Map<?, ?>) raw).get("localpath"))
+                        && evidence.conversation.equals(messageConversation.invoke(message))) {
+                    evidence.queued = true;
+                    evidence.trace.stage("native_audio_queued", "local_path_matches=true;conversation_matches=true;remote_ack=false");
+                }
+            }
+            return chain.proceed();
+        });
     }
 
     public void setContext(Context context) {
@@ -224,7 +247,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
 
     /** Bypasses the native text click, including its confirmation path, for a verified send view. */
     void startLongPress(Object drawer, HashVoiceGesture gesture) throws ReflectiveOperationException {
-        if (closed || !options.enabled(HashLongPressVoiceHook.OPTION) || !gesture.canSend()) return;
+        if (recordOnly || closed || !options.enabled(HashLongPressVoiceHook.OPTION) || !gesture.canSend()) return;
         if (drawer == null) throw new IllegalStateException("Missing native input drawer");
         Method provider = null;
         for (Class<?> current = drawer.getClass(); current != null && provider == null; current = current.getSuperclass()) {
@@ -343,6 +366,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
         Object owner = HostTargets.read(chain.getThisObject(), "l0");
         Object state = chain.getArg(0);
         if (owner == null || !AUDIO_LOGIC.equals(owner.getClass().getName())) return chain.proceed();
+        if (recordOnly && !isPrivateRecording(chain.getThisObject(), owner)) return chain.proceed();
         if (state == recordStart) {
             if (options.enabled("dm_voice_replace")) synchronized (recordingTraces) {
                 DouAiLog.Operation old = recordingTraces.put(owner, DouAiLog.begin("dm_voice_replace", "user_record_start"));
@@ -368,6 +392,11 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
             return chain.proceed();
         }
         if (trace == null) trace = DouAiLog.begin("dm_voice_replace", "record_complete");
+        Object payload = chain.getArg(1);
+        if (recordOnly && !validRecordingPayload(payload)) {
+            trace.finish(DouAiLog.Outcome.SKIPPED, "native_recording_invalid", "native_controls_apply=true");
+            return chain.proceed();
+        }
         AudioFile audio = replacement;
         if (audio == null || !audio.file.isFile()) {
             trace.finish(DouAiLog.Outcome.SKIPPED, "replacement_not_ready", "prepared=" + (audio != null) + ";original_recording_retained=true");
@@ -375,7 +404,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
             return null;
         }
         Object[] args = chain.getArgs().toArray();
-        try { args[1] = newRecord(audio); }
+        try { if (!recordOnly) args[1] = newRecord(audio); }
         catch (ReflectiveOperationException | RuntimeException failure) {
             trace.error("replacement_record_model", failure);
             trace.finish(DouAiLog.Outcome.FAILED, "replacement_record_model_rejected", "native_invoked=false;original_recording_retained=true");
@@ -386,13 +415,50 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
         trace.stage("record_complete_replaced", "bytes=" + audio.file.length() + ";duration_ms=" + audio.durationMillis + ";business_success=false");
         safeLog("Replacing a user RECORD_COMPLETE event with prepared private audio");
         try {
-            Object result = chain.proceed(args);
+            Object result = recordOnly ? replaceRecordingPayload(payload, recordFile, recordDuration, recordWave, audio,
+                    chain::proceed) : chain.proceed(args);
             trace.finish(DouAiLog.Outcome.UNCONFIRMED, "native_replacement_submitted", "native_record_complete_returned=true;remote_ack=false");
             return result;
         } catch (Throwable failure) {
             trace.error("native_replacement_submit", failure);
             trace.finish(DouAiLog.Outcome.UNCONFIRMED, "native_replacement_submit_threw", "remote_side_effect_unknown=true");
             throw failure;
+        }
+    }
+
+    private boolean validRecordingPayload(Object payload) {
+        if (!recordFile.getDeclaringClass().isInstance(payload)) return false;
+        try {
+            return recordFile.get(payload) instanceof File file && file.isFile() && file.length() > 0
+                    && recordDuration.get(payload) instanceof Long duration && duration > 0;
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { return false; }
+    }
+
+    private boolean isPrivateRecording(Object callback, Object owner) {
+        try {
+            Object session = recordSession.get(owner);
+            return recordVariant.getInt(callback) == 2 && privateSession.isInstance(session)
+                    && conversationId.invoke(session) instanceof String id && !id.isEmpty();
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { return false; }
+    }
+
+    @FunctionalInterface
+    interface NativeRecordComplete { Object invoke() throws Throwable; }
+
+    static Object replaceRecordingPayload(Object payload, Field file, Field duration, Field wave, AudioFile replacement,
+                                          NativeRecordComplete nativeCall) throws Throwable {
+        Object originalFile = file.get(payload);
+        Object originalDuration = duration.get(payload);
+        Object originalWave = wave.get(payload);
+        try {
+            file.set(payload, replacement.file);
+            duration.set(payload, replacement.durationMillis);
+            wave.set(payload, Collections.emptyList());
+            return nativeCall.invoke();
+        } finally {
+            file.set(payload, originalFile);
+            duration.set(payload, originalDuration);
+            wave.set(payload, originalWave);
         }
     }
 

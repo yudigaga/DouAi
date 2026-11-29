@@ -6,6 +6,7 @@ import android.os.Bundle;
 
 import com.douai.module.DouAiModule;
 import com.douai.module.diagnostics.DebugLog;
+import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.feature.DownloadActionHook;
 import com.douai.module.feature.AutomationDispatcher;
 import com.douai.module.feature.FeedAdFilterHook;
@@ -26,6 +27,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -51,6 +53,39 @@ public final class ModuleConfigurationPublicationTest {
     private boolean previousDebug;
     private final List<AutoCloseable> receivers = new ArrayList<>();
     private final List<HostWorkQueue> queues = new ArrayList<>();
+
+    @Test public void startupPublishesSettingsWithoutWaitingForTheirDiagnosticDigest() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        queue().submit(() -> {
+            entered.countDown();
+            try { release.await(5, TimeUnit.SECONDS); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        });
+        String previous = processConfigRevision();
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            update(preferences(values("first-digest")));
+            assertEquals("config_revision_pending", processConfigRevision());
+            Map<String, Object> latest = values("latest-digest");
+            update(preferences(latest));
+            ConfigurationSnapshot desired = (ConfigurationSnapshot) field(module, "desiredConfigurationSnapshot");
+            assertEquals(latest, desired.values);
+            assertEquals("config_revision_pending", processConfigRevision());
+            release.countDown();
+            flushWorker();
+            assertEquals(desired.options.diagnosticRevision(), processConfigRevision());
+        } finally {
+            release.countDown();
+            flushWorker();
+            DouAiLog.configRevision(previous);
+        }
+    }
+
+    private static String processConfigRevision() throws Exception {
+        Field revision = DouAiLog.class.getDeclaredField("revision");
+        revision.setAccessible(true);
+        return (String) revision.get(null);
+    }
 
     @Test public void moduleStatusUsesTheSameReadFailureRecoveryAndCloseSnapshotAsDiagnostics() throws Exception {
         SharedPreferences accepted = preferences(values("status-view"));

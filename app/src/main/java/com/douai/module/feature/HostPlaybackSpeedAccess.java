@@ -64,11 +64,21 @@ final class HostPlaybackSpeedAccess {
 
     /** Reads the engine's effective speed; a cached requested speed is never a substitute. */
     float readEffective(Object player) throws ReflectiveOperationException {
+        return readEffective(player, false);
+    }
+
+    /** 41.3 reports -1 until the engine's speed callback has supplied a measurement. */
+    float readEffectiveOrPending(Object player) throws ReflectiveOperationException {
+        return readEffective(player, true);
+    }
+
+    private float readEffective(Object player, boolean allowPending) throws ReflectiveOperationException {
         if (command == null) return read(player);
         if (effectiveCommand == null) throw invalidEffectiveReadback();
         Object value = getter.invoke(player, effectiveCommand);
         if (!(value instanceof Number)) throw invalidEffectiveReadback();
         float speed = ((Number) value).floatValue();
+        if (allowPending && speed == -1f) return Float.NaN;
         if (!Float.isFinite(speed) || speed <= 0f) throw invalidEffectiveReadback();
         return speed;
     }

@@ -83,9 +83,11 @@ import com.douai.module.feature.ChatImage;
 import com.douai.module.feature.ChatImageLoader;
 import com.douai.module.feature.ChatMediaLoader;
 import com.douai.module.feature.TestChatMemory;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.ui.miuix.MiuixChatEditorSurface;
 
+import java.io.File;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -104,6 +106,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -226,6 +229,10 @@ final class AiTestChatDialog extends Dialog {
     private Dialog skillDetails;
     private AlertDialog customReviewDialog;
     private AiChatImagePreview imagePreview;
+    private HostAiFileViewer filePreview;
+    private Dialog attachmentVideoPreview;
+    private Future<?> attachmentPreviewLoad;
+    private int attachmentPreviewGeneration;
     private Runnable contactEditAction;
     private HostSpeechInput speechInput;
     private HostAccountAvatar accountAvatar;
@@ -250,6 +257,7 @@ final class AiTestChatDialog extends Dialog {
     private boolean disposed;
     private MiuixChatEditorSurface miuixSurface;
     private final HostNativeChatViews nativeViews;
+    private final boolean nativeContactMedia;
     private final AiSearchVideoCards searchVideoCards;
     private final SkillVideoJobs skillVideoJobs;
     private final AiSkillVideoCards skillVideoCards;
@@ -437,11 +445,12 @@ final class AiTestChatDialog extends Dialog {
         this.thumbnailLoader = thumbnailLoader;
         this.useMiuix = useMiuix;
         this.nativeViews = nativeViews;
+        nativeContactMedia = messageContact && nativeViews != null && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
         fullScreenModuleContact = messageContact && nativeViews == null && !useMiuix;
         this.searchVideoCards = new AiSearchVideoCards(context);
         this.skillVideoJobs = videoJobs;
         this.skillVideoCards = new AiSkillVideoCards(context, main, VIDEO_IO, skillVideoJobs, () -> skillStore,
-                this::ownerActivity, messageRows::notifyDataSetChanged, this::showVideoStatus);
+                this::ownerActivity, messageRows::notifyDataSetChanged, this::showVideoStatus, nativeContactMedia);
         assistantName = messageContact ? config.messageContactDisplayName() : "AI";
         session = sessions.create();
         requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -1319,7 +1328,11 @@ final class AiTestChatDialog extends Dialog {
         if (answer == null) {
             ChatMessage user = addMessage("我", displayedPrompt, true, images);
             for (Document document : documents) user.documentLabels.add(document.name);
-            for (PendingAttachment attachment : selected) user.documentLabels.add(attachment.name);
+            for (PendingAttachment attachment : selected) {
+                if (nativeContactMedia && attachment.kind != AttachmentKind.IMAGE) {
+                    user.previewAttachments.add(new AttachmentSource(attachment.uri, attachment.kind, attachment.name));
+                } else user.documentLabels.add(attachment.name);
+            }
             answer = addMessage(assistantName, "正在回复…", false, Collections.emptyList());
             answer.sourceUser = user;
             trimVisibleHistory();
@@ -1694,7 +1707,8 @@ final class AiTestChatDialog extends Dialog {
             user.images.addAll(turn.preparedImages);
             visibleImageBytes += imageBytes(user.images);
             user.documentLabels.clear();
-            for (Document document : turn.preparedDocuments) user.documentLabels.add(document.name);
+            List<Document> labels = user.previewAttachments.isEmpty() ? turn.preparedDocuments : turn.documents;
+            for (Document document : labels) user.documentLabels.add(document.name);
             // Image selections have no text document, so their preview is the sent attachment.
             trimVisibleHistory();
         }
@@ -2647,7 +2661,7 @@ final class AiTestChatDialog extends Dialog {
         if (disposed) return;
         if (customReviewDialog != null) customReviewDialog.dismiss();
         if (localMenu != null) localMenu.dismiss();
-        closeImagePreview();
+        closeMediaPreview();
         skillVideoCards.clear();
         videoScope = null;
         if (pending != null) pending.discardHistory = true;
@@ -2722,7 +2736,7 @@ final class AiTestChatDialog extends Dialog {
         if (disposed) return;
         disposed = true;
         if (customReviewDialog != null) customReviewDialog.dismiss();
-        closeImagePreview();
+        closeMediaPreview();
         skillVideoCards.clear();
         closeSkillDeletionObserver();
         skillDraft = null;
@@ -3362,6 +3376,8 @@ final class AiTestChatDialog extends Dialog {
             name.setMaxWidth(dp(180));
             name.setPadding(dp(8), 0, dp(4), 0);
             item.addView(name);
+            if (nativeContactMedia) item.setOnClickListener(ignored -> showAttachmentPreview(
+                    new AttachmentSource(attachment.uri, attachment.kind, attachment.name), () -> draftPending.contains(attachment)));
             TextView remove = label("×", 18, MUTED);
             remove.setTag("ai.chat.remove_pending");
             remove.setGravity(Gravity.CENTER);
@@ -3379,7 +3395,9 @@ final class AiTestChatDialog extends Dialog {
         for (ChatImage image : draftImages) {
             LinearLayout item = new LinearLayout(getContext());
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.addView(preview(image), new LinearLayout.LayoutParams(dp(64), dp(56)));
+            ImageView thumbnail = preview(image);
+            if (nativeContactMedia) thumbnail.setOnClickListener(ignored -> showImagePreview(image, draftImages));
+            item.addView(thumbnail, new LinearLayout.LayoutParams(dp(64), dp(56)));
             ImageButton remove = icon("移除图片", "ai.chat.remove_image", android.R.drawable.ic_menu_close_clear_cancel);
             remove.setOnClickListener(ignored -> {
                 Document group = null;
@@ -3445,23 +3463,104 @@ final class AiTestChatDialog extends Dialog {
         return view;
     }
 
-    private void showImagePreview(ChatImage image) {
+    private void showImagePreview(ChatImage image, List<ChatImage> gallery) {
         Activity owner = ownerActivity();
-        if (disposed || owner == null || owner.isFinishing() || owner.isDestroyed() || !retains(image)) return;
-        closeImagePreview();
+        int selected = gallery.indexOf(image);
+        if (!previewOwnerReady(owner) || selected < 0 || !retains(image)) return;
+        closeMediaPreview();
+        int ticket = attachmentPreviewGeneration;
+        presentImage(owner, gallery, selected, () -> previewOwnerReady(owner)
+                && ticket == attachmentPreviewGeneration && retains(image));
+    }
+
+    private void presentImage(Activity owner, List<ChatImage> gallery, int selected, BooleanSupplier valid) {
+        if (!valid.getAsBoolean()) return;
+        ChatImage image = gallery.get(selected);
+        if (nativeContactMedia && HostAiImageViewer.open(owner, gallery, selected, historyWorker, valid,
+                () -> showLocalImagePreview(owner, image, valid))) return;
+        showLocalImagePreview(owner, image, valid);
+    }
+
+    private void showLocalImagePreview(Activity owner, ChatImage image, BooleanSupplier valid) {
+        if (!valid.getAsBoolean()) return;
         try {
-            AiChatImagePreview child = new AiChatImagePreview(owner, image, worker);
+            AiChatImagePreview child = new AiChatImagePreview(owner, image, nativeContactMedia ? historyWorker : worker);
             imagePreview = child;
             child.setOnDismissListener(ignored -> { if (imagePreview == child) imagePreview = null; });
             child.show();
         } catch (RuntimeException unavailable) {
-            closeImagePreview();
-            state.setText("无法打开图片预览");
-            updateSend();
+            closeMediaPreview();
+            showVideoStatus("无法打开图片预览");
         }
     }
 
-    private void closeImagePreview() {
+    private void showAttachmentPreview(AttachmentSource source, BooleanSupplier retained) {
+        Activity owner = ownerActivity();
+        if (!nativeContactMedia || !previewOwnerReady(owner) || !retained.getAsBoolean()) return;
+        closeMediaPreview();
+        int ticket = attachmentPreviewGeneration;
+        BooleanSupplier valid = () -> previewOwnerReady(owner) && ticket == attachmentPreviewGeneration && retained.getAsBoolean();
+        if (source.kind() == AttachmentKind.FILE) {
+            filePreview = new HostAiFileViewer(owner, historyWorker);
+            if (!filePreview.show(source.uri(), source.name(), valid)) showVideoStatus("抖音文件查看器暂不可用");
+            return;
+        }
+        try {
+            attachmentPreviewLoad = VIDEO_IO.submit(() -> {
+                try {
+                    if (source.kind() == AttachmentKind.VIDEO) {
+                        File local = ChatMediaLoader.stageVideoPreview(owner, source.uri());
+                        if (!main.post(() -> presentAttachmentVideo(owner, local, valid))) local.delete();
+                    } else {
+                        LoadedMedia loaded = mediaLoader.load(owner, source.uri(), AttachmentKind.IMAGE, 1);
+                        if (loaded == null || loaded.images.isEmpty()) throw new IllegalArgumentException("无法读取图片");
+                        main.post(() -> presentImage(owner, List.of(loaded.images.get(0)), 0, valid));
+                    }
+                } catch (Exception | LinkageError unavailable) {
+                    main.post(() -> { if (valid.getAsBoolean()) showVideoStatus("无法读取所选附件"); });
+                }
+            });
+        } catch (RuntimeException rejected) { showVideoStatus("暂时无法打开附件"); }
+    }
+
+    private void presentAttachmentVideo(Activity owner, File local, BooleanSupplier valid) {
+        if (!valid.getAsBoolean()) { local.delete(); return; }
+        Dialog viewer = HostAiVideoViewer.create(owner, local,
+                () -> { if (valid.getAsBoolean()) showVideoStatus("抖音视频查看器无法播放此视频"); });
+        if (viewer == null) {
+            local.delete();
+            showVideoStatus("抖音视频查看器暂不可用");
+            return;
+        }
+        attachmentVideoPreview = viewer;
+        viewer.setOnDismissListener(ignored -> {
+            local.delete();
+            if (attachmentVideoPreview == viewer) attachmentVideoPreview = null;
+        });
+        try { viewer.show(); }
+        catch (RuntimeException unavailable) {
+            attachmentVideoPreview = null;
+            viewer.dismiss();
+            local.delete();
+            showVideoStatus("无法打开视频预览");
+        }
+    }
+
+    private boolean previewOwnerReady(Activity owner) {
+        return !disposed && owner != null && ownerActivity() == owner && !owner.isFinishing() && !owner.isDestroyed();
+    }
+
+    private void closeMediaPreview() {
+        attachmentPreviewGeneration++;
+        Future<?> load = attachmentPreviewLoad;
+        attachmentPreviewLoad = null;
+        if (load != null) load.cancel(true);
+        HostAiFileViewer file = filePreview;
+        filePreview = null;
+        if (file != null) file.close();
+        Dialog video = attachmentVideoPreview;
+        attachmentVideoPreview = null;
+        if (video != null) video.dismiss();
         AiChatImagePreview child = imagePreview;
         imagePreview = null;
         if (child != null) child.dismiss();
@@ -3655,6 +3754,7 @@ final class AiTestChatDialog extends Dialog {
         String text;
         String copyText;
         final List<String> documentLabels = new ArrayList<>();
+        final List<AttachmentSource> previewAttachments = new ArrayList<>();
         int color = TEXT;
         boolean retry;
         String retryPrompt;
@@ -3820,11 +3920,18 @@ final class AiTestChatDialog extends Dialog {
             document.setText(message.documentLabels.isEmpty() ? ""
                     : "已保存的附件：" + TextUtils.join("、", message.documentLabels));
             images.removeAllViews();
+            for (AttachmentSource source : message.previewAttachments) {
+                TextView attachment = label(source.name(), 13, MUTED);
+                attachment.setTag("ai.chat.preview_attachment");
+                attachment.setOnClickListener(ignored -> showAttachmentPreview(source,
+                        () -> transcript.contains(message) && message.previewAttachments.contains(source)));
+                images.addView(attachment, wrap());
+            }
             for (ChatImage image : message.images) {
                 ImageView thumbnail = preview(image);
-                if (!message.user) {
-                    thumbnail.setContentDescription("生成的图片");
-                    thumbnail.setOnClickListener(ignored -> showImagePreview(image));
+                if (!message.user || nativeContactMedia) {
+                    if (!message.user) thumbnail.setContentDescription("生成的图片");
+                    thumbnail.setOnClickListener(ignored -> showImagePreview(image, message.images));
                 }
                 images.addView(thumbnail, new LayoutParams(dp(128), dp(96)));
             }
@@ -4048,6 +4155,8 @@ final class AiTestChatDialog extends Dialog {
     }
 
     enum AttachmentKind { IMAGE, VIDEO, FILE }
+
+    private record AttachmentSource(Uri uri, AttachmentKind kind, String name) { }
 
     static final class LoadedMedia {
         final String name;

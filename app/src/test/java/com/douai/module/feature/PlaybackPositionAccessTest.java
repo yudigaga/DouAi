@@ -1,9 +1,19 @@
 package com.douai.module.feature;
 
+import com.douai.module.scan.HostAdaptation;
+
 import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class PlaybackPositionAccessTest {
+    @Test public void profile413AllowsDoubleTapSeekWithoutOpeningTheOtherReadingActions() throws Exception {
+        var allows = FeedGestureToolsHook.class.getMethod("supportsGestureSeek", HostAdaptation.Profile.class, String.class);
+        assertEquals(true, allows.invoke(null, HostAdaptation.PROFILE_413, "double_tap"));
+        assertEquals(false, allows.invoke(null, HostAdaptation.PROFILE_413, "long_press"));
+        assertEquals(true, allows.invoke(null, HostAdaptation.PROFILE_410, "long_press"));
+        assertEquals(false, allows.invoke(null, HostAdaptation.PROFILE_408, "double_tap"));
+    }
+
     @Test public void seekUsesPercentAndClampsWithoutReachingNextCard() throws Exception {
         Fake player = new Fake();
         PlaybackPositionAccess.Snapshot p = new PlaybackPositionAccess.Snapshot("10",12_000,30_000,player);

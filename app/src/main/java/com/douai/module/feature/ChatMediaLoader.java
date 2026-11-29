@@ -173,6 +173,49 @@ public final class ChatMediaLoader {
         }
     }
 
+    public static final class LocalDocumentPreview implements AutoCloseable {
+        public final File file;
+        public final String format;
+        public final String name;
+
+        private LocalDocumentPreview(File file, String format, String name) {
+            this.file = file;
+            this.format = format;
+            this.name = name;
+        }
+
+        @Override public void close() { deleteTemporary(file); }
+    }
+
+    /** Stages the selected document for the in-process native reader without exporting its URI. */
+    public static LocalDocumentPreview stageDocumentPreview(Context context, Uri uri) throws Exception {
+        validateLocalUri(uri);
+        checkCancelled();
+        String name = documentName(context, uri);
+        String format = nativePreviewFormat(name, context.getContentResolver().getType(uri));
+        if (format == null) throw new IllegalArgumentException("不支持此文件预览格式");
+        File local = copyToCache(context, uri, "." + format,
+                "txt".equals(format) ? MAX_TEXT_BYTES : MAX_DOCUMENT_BYTES);
+        return new LocalDocumentPreview(local, format, name);
+    }
+
+    /** Copies a user-selected video into private cache for the in-process player. */
+    public static File stageVideoPreview(Context context, Uri uri) throws Exception {
+        validateLocalUri(uri);
+        File local = copyToCache(context, uri, ".video", MAX_VIDEO_BYTES);
+        if (local.length() != 0) return local;
+        deleteTemporary(local);
+        throw new IllegalArgumentException("视频文件为空");
+    }
+
+    static String nativePreviewFormat(String name, String mime) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if ("application/pdf".equals(mime) || lower.endsWith(".pdf")) return "pdf";
+        if ("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime)
+                || lower.endsWith(".docx")) return "docx";
+        return isTextDocument(name, mime) ? "txt" : null;
+    }
+
     public static String documentName(Context context, Uri uri) {
         try (Cursor cursor = context.getContentResolver().query(uri,
                 new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
