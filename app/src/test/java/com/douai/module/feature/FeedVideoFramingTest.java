@@ -27,6 +27,33 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(manifest=Config.NONE,sdk=35)
 public class FeedVideoFramingTest {
+    @Test public void glassReadsOnlyTheCurrentNativePlayerWhileCommentsAreOpenAndFramingIsOff() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture fixture = new FramingFixture()) {
+            fixture.holder.w.setId(0x7f0ad2c7);
+            fixture.framing.setEnabled(false);
+            Panel panel = fixture.holder.A2.mFeedContext;
+            panel.L0.open = true;
+            View decor = fixture.activity.getWindow().getDecorView();
+            SurfaceView other = new SurfaceView(fixture.activity);
+            fixture.activity.addContentView(other, new FrameLayout.LayoutParams(900, 1200));
+            other.layout(0, 0, 900, 1200);
+            fixture.select();
+
+            assertSame(fixture.surface, FeedVideoFraming.glassMedia(decor));
+            assertSame(fixture.holder.work, FeedVideoFraming.glassWork(fixture.surface));
+            assertNull(FeedVideoFraming.glassWork(other));
+            assertNull(FeedVideoFraming.glassMedia(new FrameLayout(fixture.activity)));
+
+            panel.current = new Holder();
+            assertNull(FeedVideoFraming.glassMedia(decor));
+            assertNull(FeedVideoFraming.glassWork(fixture.surface));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
     @Test public void host413FramesTheSelectedRendererUsingTheA2Binding() throws Throwable {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
@@ -41,7 +68,33 @@ public class FeedVideoFramingTest {
         }
     }
 
-    @Test public void host413ReleasesThePagerGutterForLandscapeVideoWithoutCroppingIt() throws Throwable {
+    @Test public void glassFollowsTheNativeCurrentCardBeforeItsSelectionHookArrives() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture fixture = new FramingFixture(true)) {
+            fixture.framing.setEnabled(false);
+            fixture.holder.w.setId(0x7f0ad2c7);
+            Holder next = fixture.nextCard();
+            next.w.setId(0x7f0ad2c7);
+            Panel panel = fixture.holder.A2.mFeedContext;
+            next.A2.mFeedContext = panel;
+            View decor = fixture.activity.getWindow().getDecorView();
+            fixture.select();
+
+            panel.current = next;
+            assertSame(next.player.getVideoView(), FeedVideoFraming.glassMedia(decor));
+            assertSame(next.work, FeedVideoFraming.glassWork(next.player.getVideoView()));
+            assertNull(FeedVideoFraming.glassWork(fixture.surface));
+
+            panel.current = fixture.holder;
+            assertSame(fixture.surface, FeedVideoFraming.glassMedia(decor));
+            assertNull(FeedVideoFraming.glassWork(next.player.getVideoView()));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test public void host413ReleasesThePagerGutterWithinTheSharedCropLimit() throws Throwable {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
         try (FramingFixture f = new FramingFixture(true, true)) {
@@ -53,7 +106,7 @@ public class FeedVideoFramingTest {
             ViewTreeObserver tree = f.holder.w.getViewTreeObserver();
             tree.dispatchOnPreDraw();
             assertEquals(View.GONE, f.holder.A2.mFeedContext.j.getVisibility());
-            assertEquals(1f, f.surface.getScaleY(), 0f);
+            assertEquals(4f/3f, f.surface.getScaleY(), 0f);
 
             f.pager.layout(0, 0, 270, 640);
             f.holder.w.layout(0, 0, 270, 640);
@@ -61,7 +114,7 @@ public class FeedVideoFramingTest {
             tree.dispatchOnGlobalLayout();
             tree.dispatchOnPreDraw();
             assertEquals(View.GONE, f.holder.A2.mFeedContext.j.getVisibility());
-            assertEquals(1f, f.surface.getScaleY(), 0f);
+            assertEquals(4f/3f, f.surface.getScaleY(), 0f);
             assertEquals(0f, f.surface.getTranslationY(), 0f);
 
             f.pager.insets = new WindowInsets.Builder()
@@ -73,35 +126,187 @@ public class FeedVideoFramingTest {
         }
     }
 
-    @Test public void host413SuppressesTheNativeColourBandsOnlyWhenVideoFillsTheCard() throws Throwable {
+    @Test public void host413SuppressesNativeColourBandsEvenWhenTheCropLimitLeavesSpace() throws Throwable {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
         try (FramingFixture f = new FramingFixture()) {
+            f.holder.w.setId(0x7f0ad2c7);
             var overlay = new com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout(f.activity);
             overlay.setId(0x7f0a3f3c);
             FrameLayout colours = new FrameLayout(f.activity);
             colours.setId(0x7f0a3eed);
             overlay.addView(colours, new android.widget.RelativeLayout.LayoutParams(-1, -1));
             f.holder.w.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
-            for (int edge : new int[]{Gravity.TOP, Gravity.BOTTOM}) {
-                var band = new android.widget.ImageView(f.activity);
-                band.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
-                band.setImageDrawable(new android.graphics.drawable.ColorDrawable(0xff75675f));
-                colours.addView(band, new FrameLayout.LayoutParams(270, 60, edge | Gravity.CENTER_HORIZONTAL));
-            }
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888);
+            addNativeBand(colours, bitmap, 270, Gravity.TOP);
+            addNativeBand(colours, bitmap, 270, Gravity.BOTTOM);
             overlay.layout(0, 0, 270, 600);
             colours.layout(0, 0, 270, 600);
 
             var tree = f.selectFramed();
             assertEquals(0f, colours.getTransitionAlpha(), 0f);
 
-            f.surface.layout(0, 210, 270, 390);
+            f.holder.work = new Work(new Video(270, 360));
+            f.surface.layout(0, 120, 270, 480);
             tree.dispatchOnGlobalLayout();
             tree.dispatchOnPreDraw();
+            assertEquals(4f/3f, f.surface.getScaleY(), 0f);
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test @Config(qualifiers="w360dp-h800dp-port")
+    public void host413SuppressesBandsOnAnAlreadyFilledNativeRendererAndRestoresOnDisable() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture()) {
+            f.holder.w.setId(0x7f0ad2c7);
+            f.holder.work = new Work(new Video(1080, 1920));
+            f.surface.layout(-34, 0, 304, 600);
+            var overlay = new com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout(f.activity);
+            overlay.setId(0x7f0a3f3c);
+            FrameLayout colours = new FrameLayout(f.activity);
+            colours.setId(0x7f0a3eed);
+            overlay.addView(colours, new android.widget.RelativeLayout.LayoutParams(-1, -1));
+            f.holder.w.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888);
+            addNativeBand(colours, bitmap, 338, Gravity.TOP);
+            addNativeBand(colours, bitmap, 338, Gravity.BOTTOM);
+            overlay.layout(0, 0, 270, 600);
+            colours.layout(0, 0, 270, 600);
+
+            f.select();
+            f.holder.w.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(1f, f.surface.getScaleX(), 0f);
+            assertEquals(1f, f.surface.getScaleY(), 0f);
+            assertEquals(0f, f.surface.getTranslationX(), 0f);
+            assertEquals(0f, f.surface.getTranslationY(), 0f);
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+
+            f.framing.setEnabled(false);
             assertEquals(1f, colours.getTransitionAlpha(), 0f);
         } finally {
             HostAdaptation.setCurrentProfile(previous);
         }
+    }
+
+    @Test public void host413HidesTheLandscapeBackgroundWithoutResizingTheNativeSurface() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture()) {
+            f.holder.w.setId(0x7f0ad2c7);
+            f.holder.work = new Work(new Video(1920, 1080));
+            f.surface.layout(0, 100, 270, 252);
+            f.surface.setPivotY(76);
+            android.widget.ImageView colour = new androidx.appcompat.widget.AppCompatImageView(f.activity);
+            colour.setId(0x7f0a3efe);
+            colour.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            colour.setBackgroundColor(0xff3c282d);
+            f.holder.w.addView(colour, 0, new FrameLayout.LayoutParams(-1, -1));
+            colour.layout(0, 0, 270, 600);
+            View control = new View(f.activity);
+            f.holder.w.addView(control);
+
+            f.select();
+            f.holder.w.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(0f, colour.getTransitionAlpha(), 0f);
+            assertEquals(View.VISIBLE, colour.getVisibility());
+            assertEquals(1f, control.getTransitionAlpha(), 0f);
+            assertEquals(4f/3f, f.surface.getScaleY(), 0f);
+            assertEquals(152, f.surface.getHeight());
+
+            f.framing.setEnabled(false);
+            assertEquals(1f, colour.getTransitionAlpha(), 0f);
+            assertEquals(0xff3c282d, ((android.graphics.drawable.ColorDrawable) colour.getBackground()).getColor());
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test @Config(qualifiers="w360dp-h800dp-port")
+    public void host413KeepsAnUntranslatedHorizontalColourLeaseWhileThePreviousCardIsVisible() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture(true)) {
+            ViewTreeObserver tree = f.selectFramed();
+            Holder next = f.nextCard();
+            next.A2.mFeedContext = f.holder.A2.mFeedContext;
+            next.work = new Work(new Video(1920, 1080));
+            next.w.setId(0x7f0ad2c7);
+            f.holder.w.layout(0, -300, 270, 300);
+            next.w.layout(0, 300, 270, 900);
+            View renderer = next.getFeedPlayerView().getVideoView();
+            renderer.layout(-45, 199, 315, 401);
+            android.widget.ImageView colour = new androidx.appcompat.widget.AppCompatImageView(f.activity);
+            colour.setId(0x7f0a3efe);
+            colour.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            colour.setBackgroundColor(0xff3c282d);
+            next.w.addView(colour, 0, new FrameLayout.LayoutParams(-1, -1));
+            colour.layout(0, 0, 270, 600);
+
+            next.A2.mFeedContext.current = next;
+            f.harness.invoke(Holder.class.getMethod("selected"), next);
+            tree.dispatchOnPreDraw();
+            assertEquals("The previous visible card still owns its framing", 1.25f, f.surface.getScaleX(), 0f);
+            assertEquals(1f, renderer.getScaleY(), 0f);
+            assertEquals(0f, renderer.getTranslationY(), 0f);
+            assertEquals(0f, colour.getTransitionAlpha(), 0f);
+
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f, f.surface.getScaleX(), 0f);
+            assertEquals(0f, colour.getTransitionAlpha(), 0f);
+
+            f.framing.setEnabled(false);
+            assertEquals(1f, colour.getTransitionAlpha(), 0f);
+            assertEquals(1f, f.surface.getScaleX(), 0f);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test public void host413KeepsLateNativeBandsHiddenWhenTheRendererChangesWidth() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture()) {
+            f.holder.w.setId(0x7f0ad2c7);
+            var overlay = new com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout(f.activity);
+            overlay.setId(0x7f0a3f3c);
+            FrameLayout colours = new FrameLayout(f.activity);
+            colours.setId(0x7f0a3eed);
+            overlay.addView(colours, new android.widget.RelativeLayout.LayoutParams(-1, -1));
+            f.holder.w.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+            overlay.layout(0, 0, 270, 600);
+            colours.layout(0, 0, 270, 600);
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888);
+            addNativeBand(colours, bitmap, 270, Gravity.TOP);
+            ViewTreeObserver tree = f.selectFramed();
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+
+            f.surface.layout(-34, 0, 304, 600);
+            addNativeBand(colours, bitmap, 270, Gravity.BOTTOM);
+            addNativeBand(colours, bitmap, 338, Gravity.TOP);
+            addNativeBand(colours, bitmap, 338, Gravity.BOTTOM);
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+            assertEquals(1f, f.surface.getScaleX(), 0f);
+
+            f.framing.setEnabled(false);
+            assertEquals(1f, colours.getTransitionAlpha(), 0f);
+            assertEquals(4, colours.getChildCount());
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    private static void addNativeBand(FrameLayout colours, android.graphics.Bitmap bitmap, int width, int edge) {
+        var band = new android.widget.ImageView(colours.getContext());
+        band.setImageBitmap(bitmap);
+        band.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        colours.addView(band, new FrameLayout.LayoutParams(width, 60, edge | Gravity.CENTER_HORIZONTAL));
     }
 
     @Test public void host413OnlyReleasesAFullWidthVerifiedPagerReservationWithHiddenSystemBars() {
@@ -324,7 +529,7 @@ public class FeedVideoFramingTest {
         }
     }
 
-    @Test public void layoutRecoveryLeavesNativeFitAndLateClipAlone() throws Throwable {
+    @Test public void layoutRecoveryUsesTheCappedScaleAndLeavesLateNativeClipsAlone() throws Throwable {
         for(boolean addClip:new boolean[]{false,true}){
             try(FramingFixture f=new FramingFixture(true)){
                 ViewTreeObserver tree=f.selectFramed();
@@ -338,8 +543,9 @@ public class FeedVideoFramingTest {
                 else f.holder.w.layout(0,0,270,780);
 
                 assertFalse(tree.dispatchOnPreDraw());
-                assertEquals(1f,f.surface.getScaleX(),0f);
-                assertEquals(1f,f.surface.getScaleY(),0f);
+                float expected=addClip?1f:4f/3f;
+                assertEquals(expected,f.surface.getScaleX(),0f);
+                assertEquals(expected,f.surface.getScaleY(),0f);
                 if(addClip)assertEquals(clip,f.surface.getClipBounds());
             }
         }
@@ -418,11 +624,13 @@ public class FeedVideoFramingTest {
         }
     }
 
-    @Test public void modestCropFillsWideMismatchFitsAndUnknownRemainsUntouched() {
+    @Test public void everyAspectUsesTheLargestScaleThatKeepsAtLeastThreeQuartersVisible() {
         assertArrayEquals(new int[]{1350,2400}, FeedVideoFraming.size(1080,1920,1080,2400)); // 80% retained
-        assertArrayEquals(new int[]{1080,608}, FeedVideoFraming.size(1920,1080,1080,2400));
+        assertArrayEquals(new int[]{1440,810}, FeedVideoFraming.size(1920,1080,1080,2400));
         assertArrayEquals(new int[]{1000,1000}, FeedVideoFraming.size(400,400,750,1000)); // exactly 75%
-        assertArrayEquals(new int[]{749,749}, FeedVideoFraming.size(400,400,749,1000));
+        assertArrayEquals(new int[]{999,999}, FeedVideoFraming.size(400,400,749,1000));
+        assertArrayEquals(new int[]{1920,3199}, FeedVideoFraming.size(1440,2399,1440,3200));
+        assertArrayEquals(new int[]{1920,3200}, FeedVideoFraming.size(1440,2400,1440,3200));
         assertNull(FeedVideoFraming.size(0,1920,1080,2400));
         assertNull(FeedVideoFraming.size(1080,1920,0,0));
     }
@@ -455,7 +663,7 @@ public class FeedVideoFramingTest {
         } finally {a.finish();}
     }
 
-    @Test public void fittedWideVideoGetsSymmetricBarsAndHostAnimationOwnershipIsRespected() {
+    @Test public void cappedWideVideoGetsSymmetricBarsAndHostAnimationOwnershipIsRespected() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();
         try{
             FrameLayout card=new FrameLayout(a);SurfaceView surface=new SurfaceView(a);
@@ -463,7 +671,10 @@ public class FeedVideoFramingTest {
             card.layout(0,0,1080,2400);surface.layout(0,1792,1080,2400);
             FeedVideoFraming.Geometry g=new FeedVideoFraming.Geometry();
             assertTrue(g.frame(surface,card,1920,1080));
-            assertEquals(-896f,surface.getTranslationY(),.1f);
+            float scale=surface.getScaleY();
+            assertEquals(4f/3f,scale,0f);
+            float top=surface.getTop()+surface.getTranslationY()+(1f-scale)*surface.getPivotY();
+            assertEquals(top,card.getHeight()-top-surface.getHeight()*scale,.01f);
             surface.setTranslationY(17f);
             assertFalse(g.frame(surface,card,1920,1080));g.restore();
             assertEquals(17f,surface.getTranslationY(),0);
@@ -600,6 +811,161 @@ public class FeedVideoFramingTest {
             next.w.layout(0,100,270,700);
             assertFalse(tree.dispatchOnPreDraw());
             assertEquals(1.25f,media.getScaleX(),0);
+        }
+    }
+
+    @Test @Config(qualifiers="w360dp-h800dp-port")
+    public void host413FramesBoundAdjacentVideoBeforeItEntersTheViewport() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try {
+            for (int state : new int[]{0, 2}) {
+                try (FramingFixture f = new FramingFixture(true)) {
+                    f.pager.state = state;
+                    f.selectFramed();
+                    Holder next = f.nextCard();
+                    next.A2.mFeedContext = f.holder.A2.mFeedContext;
+                    View media = next.player.getVideoView();
+                    Rect clip = new Rect(), viewport = new Rect();
+                    assertTrue(f.pager.getGlobalVisibleRect(viewport));
+                    assertFalse(next.w.getGlobalVisibleRect(clip) && Rect.intersects(clip, viewport));
+
+                    f.bind(next, next.work);
+                    ViewTreeObserver tree = f.pager.getViewTreeObserver();
+                    tree.dispatchOnPreDraw();
+                    assertEquals("Prepare the verified card before its first visible frame", 1.25f, media.getScaleX(), 0f);
+
+                    next.beforeBind = () -> assertEquals("Release the earlier transform before recycling", 1f, media.getScaleX(), 0f);
+                    f.bind(next, new Work());
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f, media.getScaleX(), 0f);
+
+                    next.w.layout(0, 0, 270, 600);
+                    next.A2.mFeedContext.current = next;
+                    f.harness.invoke(Holder.class.getMethod("selected"), next);
+                    assertEquals("Handoff must keep the prepared frame", 1.25f, media.getScaleX(), 0f);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f, media.getScaleX(), 0f);
+
+                    f.framing.setEnabled(false);
+                    assertEquals(1f, media.getScaleX(), 0f);
+                    assertEquals(1f, f.surface.getScaleX(), 0f);
+                }
+            }
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test @Config(qualifiers="w360dp-h800dp-port")
+    public void host413PreparesThreeBoundPagesAndRetainsFramingOnAProgrammaticSkip() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture(true)) {
+            f.pager.state = 0;
+            ViewTreeObserver tree = f.selectFramed();
+            List<Holder> ahead = new ArrayList<>();
+            Rect clip = new Rect(), viewport = new Rect();
+            assertTrue(f.pager.getGlobalVisibleRect(viewport));
+            for (int page = 1; page <= 4; page++) {
+                Holder card = f.nextCard();
+                card.A2.mFeedContext = f.holder.A2.mFeedContext;
+                card.w.layout(0, page * 600, 270, (page + 1) * 600);
+                assertFalse(card.w.getGlobalVisibleRect(clip) && Rect.intersects(clip, viewport));
+                f.bind(card, card.work);
+                ahead.add(card);
+            }
+            for (int frame = 0; frame < 3; frame++) tree.dispatchOnPreDraw();
+            for (int index = 0; index < 3; index++) {
+                assertEquals("Prepare each of the first three already bound pages",
+                        1.25f, ahead.get(index).player.getVideoView().getScaleX(), 0f);
+            }
+            assertEquals("A bound page beyond the preparation radius keeps its native properties",
+                    1f, ahead.get(3).player.getVideoView().getScaleX(), 0f);
+
+            f.pager.state = 2;
+            f.holder.w.layout(0, -1800, 270, -1200);
+            for (int index = 0; index < ahead.size(); index++) {
+                int y = (index - 2) * 600;
+                ahead.get(index).w.layout(0, y, 270, y + 600);
+            }
+            Holder target = ahead.get(2);
+            target.A2.mFeedContext.current = target;
+            f.harness.invoke(Holder.class.getMethod("selected"), target);
+            assertEquals(1.25f, target.player.getVideoView().getScaleX(), 0f);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f, target.player.getVideoView().getScaleX(), 0f);
+
+            f.framing.setEnabled(false);
+            for (Holder card : ahead) assertEquals(1f, card.player.getVideoView().getScaleX(), 0f);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test @Config(qualifiers="w360dp-h800dp-port")
+    public void host413PreparesTheReverseCardAndKeepsItsLateBandsHiddenThroughHandoff() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture(true)) {
+            f.pager.state = 0;
+            ViewTreeObserver tree = f.selectFramed();
+            Holder behind = f.nextCard();
+            behind.A2.mFeedContext = f.holder.A2.mFeedContext;
+            behind.w.setId(0x7f0ad2c7);
+            behind.w.layout(0, -600, 270, 0);
+            View renderer = behind.player.getVideoView();
+            var overlay = new com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout(f.activity);
+            overlay.setId(0x7f0a3f3c);
+            FrameLayout colours = new FrameLayout(f.activity);
+            colours.setId(0x7f0a3eed);
+            overlay.addView(colours, new android.widget.RelativeLayout.LayoutParams(-1, -1));
+            behind.w.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+            overlay.layout(0, 0, 270, 600);
+            colours.layout(0, 0, 270, 600);
+
+            f.bind(behind, behind.work);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f, renderer.getScaleX(), 0f);
+            assertEquals("The verified empty container already owns the paint lease", 0f,
+                    colours.getTransitionAlpha(), 0f);
+
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888);
+            addNativeBand(colours, bitmap, 270, Gravity.TOP);
+            addNativeBand(colours, bitmap, 270, Gravity.BOTTOM);
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+
+            f.pager.state = 1;
+            behind.w.layout(0, -260, 270, 340);
+            f.holder.w.layout(0, 340, 270, 940);
+            behind.A2.mFeedContext.current = behind;
+            f.harness.invoke(Holder.class.getMethod("selected"), behind);
+            assertEquals(1.25f, renderer.getScaleX(), 0f);
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+            tree.dispatchOnPreDraw();
+
+            behind.beforeBind = () -> assertEquals("Release the selected card's paint before recycling", 1f,
+                    colours.getTransitionAlpha(), 0f);
+            f.bind(behind, new Work());
+            tree.dispatchOnPreDraw();
+            assertEquals(0f, colours.getTransitionAlpha(), 0f);
+
+            f.holder.A2.mFeedContext.current = f.holder;
+            f.select();
+            tree.dispatchOnPreDraw();
+            assertEquals("The still visible outgoing card keeps its paint lease", 0f,
+                    colours.getTransitionAlpha(), 0f);
+
+            behind.w.layout(0, -2400, 270, -1800);
+            f.holder.w.layout(0, 0, 270, 600);
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            assertEquals(1f, renderer.getScaleX(), 0f);
+            assertEquals(1f, colours.getTransitionAlpha(), 0f);
+            f.framing.setEnabled(false);
+            assertEquals(1f, f.surface.getScaleX(), 0f);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
         }
     }
 
@@ -911,7 +1277,8 @@ public class FeedVideoFramingTest {
         public String getEventType(){return "homepage_hot";}
     }
     public static class Dialog {
-        public boolean comments(boolean unused){return false;}
+        boolean open;
+        public boolean comments(boolean unused){return open;}
         public void LJJIJIIJIL(String name,boolean show){}
     }
     public static class Work {

@@ -97,6 +97,45 @@ public class LiquidGlassTargetsTest {
         } finally {a.finish();}
     }
 
+    @Test public void bothProfilesRecognizeTheNativeCommentSheetAndLeaveItsScrimUntouched() {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        try {
+            for(boolean newer:new boolean[]{false,true}) {
+                HostAdaptation.setCurrentProfile(newer?HostAdaptation.PROFILE_413:HostAdaptation.PROFILE_410);
+                FrameLayout window=new FrameLayout(activity),owner=new FrameLayout(activity);
+                owner.setId(0x7f0a1cfb);
+                place(window,owner,0,0,360,800);
+                View scrim=new View(activity);scrim.setId(0x7f0a552a);
+                place(owner,scrim,0,0,360,800);
+                var nested=new com.ss.android.ugc.aweme.comment.widget.CommentNestedLayout(activity);
+                nested.setId(0x7f0a795e);nested.setOrientation(android.widget.LinearLayout.VERTICAL);
+                place(owner,nested,0,250,360,550);
+                FrameLayout sheet=new FrameLayout(activity);
+                sheet.setId(newer?0x7f0a4211:0x7f0a42dc);
+                nested.addView(sheet,new android.widget.LinearLayout.LayoutParams(-1,-1));
+                android.widget.LinearLayout column=new android.widget.LinearLayout(activity);
+                column.setOrientation(android.widget.LinearLayout.VERTICAL);
+                column.setId(newer?0x7f0a70f7:0x7f0a7204);
+                sheet.addView(column,new FrameLayout.LayoutParams(-1,-1));
+                FrameLayout header=new FrameLayout(activity);
+                header.setId(newer?0x7f0a28dd:0x7f0a2973);
+                column.addView(header,new android.widget.LinearLayout.LayoutParams(-1,54));
+                View pager=new com.ss.android.ugc.aweme.comment.widget.FixedCommentViewPager(activity);
+                pager.setId(newer?0x7f0a9d99:0x7f0a9ef4);
+                column.addView(pager,new android.widget.LinearLayout.LayoutParams(-1,0,1));
+                activity.setContentView(window);layout(window);
+                Map<View,Boolean> result=LiquidGlassTargets.find(window);
+                assertEquals(Map.of(sheet,false),result);
+                header.setId(View.NO_ID);
+                assertTrue(LiquidGlassTargets.find(window).isEmpty());
+            }
+        }finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();
+        }
+    }
+
     @Test public void hiddenOrTooDeepMediaCannotMakeItsNavigationAncestorAMotionTarget() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();
         try {

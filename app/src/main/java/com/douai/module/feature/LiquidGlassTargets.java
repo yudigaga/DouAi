@@ -21,7 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Glass belongs to navigation; native controls may move without changing material. */
+/** The glass material follows verified native chrome and panel backgrounds. */
 final class LiquidGlassTargets {
     static final int MAX_NODES=4096, MAX_TARGETS=192;
     private static final int MAX_MOTION_TARGETS=96;
@@ -38,9 +38,21 @@ final class LiquidGlassTargets {
     static final class TreeSnapshot {
         final View root;
         final List<View> nodes;
+        final List<View> panels;
         final boolean truncated;
         private TreeSnapshot(View root,List<View> nodes,boolean truncated) {
             this.root=root;this.nodes=Collections.unmodifiableList(nodes);this.truncated=truncated;
+            ArrayList<View> matches=new ArrayList<>();
+            if(!truncated)for(View node:nodes){
+                if(node!=root && LiquidGlassSurfaces.matches(node))matches.add(node);
+                View moduleBackground=LiquidGlassSidebarSurfaces.modulePanel(node);
+                if(moduleBackground==null)continue;
+                // Inspect only the two known card backgrounds inside the module-owned section.
+                matches.add(moduleBackground);
+                View nativeBackground=LiquidGlassSidebarSurfaces.moduleNativePanel(node);
+                if(nativeBackground!=null)matches.add(nativeBackground);
+            }
+            panels=Collections.unmodifiableList(matches);
         }
     }
     static TreeSnapshot snapshot(View root) {
@@ -64,6 +76,11 @@ final class LiquidGlassTargets {
         for(View view:nodes) if(view!=root && view.getVisibility()==View.VISIBLE && floating(view) && !mediaAncestors.contains(view)) {
             if(result.size()>=MAX_TARGETS)break;
             if(geometrySafe(view,root,true,activityWindow) && !ownedAncestor(view,result))result.put(view,true);
+        }
+        for(View view:snapshot.panels) {
+            if(result.size()>=MAX_TARGETS)break;
+            if(LiquidGlassSurfaces.matches(view) && geometrySafe(view,root,false,activityWindow))
+                result.putIfAbsent(view,false);
         }
         return new Selection(result,false,result.size()>=MAX_TARGETS);
     }
@@ -214,15 +231,17 @@ final class LiquidGlassTargets {
         int viewportWidth=activityWindow?root.getWidth():Math.max(root.getWidth(),display.widthPixels);
         int viewportHeight=activityWindow?root.getHeight():Math.max(root.getHeight(),display.heightPixels);
         long area=(long)width*height,viewportArea=(long)viewportWidth*viewportHeight;
-        if(area>viewportArea*.35d || height>viewportHeight*(floating?.22d:.35d))return false;
+        double maxArea=viewportArea*(floating?.35d:1d), maxHeight=viewportHeight*(floating?.22d:1d);
+        if(area>maxArea || height>maxHeight || !floating && width>viewportWidth)return false;
         android.graphics.Matrix transform=new android.graphics.Matrix();View current=view;
         for(int depth=0;depth<=40;depth++) {
+            if(!floating && current.getVisibility()!=View.VISIBLE)return false;
             transform.postConcat(current.getMatrix());
             if(current==root) {
                 android.graphics.RectF painted=new android.graphics.RectF(0,0,width,height);transform.mapRect(painted);
                 return Float.isFinite(painted.width()) && Float.isFinite(painted.height()) && !painted.isEmpty()
-                        && painted.width()*(double)painted.height()<=viewportArea*.35d
-                        && painted.height()<=viewportHeight*(floating?.22d:.35d);
+                        && painted.width()*(double)painted.height()<=maxArea
+                        && painted.height()<=maxHeight && (floating || painted.width()<=viewportWidth);
             }
             if(!(current.getParent() instanceof View))return false;
             View parent=(View)current.getParent();

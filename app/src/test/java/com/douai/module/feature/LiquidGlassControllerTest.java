@@ -22,6 +22,7 @@ import android.widget.TextView;
 import com.douai.module.config.HomeUiCustomizationSettings;
 import com.douai.module.config.HomeUiIconFixtures;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import com.ss.android.ugc.aweme.view.CountingFrameLayout;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.tabstrip.item.HomeTopTabItemViewNew;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar;
@@ -59,6 +60,93 @@ public class LiquidGlassControllerTest {
         values.put("theme_gravity_enabled",gravity);values.put(HomeUiCustomizationSettings.ICONS,icons);
         values.put(HomeUiCustomizationSettings.HIDE_LABELS,hide);return new LocalOptions(values);
     }
+    @Test public void panelMaterialKeepsNativeGeometryAndRestoresItsBackground() {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root=new FrameLayout(activity),panel=new FrameLayout(activity);
+        FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(300,520);
+        params.setMargins(12,24,8,6);
+        root.addView(panel,params);
+        Drawable original=new ColorDrawable(0xff21252d);
+        panel.setBackground(original);
+        panel.setPadding(2,3,4,5);
+        panel.setClipToOutline(true);
+        activity.setContentView(root);
+        root.layout(0,0,360,800);
+        panel.layout(12,24,312,544);
+        original.setBounds(0,0,300,520);
+        try(LiquidGlassBackdrop backdrop=new LiquidGlassBackdrop(root,null);
+            LiquidGlassController.Binding binding=new LiquidGlassController.Binding(panel,false,backdrop)) {
+            assertTrue(panel.getBackground() instanceof LiquidGlassDrawable);
+            assertFalse(binding.refreshLayout(List.of(),16));
+            assertEquals(300,params.width);
+            assertEquals(520,params.height);
+            assertEquals(12,params.leftMargin);
+            assertEquals(24,params.topMargin);
+            assertEquals(3,panel.getPaddingTop());
+            assertTrue(panel.getClipToOutline());
+            android.graphics.Outline outline=new android.graphics.Outline();
+            panel.getBackground().setBounds(0,0,300,520);
+            panel.getBackground().getOutline(outline);
+            assertEquals(0f,outline.getRadius(),0f);
+        }finally{
+            assertSame(original,panel.getBackground());
+            activity.finish();
+        }
+    }
+
+    @Test public void nativeCommentSheetRethemesHostBackgroundUpdatesAndKeepsItsComposer() {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        LiquidGlassController controller=new LiquidGlassController(activity,options(true),null);
+        try {
+            FrameLayout container=new FrameLayout(activity);
+            FrameLayout sheet=new FrameLayout(activity);
+            sheet.setId(0x7f0a4211);
+            FrameLayout.LayoutParams sheetParams=new FrameLayout.LayoutParams(-1,500,Gravity.BOTTOM);
+            container.addView(sheet,sheetParams);
+            LinearLayout column=new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);column.setId(0x7f0a70f7);
+            sheet.addView(column,new FrameLayout.LayoutParams(-1,-1));
+            FrameLayout listMount=new FrameLayout(activity);listMount.setId(0x7f0a4212);
+            column.addView(listMount,new LinearLayout.LayoutParams(-1,0,1));
+            View list=new com.ss.android.ugc.aweme.comment.widget.CommentRecyclerView(activity);
+            list.setId(0x7f0a74f1);
+            listMount.addView(list,new FrameLayout.LayoutParams(-1,-1));
+            FrameLayout composer=new FrameLayout(activity);composer.setId(0x7f0a567f);
+            LinearLayout.LayoutParams composerParams=new LinearLayout.LayoutParams(-1,60);
+            column.addView(composer,composerParams);
+            EditText input=new EditText(activity);
+            composer.addView(input,new FrameLayout.LayoutParams(-1,-1));
+            Drawable hostSheet=new ColorDrawable(0xffeeeeee),hostComposer=new ColorDrawable(0xfffafafa);
+            sheet.setBackground(hostSheet);composer.setBackground(hostComposer);
+            Drawable editorBackground=input.getBackground();
+            activity.setContentView(container);
+            View decor=activity.getWindow().getDecorView();
+            layout(decor);
+            controller.onActivityResumed(activity);
+            assertTrue(sheet.getBackground() instanceof LiquidGlassDrawable);
+            assertTrue(composer.getBackground() instanceof LiquidGlassDrawable);
+            assertSame(editorBackground,input.getBackground());
+            assertSame(listMount,list.getParent());
+
+            Drawable replacement=new ColorDrawable(0xff171717);
+            sheet.setBackground(replacement);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertTrue(sheet.getBackground() instanceof LiquidGlassDrawable);
+            assertEquals(500,sheetParams.height);
+            assertEquals(60,composerParams.height);
+            controller.setOptions(options(false));
+            assertSame(replacement,sheet.getBackground());
+            assertSame(hostComposer,composer.getBackground());
+            assertSame(editorBackground,input.getBackground());
+        }finally{
+            controller.close();
+            activity.finish();
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
     @Test public void enablingDecoratesOnlyNavigationAndDisablingRestoresItsLayoutAndHitState() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();
         LiquidGlassController controller=new LiquidGlassController(a,options(false),null);

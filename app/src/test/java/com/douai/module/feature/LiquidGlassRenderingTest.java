@@ -23,7 +23,17 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
 import android.widget.TextView;
+
+import androidx.constraintlayout.widget.ConstraintLayout;
+
+import com.bytedance.lighten.loader.SmartImageView;
+import com.douai.module.scan.HostAdaptation;
+import com.ss.android.ugc.aweme.discover.widget.BannerViewPager;
+import com.ss.android.ugc.aweme.profile.ui.ProfileBannerLayout;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -44,6 +54,255 @@ import static org.junit.Assert.*;
 @Config(manifest = Config.NONE, sdk = 35, packageName = "com.douai.module")
 @LooperMode(LooperMode.Mode.PAUSED)
 public final class LiquidGlassRenderingTest {
+    @Test public void theSameNativeViewCanBeReboundAfterTemporaryDetach() {
+        try(Fixture f=new Fixture();LiquidGlassBackdrop backdrop=f.backdrop()){
+            backdrop.setSource(f.surface);
+            backdrop.refresh();
+            f.copy.complete(0,PixelCopy.SUCCESS);
+            assertTrue(backdrop.owns(f.surface));
+            Bitmap previous=backdrop.frame();
+            assertNotNull(previous);
+            f.root.removeView(f.surface);
+            assertFalse(backdrop.owns(f.surface));
+            assertTrue(previous.isRecycled());
+            f.root.addView(f.surface,0,new FrameLayout.LayoutParams(240,320));
+            f.surface.layout(40,60,280,380);
+            if(!backdrop.owns(f.surface))backdrop.setSource(f.surface);
+            backdrop.refresh();
+            f.copy.complete(1,PixelCopy.SUCCESS);
+            assertTrue(backdrop.owns(f.surface));
+            assertNotNull(backdrop.frame());
+            assertNotSame(previous,backdrop.frame());
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void defaultProfileUsesNativeGradientEvenWhenThePictureIsOnlyAPlaceholder() {
+        try(Fixture f=new Fixture()){
+            android.widget.ImageView image=new android.widget.ImageView(f.activity);
+            var placeholder=new ColorDrawable(Color.WHITE);
+            image.setImageDrawable(placeholder);
+            image.layout(0,0,80,40);
+            placeholder.setBounds(0,0,80,40);
+            var gradient=new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{Color.TRANSPARENT,0xffff6598});
+            gradient.setBounds(11,7,91,47);
+            Bitmap sample=Bitmap.createBitmap(40,20,Bitmap.Config.ARGB_8888);
+            try {
+                assertEquals(LiquidGlassBackdrop.ProfilePaint.BACKGROUND,
+                        LiquidGlassBackdrop.drawProfileCover(image,placeholder,gradient,null,sample));
+                int high=sample.getPixel(20,1),low=sample.getPixel(20,18);
+                assertEquals(255,Color.alpha(high));
+                assertEquals(255,Color.alpha(low));
+                assertTrue(Color.green(high)>Color.green(low)+60);
+                assertTrue(Color.red(low)>Color.green(low)+60);
+                assertEquals(LiquidGlassBackdrop.ProfilePaint.NONE,
+                        LiquidGlassBackdrop.drawProfileCover(new View(f.activity),null,null,null,sample));
+            }finally {
+                sample.recycle();
+            }
+        }
+    }
+
+    @Test public void uniformlyScaledVideoStillSamplesItsBufferAndMapsTheClippedFootprint() {
+        try(Fixture f=new Fixture();LiquidGlassBackdrop backdrop=f.backdrop()){
+            f.surface.setPivotX(0);
+            f.surface.setPivotY(0);
+            f.surface.setScaleX(1.25f);
+            f.surface.setScaleY(1.25f);
+            f.surface.setTranslationX(-80);
+            backdrop.setSource(f.surface);
+            backdrop.refresh();
+            assertEquals(1,f.copy.requests.size());
+            f.copy.complete(0,PixelCopy.SUCCESS);
+            assertEquals(new Rect(-40,60,260,460),backdrop.sourceBounds());
+            assertEquals(new Rect(0,60,260,460),backdrop.visibleBounds());
+            assertEquals(240,backdrop.frame().getWidth());
+
+            f.surface.setRotation(10);
+            f.now=200;
+            backdrop.refresh();
+            assertNull(backdrop.frame());
+            assertEquals(1,f.copy.requests.size());
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test public void nonuniformCommentAncestorCanSampleOnlyTheIndependentRawBuffer() {
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            FrameLayout commentVideoHost = new FrameLayout(f.activity);
+            f.root.removeView(f.surface);
+            f.root.addView(commentVideoHost, new FrameLayout.LayoutParams(480, 560));
+            commentVideoHost.addView(f.surface, new FrameLayout.LayoutParams(240, 320));
+            commentVideoHost.layout(0, 0, 480, 560);
+            f.surface.layout(40, 60, 280, 380);
+            commentVideoHost.setPivotX(0);
+            commentVideoHost.setPivotY(0);
+            commentVideoHost.setScaleX(.8f);
+            commentVideoHost.setScaleY(1.15f);
+
+            backdrop.setSource(f.surface);
+            backdrop.refresh();
+            assertEquals(1, f.copy.requests.size());
+            f.copy.complete(0, PixelCopy.SUCCESS);
+            Bitmap raw = backdrop.frame();
+            assertNotNull(raw);
+            assertEquals(240, raw.getWidth());
+            assertEquals(320, raw.getHeight());
+            assertFalse(backdrop.isScreenMapped());
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test public void transientFailureKeepsOnlyARecentCopyOfTheSameVideoBuffer() {
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            backdrop.setSource(f.surface);
+            backdrop.refresh();
+            f.copy.complete(0, PixelCopy.SUCCESS);
+            Bitmap recent = backdrop.frame();
+            assertNotNull(recent);
+
+            f.now = 100;
+            backdrop.refresh();
+            assertEquals(2, f.copy.requests.size());
+            f.copy.complete(1, PixelCopy.ERROR_SOURCE_NO_DATA);
+            assertTrue(f.copy.requests.get(1).bitmap.isRecycled());
+            assertSame(recent, backdrop.frame());
+
+            f.now = 351;
+            assertNull(backdrop.frame());
+            assertTrue(recent.isRecycled());
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test public void aNewSurfaceOnTheSameViewInvalidatesThePriorBufferEvenAtTheSameSize() {
+        ValidSurface replacement = new ValidSurface();
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            backdrop.setSource(f.surface);
+            backdrop.refresh();
+            f.copy.complete(0, PixelCopy.SUCCESS);
+            Bitmap old = backdrop.frame();
+            assertNotNull(old);
+
+            f.surface.currentSurface = replacement;
+            assertNull(backdrop.frame());
+            assertTrue(old.isRecycled());
+        } finally {
+            replacement.release();
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test public void changingTheBufferOnTheSameViewClearsTheOldCaptureBackoff() {
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            backdrop.setSource(f.surface);
+            for (int i = 0; i < 3; i++) {
+                f.now = i * 100;
+                backdrop.refresh();
+                f.copy.complete(i, PixelCopy.ERROR_SOURCE_NO_DATA);
+            }
+            Surface replacement = new ValidSurface();
+            try {
+                f.surface.currentSurface = replacement;
+                f.now = 201;
+                backdrop.refresh();
+                assertEquals(4, f.copy.requests.size());
+                assertSame(replacement, f.copy.requests.get(3).source);
+                f.copy.complete(3, PixelCopy.SUCCESS);
+                assertNotNull(backdrop.frame());
+            } finally {
+                replacement.release();
+            }
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void decorativeSamplingDrawsOnlyTheCoverDrawableIntoABoundedBitmap() {
+        try(Fixture f=new Fixture()){
+            android.widget.ImageView image=new android.widget.ImageView(f.activity);
+            image.setBackgroundColor(Color.YELLOW);
+            image.layout(0,0,80,40);
+            Bitmap artwork=Bitmap.createBitmap(80,40,Bitmap.Config.ARGB_8888);
+            Bitmap sample=Bitmap.createBitmap(40,20,Bitmap.Config.ARGB_8888);
+            try {
+                Canvas original=new Canvas(artwork);
+                original.drawColor(Color.RED);
+                Paint blue=new Paint();blue.setColor(Color.BLUE);
+                original.drawRect(40,0,80,40,blue);
+                var drawable=new android.graphics.drawable.BitmapDrawable(f.activity.getResources(),artwork);
+                image.setImageDrawable(drawable);
+                drawable.setBounds(0,0,80,40);
+                assertTrue(LiquidGlassBackdrop.drawCover(image,drawable,sample));
+                assertEquals(Color.RED,sample.getPixel(6,10));
+                assertEquals(Color.BLUE,sample.getPixel(34,10));
+            }finally{
+                sample.recycle();
+                artwork.recycle();
+            }
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void movingTheSameVerifiedDecorativeImageKeepsThePublishedSample() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        Bitmap artwork = checker(240, 320);
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            SmartImageView cover = addVerifiedDecorativeCover(f);
+            cover.setImageBitmap(artwork);
+            cover.getDrawable().setBounds(0, 0, 240, 320);
+            assertTrue(LiquidGlassProfileSurfaces.isBackdropImage(cover));
+
+            backdrop.setSource(cover);
+            backdrop.refresh();
+            Bitmap original = backdrop.frame();
+            assertNotNull(original);
+            assertTrue(backdrop.isDecorativeSample());
+            cover.setTranslationY(16);
+
+            f.now = 900;
+            backdrop.refresh();
+            assertSame(original, backdrop.frame());
+            assertTrue(f.copy.requests.isEmpty());
+
+            ProfileBannerLayout nativeBanner=f.root.findViewById(0x7f0a938b);
+            nativeBanner.bind(null);
+            assertNull("A reused photo drawable cannot carry across an unbound profile", backdrop.frame());
+            assertTrue(original.isRecycled());
+        } finally {
+            artwork.recycle();
+            HostAdaptation.setCurrentProfile(previous);
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void panelFallbackDoesNotShowUnfilteredVideoEdgesAndStillHasGlassTone() {
+        try (Fixture f=new Fixture(); LiquidGlassBackdrop backdrop=f.backdrop()) {
+            f.label.setBackgroundColor(Color.WHITE);
+            try (LiquidGlassDrawable glass=new LiquidGlassDrawable(f.label,false,backdrop)) {
+                Bitmap image=Bitmap.createBitmap(160,240,Bitmap.Config.ARGB_8888);
+                try {
+                    glass.setBounds(0,0,160,240);
+                    image.eraseColor(Color.BLACK);
+                    glass.draw(new Canvas(image));
+                    int overBlack=image.getPixel(80,120);
+                    image.eraseColor(Color.WHITE);
+                    glass.draw(new Canvas(image));
+                    assertEquals(overBlack,image.getPixel(80,120));
+                    assertNotEquals(Color.WHITE,image.getPixel(80,120));
+                    assertNotEquals(image.getPixel(80,22),image.getPixel(80,218));
+                }finally{
+                    image.recycle();
+                }
+            }
+        }
+    }
+
     @Test public void largePortraitAndLandscapeCaptureFit512WithoutUpscaling() {
         assertArrayEquals(new int[]{230, 512}, LiquidGlassBackdrop.captureSize(1080, 2400));
         assertArrayEquals(new int[]{512, 230}, LiquidGlassBackdrop.captureSize(2400, 1080));
@@ -120,6 +379,29 @@ public final class LiquidGlassRenderingTest {
             assertTrue(f.copy.requests.isEmpty()); assertNull(backdrop.frame());
             assertTrue(backdrop.sourceBounds().isEmpty());
         }
+    }
+
+    @Test public void switchingToAnOrdinaryDecoratedImageReleasesThePreviousSource() {
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            backdrop.setSource(f.surface);
+            backdrop.refresh();
+            f.copy.complete(0, PixelCopy.SUCCESS);
+            Bitmap previous = backdrop.frame();
+            assertNotNull(previous);
+
+            ImageView ordinary = new ImageView(f.activity);
+            ordinary.setId(0x7f0a860d);
+            ordinary.setBackgroundColor(Color.YELLOW);
+            ordinary.setImageDrawable(new ColorDrawable(Color.BLUE));
+            f.root.addView(ordinary, new FrameLayout.LayoutParams(240, 320));
+            ordinary.layout(40, 60, 280, 380);
+            backdrop.setSource(ordinary);
+            backdrop.refresh();
+            assertTrue(previous.isRecycled());
+            assertNull(backdrop.frame());
+            assertEquals(1, f.copy.requests.size());
+        }
+        assertBudgetAvailable();
     }
 
     @Test public void drawableChangesOnlyBackgroundAndClearsResourcesBeforeFrameRecycle() {
@@ -341,6 +623,39 @@ public final class LiquidGlassRenderingTest {
         return image;
     }
 
+    private static SmartImageView addVerifiedDecorativeCover(Fixture f) throws Exception {
+        FrameLayout profile = new FrameLayout(f.activity);
+        FrameLayout cover = new FrameLayout(f.activity);
+        ConstraintLayout mount = new ConstraintLayout(f.activity);
+        ProfileBannerLayout banner = new ProfileBannerLayout(f.activity);
+        banner.bind(new com.ss.android.ugc.aweme.profile.model.User());
+        FrameLayout content = new FrameLayout(f.activity);
+        BannerViewPager pager = new BannerViewPager(f.activity);
+        SmartImageView image = new SmartImageView(f.activity);
+        LinearLayout profileBody = new LinearLayout(f.activity);
+        RelativeLayout toolbar = new RelativeLayout(f.activity);
+        cover.setId(0x7f0a938e);
+        mount.setId(0x7f0a2b3a);
+        banner.setId(0x7f0a938b);
+        pager.setId(0x7f0a938c);
+        profileBody.setId(0x7f0a7032);
+        toolbar.setId(0x7f0ab955);
+        image.setTag(Class.forName("X.12jf").getConstructor().newInstance());
+        pager.addView(image, new FrameLayout.LayoutParams(-1, -1));
+        content.addView(pager, new FrameLayout.LayoutParams(-1, -1));
+        banner.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        mount.addView(banner, new ConstraintLayout.LayoutParams(-1, -1));
+        cover.addView(mount, new FrameLayout.LayoutParams(-1, -1));
+        profile.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        profile.addView(profileBody, new FrameLayout.LayoutParams(0, 0));
+        profile.addView(toolbar, new FrameLayout.LayoutParams(0, 0));
+        f.root.addView(profile, new FrameLayout.LayoutParams(240, 320));
+        profile.measure(View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY));
+        profile.layout(0, 0, 240, 320);
+        return image;
+    }
+
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void nativeRuntimeShaderAcceptsTheBackgroundRefractionProgram() throws Exception {
         Bitmap source = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
@@ -463,9 +778,9 @@ public final class LiquidGlassRenderingTest {
 
     private static final class Copy implements LiquidGlassBackdrop.Copier {
         final List<Request> requests = new ArrayList<>();
-        @Override public void request(SurfaceView source, Bitmap bitmap,
+        @Override public void request(Surface source, Bitmap bitmap,
                                       PixelCopy.OnPixelCopyFinishedListener listener, Handler handler) {
-            requests.add(new Request(bitmap, listener));
+            requests.add(new Request(source, bitmap, listener));
         }
         void complete(int index, int result) {
             Request request = requests.get(index);
@@ -474,10 +789,11 @@ public final class LiquidGlassRenderingTest {
         }
     }
     private static final class Request {
+        final Surface source;
         final Bitmap bitmap;
         final PixelCopy.OnPixelCopyFinishedListener listener;
-        Request(Bitmap bitmap, PixelCopy.OnPixelCopyFinishedListener listener) {
-            this.bitmap = bitmap; this.listener = listener;
+        Request(Surface source, Bitmap bitmap, PixelCopy.OnPixelCopyFinishedListener listener) {
+            this.source = source; this.bitmap = bitmap; this.listener = listener;
         }
     }
     private static final class ValidSurface extends Surface {
@@ -486,9 +802,10 @@ public final class LiquidGlassRenderingTest {
     }
     private static final class VideoSurface extends SurfaceView {
         final Surface validSurface = new ValidSurface();
+        Surface currentSurface = validSurface;
         final SurfaceHolder holder = (SurfaceHolder) Proxy.newProxyInstance(SurfaceHolder.class.getClassLoader(),
                 new Class<?>[]{SurfaceHolder.class}, (proxy, method, args) -> {
-                    if ("getSurface".equals(method.getName())) return validSurface;
+                    if ("getSurface".equals(method.getName())) return currentSurface;
                     if ("getSurfaceFrame".equals(method.getName())) return new Rect(0, 0, getWidth(), getHeight());
                     if ("isCreating".equals(method.getName())) return false;
                     return null;

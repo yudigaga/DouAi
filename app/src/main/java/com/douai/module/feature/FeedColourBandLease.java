@@ -4,9 +4,11 @@ import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -21,9 +23,13 @@ import java.util.function.BooleanSupplier;
 final class FeedColourBandLease {
     private static final int MAX_TRANSLATED_CHILDREN=8;
     private static final String OVERLAY_CLASS="com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout";
+    private static final int CARD_413=0x7f0ad2c7;
+    private static final int HORIZONTAL_COLOUR_413=0x7f0a3efe;
+    private final boolean host413;
     private final int overlayRoot;
     private final int colourContainer;
     private WeakReference<View> hidden=new WeakReference<>(null);
+    private WeakReference<ImageView> horizontal=new WeakReference<>(null);
     private WeakReference<ImageView> translatedTop=new WeakReference<>(null);
     private TopProof topProof;
     private TopWatch topWatch;
@@ -31,7 +37,7 @@ final class FeedColourBandLease {
     private final Rect topVisible=new Rect(),cardVisible=new Rect();
 
     FeedColourBandLease() {
-        boolean host413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        host413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
         overlayRoot = host413 ? 0x7f0a3f3c : 0x7f0a3ffa;
         colourContainer = host413 ? 0x7f0a3eed : 0x7f0a3fac;
     }
@@ -63,6 +69,99 @@ final class FeedColourBandLease {
         } catch(RuntimeException | LinkageError ignored){/* Leave uncertain paint to the host. */}
         releaseTranslatedTop();
         return false;
+    }
+
+    @android.annotation.SuppressLint("ResourceType") // Exact 41.3 card and colouring roles from the original APK.
+    boolean sync413(View card) {
+        if (!host413 || Build.VERSION.SDK_INT < 29) return false;
+        if (card.getId() != CARD_413) {
+            suspend();
+            return false;
+        }
+        clearTopBinding();
+        boolean verticalChanged = sync413Container(card);
+        boolean horizontalChanged = syncHorizontalBackground(card);
+        return verticalChanged || horizontalChanged;
+    }
+
+    @RequiresApi(29)
+    @android.annotation.SuppressLint("ResourceType") // i5m is the native vertical colouring container.
+    private boolean sync413Container(View card) {
+        View target = card.findViewById(colourContainer);
+        if (!(target instanceof FrameLayout colours) || colours.getClass() != FrameLayout.class
+                || !(colours.getParent() instanceof View overlay) || !isOverlay(overlay)
+                || !inCard(overlay, card) || !verticalPaintOnly413(colours)) {
+            restoreContainer();
+            return false;
+        }
+        if (hidden.get() != colours) restoreContainer();
+        float alpha = colours.getTransitionAlpha();
+        if (alpha == 1f) {
+            colours.setTransitionAlpha(0f);
+            hidden = new WeakReference<>(colours);
+            return true;
+        }
+        if (alpha != 0f) hidden.clear();
+        return false;
+    }
+
+    private static boolean verticalPaintOnly413(FrameLayout colours) {
+        if (colours.getBackground() != null || colours.getForeground() != null
+                || colours.isClickable() || colours.isLongClickable() || colours.isFocusable()
+                || colours.getAnimation() != null) return false;
+        // The native painter can append another pair to i5m after its first async load.
+        for (int i = 0; i < colours.getChildCount(); i++) {
+            View child = colours.getChildAt(i);
+            if (child.getClass() != ImageView.class || child.getId() != View.NO_ID
+                    || child.isClickable() || child.isLongClickable() || child.isFocusable()
+                    || child.getBackground() != null || child.getForeground() != null
+                    || child.getAnimation() != null
+                    || !(child.getLayoutParams() instanceof FrameLayout.LayoutParams params)) return false;
+            ImageView band = (ImageView) child;
+            if (band.getScaleType() != ImageView.ScaleType.CENTER_CROP
+                    || !(band.getDrawable() instanceof BitmapDrawable drawable)
+                    || drawable.getBitmap() == null || drawable.getBitmap().isRecycled()
+                    || params.gravity != (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
+                    && params.gravity != (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL)) return false;
+        }
+        return true;
+    }
+
+    @android.annotation.SuppressLint("ResourceType") // IDs from the verified 41.3 feed holder.
+    boolean syncHorizontalBackground(View card) {
+        if(Build.VERSION.SDK_INT<29)return false;
+        View target=card.getId()==CARD_413?card.findViewById(HORIZONTAL_COLOUR_413):null;
+        if(!(target instanceof ImageView image) || image.getParent()!=card
+                || !"androidx.appcompat.widget.AppCompatImageView".equals(image.getClass().getName())
+                || !(image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams p)
+                || p.width!=ViewGroup.LayoutParams.MATCH_PARENT || p.height!=ViewGroup.LayoutParams.MATCH_PARENT
+                || (p.leftMargin|p.topMargin|p.rightMargin|p.bottomMargin)!=0
+                || image.getScaleType()!=ImageView.ScaleType.CENTER_CROP || image.getDrawable()!=null
+                || (image.getBackground()!=null && !(image.getBackground() instanceof ColorDrawable))
+                || image.getForeground()!=null || image.isClickable() || image.isLongClickable() || image.isFocusable()
+                || image.getAnimation()!=null || !image.getMatrix().isIdentity()){
+            releaseHorizontalBackground();
+            return false;
+        }
+        if(horizontal.get()!=image)releaseHorizontalBackground();
+        float alpha=image.getTransitionAlpha();
+        if(alpha==1f){
+            image.setTransitionAlpha(0f);
+            horizontal=new WeakReference<>(image);
+            return true;
+        }
+        if(alpha!=0f)horizontal.clear();
+        return false;
+    }
+
+    void releaseHorizontalBackground() {
+        ImageView image=horizontal.get();
+        horizontal.clear();
+        if(Build.VERSION.SDK_INT>=29 && image!=null && image.getTransitionAlpha()==0f)image.setTransitionAlpha(1f);
+    }
+
+    boolean hasHiddenPaint() {
+        return hidden.get()!=null || horizontal.get()!=null || translatedTop.get()!=null;
     }
 
     @RequiresApi(29)
@@ -300,10 +399,12 @@ final class FeedColourBandLease {
     void suspend() {
         restoreContainer();
         releaseTranslatedTop();
+        releaseHorizontalBackground();
     }
 
     void restore() {
         restoreContainer();
         clearTopBinding();
+        releaseHorizontalBackground();
     }
 }

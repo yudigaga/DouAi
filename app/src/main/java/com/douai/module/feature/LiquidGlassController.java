@@ -216,6 +216,8 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             for(Binding binding:bindings.values())binding.glass.setLight(x,y);
         };
         ViewTreeObserver observer;boolean disposed,loggedOpaque,loggedBudget,scanScheduled,scanNeedsDiscovery;View source;
+        boolean followSelectedFeed, verifiedFeedSource;
+        final android.graphics.Rect feedVisible=new android.graphics.Rect();
         LiquidGlassTargets.TreeSnapshot treeSnapshot;
         String lastSummary="",lastMotionState="",lastClearanceGeometry="",lastClearanceScope="";
         long lastClearanceGeometryAt;
@@ -229,8 +231,11 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             refresh(discover);
         };
         final Runnable capture=new Runnable(){@Override public void run(){
-            if(disposed || source==null)return;
-            if(root.isShown() && foregroundWindow(Monitor.this))backdrop.refresh();
+            if(disposed || source==null && !followSelectedFeed)return;
+            if(root.isShown() && foregroundWindow(Monitor.this)){
+                if(followSelectedFeed)syncSelectedFeedSource();
+                if(source!=null)backdrop.refresh();
+            }
             main.postDelayed(this,80);
         }};
         Monitor(View root,Activity owner){this.root=root;this.owner=owner;backdrop=new LiquidGlassBackdrop(root,log);
@@ -252,22 +257,32 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 boolean changed=bindRevealedNavigation(),layoutChanged=changed;
                 for(java.util.Iterator<Map.Entry<View,Binding>> iterator=bindings.entrySet().iterator();iterator.hasNext();) {
                     Map.Entry<View,Binding> entry=iterator.next();
-                    if(!LiquidGlassTargets.geometrySafe(entry.getKey(),root,LiquidGlassTargets.floating(entry.getKey()),
+                    View view=entry.getKey();
+                    Binding binding=entry.getValue();
+                    if(!LiquidGlassTargets.geometrySafe(view,root,binding.floating,
                             root==owner.getWindow().getDecorView())) {
-                        View view=entry.getKey();
-                        if(root.isLaidOut() && view.isLaidOut() && view.getWidth()>0 && view.getHeight()>0
+                        if(binding.floating && root.isLaidOut() && view.isLaidOut() && view.getWidth()>0 && view.getHeight()>0
                                 && rejectedLayouts.add(view))log.accept("liquid_glass: navigation_layout_fallback=viewport_bounds");
-                        entry.getValue().close();iterator.remove();changed=true;layoutChanged=true;
+                        binding.close();iterator.remove();changed=true;layoutChanged|=binding.floating;
+                    } else if(!binding.floating) {
+                        if(!binding.owned()){
+                            // Comments and profiles can swap their native backgrounds while changing state.
+                            binding.close();
+                            if(LiquidGlassSurfaces.matches(view))entry.setValue(new Binding(view,false,backdrop));
+                            else iterator.remove();
+                        }
                     } else {
-                        layoutChanged|=entry.getValue().refreshLayout(customization.labels(entry.getKey()),motionMargin());
-                        String capacity=entry.getValue().topCapacityDiagnostic();
-                        if(!"result=not_top".equals(capacity) && !capacity.equals(entry.getValue().lastTopCapacityReport)) {
-                            entry.getValue().lastTopCapacityReport=capacity;
+                        layoutChanged|=binding.refreshLayout(customization.labels(view),motionMargin());
+                        String capacity=binding.topCapacityDiagnostic();
+                        if(!"result=not_top".equals(capacity) && !capacity.equals(binding.lastTopCapacityReport)) {
+                            binding.lastTopCapacityReport=capacity;
                             log.accept("liquid_glass: navigation_top_capacity;"+capacity);
                         }
-                        entry.getValue().syncNavigationBackground();
+                        binding.syncNavigationBackground();
                     }
                 }
+                syncCommentBackgrounds();
+                if(!bindings.isEmpty())backdrop.prepareForDraw();
                 layoutChanged|=syncClearance();
                 updateControlReveal(layoutChanged);
                 if(changed)updateMotion();
@@ -280,7 +295,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         }
         @Override public void onWindowFocusChanged(boolean focused) {
             if(!focused && revealingDock!=null)finishControlReveal();
-            main.removeCallbacks(capture);if(focused && source!=null)capture.run();updateMotion();
+            main.removeCallbacks(capture);if(focused && (source!=null || followSelectedFeed))capture.run();updateMotion();
         }
         void schedule(){schedule(true);}
         void schedule(boolean discovery) {
@@ -449,36 +464,63 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 }
                 boolean incomplete=selection.treeLimited || selection.targetLimited;
                 syncBindings(selection,!structural);
+                syncCommentBackgrounds();
+                for(Binding binding:bindings.values())if(!binding.floating){
+                    binding.glass.refreshTone();
+                    binding.glass.setLayeredPanel(insideSidebarPanel(binding.view));
+                }
                 if(navigation.size()<=LiquidGlassTargets.MAX_TARGETS)for(View view:navigation) {
                     if(isDrawableNavigation(view))previouslyDrawableNavigation.add(view);
                     else previouslyDrawableNavigation.remove(view);
                 }
-                for(Binding binding:bindings.values())binding.refreshLayout(customization.labels(binding.view),motionMargin());
+                for(Binding binding:bindings.values())if(binding.floating)
+                    binding.refreshLayout(customization.labels(binding.view),motionMargin());
                 syncClearance();
                 View next=null;
+                View selectedFeed=null;
+                ProfileSource profile=null;
                 if(!bindings.isEmpty()) {
                     android.graphics.Rect visible=new android.graphics.Rect();
                     long area=0;
-                    if(incomplete) {
-                        if(visibleMedia(source,visible))next=source;
-                    } else for(View node:treeSnapshot.nodes) {
-                        if(LiquidGlassTargets.opaque(node) && !loggedOpaque){
-                            log.accept("liquid_glass: opaque_renderer_compatibility_only="+node.getClass().getName());loggedOpaque=true;
+                    boolean commentVisible=!incomplete && hasVisibleCommentSheet(visible);
+                    if(!incomplete && !commentVisible)profile=profileBackdrop(visible);
+                    if(profile!=null){
+                        next=profile.source();
+                    }else if(incomplete) {
+                        if(visibleBackdrop(source,visible))next=source;
+                    }else{
+                        selectedFeed=FeedVideoFraming.glassMedia(root);
+                        if(visibleBackdrop(selectedFeed,visible))next=selectedFeed;
+                        if(next==null)for(View node:treeSnapshot.nodes){
+                            if(LiquidGlassTargets.opaque(node) && !loggedOpaque){
+                                log.accept("liquid_glass: opaque_renderer_compatibility_only="+node.getClass().getName());
+                                loggedOpaque=true;
+                            }
+                            if(LiquidGlassTargets.isMedia(node) && visibleBackdrop(node,visible)){
+                                long candidate=(long)visible.width()*visible.height();
+                                if(candidate>area){next=node;area=candidate;}
+                            }
                         }
-                        if(LiquidGlassTargets.isMedia(node) && visibleMedia(node,visible)) {
+                    }
+                    if(profile==null && next==null && !incomplete && !commentVisible)for(View node:treeSnapshot.nodes){
+                        if(LiquidGlassProfileSurfaces.isBackdropImage(node) && visibleBackdrop(node,visible)){
                             long candidate=(long)visible.width()*visible.height();
                             if(candidate>area){next=node;area=candidate;}
                         }
                     }
-                    if(next==null && root!=owner.getWindow().getDecorView()) {
+                    if(profile==null && next==null && root!=owner.getWindow().getDecorView()) {
                         Monitor underlying=windows.get(owner.getWindow().getDecorView());
-                        if(underlying!=null && !underlying.disposed && underlying.visibleMedia(underlying.source,visible))next=underlying.source;
+                        if(underlying!=null && !underlying.disposed && underlying.visibleBackdrop(underlying.source,visible))next=underlying.source;
                     }
                 }
-                if(next!=source){main.removeCallbacks(capture);source=next;backdrop.setSource(source);if(source!=null)capture.run();
-                    if(root==owner.getWindow().getDecorView())for(Monitor peer:windows.values()) {
-                        if(peer!=this && peer.owner==owner)peer.schedule();
-                    }
+                boolean follow=!bindings.isEmpty() && !incomplete && profile==null
+                        && root==owner.getWindow().getDecorView() && HostAdaptation.currentProfile()==HostAdaptation.PROFILE_413;
+                boolean trackingChanged=followSelectedFeed!=follow;
+                followSelectedFeed=follow;
+                verifiedFeedSource=selectedFeed!=null && selectedFeed==next;
+                if(bindSource(next,profile==null?null:profile.photo()) || trackingChanged){
+                    main.removeCallbacks(capture);
+                    if(source!=null || followSelectedFeed)capture.run();
                 }
                 String summary="window="+root.getClass().getSimpleName()+";size="+root.getWidth()+"x"+root.getHeight()
                         +";surfaces="+bindings.size()+";source="+(source==null?"none":source.getClass().getSimpleName())
@@ -487,6 +529,29 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 updateMotion();
             } catch(RuntimeException|LinkageError failure){
                 log.accept("liquid_glass: window_disabled="+failure.getClass().getSimpleName());close();updateMotion();
+            }
+        }
+        private boolean bindSource(View next,View photo) {
+            boolean changed=next!=source || !backdrop.owns(next);
+            if(changed){
+                source=next;
+                backdrop.setSource(next);
+                if(root==owner.getWindow().getDecorView())for(Monitor peer:windows.values()){
+                    if(peer!=this && peer.owner==owner)peer.schedule();
+                }
+            }
+            backdrop.setProfilePhoto(photo);
+            return changed;
+        }
+        private void syncSelectedFeedSource() {
+            // Playback can swap its renderer without a global layout or scroll callback.
+            View selected=FeedVideoFraming.glassMedia(root);
+            if(visibleBackdrop(selected,feedVisible)){
+                bindSource(selected,null);
+                verifiedFeedSource=true;
+            }else if(verifiedFeedSource){
+                bindSource(null,null);
+                verifiedFeedSource=false;
             }
         }
         boolean syncBindings(LiquidGlassTargets.Selection selection,boolean cached) {
@@ -503,7 +568,8 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             if(!incomplete)for(Map.Entry<View,Boolean> target:selection.targets.entrySet()) {
                 View view=target.getKey();
                 if(bindings.containsKey(view) || rejectedLayouts.contains(view) || clearanceRejected.containsKey(view))continue;
-                if(cached && (!isDrawableNavigation(view) || !withinRoot(view) || !navigationSubtreeSafe(view,0,remaining)))continue;
+                if(cached && (!withinRoot(view) || target.getValue()
+                        && (!isDrawableNavigation(view) || !navigationSubtreeSafe(view,0,remaining))))continue;
                 bindings.put(view,new Binding(view,target.getValue(),backdrop));changed=true;
                 String observation="class="+view.getClass().getName()+";id="+Integer.toHexString(view.getId())
                         +";size="+view.getWidth()+"x"+view.getHeight()+";floating="+target.getValue();
@@ -523,7 +589,60 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             }
             return true;
         }
-        private boolean visibleMedia(View view,android.graphics.Rect visible) {
+        private void syncCommentBackgrounds() {
+            for(Binding binding:bindings.values()){
+                if(binding.floating)continue;
+                View covering=LiquidGlassCommentSurfaces.coveringRow(binding.view,binding.original);
+                Binding row=bindings.get(covering);
+                binding.setCovered(row!=null && row.view.getBackground()==row.applied);
+            }
+        }
+        private boolean insideSidebarPanel(View view) {
+            if(!LiquidGlassSidebarSurfaces.matches(view) || LiquidGlassSidebarSurfaces.isPanel(view))return false;
+            for(View parent=LiquidGlassSurfaces.parent(view);parent!=null && parent!=root;
+                    parent=LiquidGlassSurfaces.parent(parent)){
+                if(!LiquidGlassSidebarSurfaces.isPanel(parent))continue;
+                Binding panel=bindings.get(parent);
+                return panel!=null && panel.view.getBackground()==panel.applied;
+            }
+            return false;
+        }
+        private boolean hasVisibleCommentSheet(android.graphics.Rect visible) {
+            for(Binding binding:bindings.values())
+                if(binding.commentSheet && visibleBackdrop(binding.view,visible))return true;
+            return false;
+        }
+        private ProfileSource profileBackdrop(android.graphics.Rect visible) {
+            View selectedAnchor=null;
+            long maxAnchorArea=0;
+            for(Binding binding:bindings.values()){
+                if(!binding.profileAnchor || !visibleBackdrop(binding.view,visible))continue;
+                long area=(long)visible.width()*visible.height();
+                if(area>maxAnchorArea){selectedAnchor=binding.view;maxAnchorArea=area;}
+            }
+            View owner=LiquidGlassProfileSurfaces.profileOwner(selectedAnchor);
+            if(owner==null)return null;
+            View bestImage=null,gradient=null;
+            long maxArea=0;
+            for(View node:treeSnapshot.nodes){
+                boolean photo=LiquidGlassProfileSurfaces.isBackdropImage(node);
+                if(!photo && !LiquidGlassProfileSurfaces.isBackdropGradient(node))continue;
+                if(LiquidGlassProfileSurfaces.profileOwner(node)!=owner || !node.isAttachedToWindow() || !node.isShown())continue;
+                if(photo){
+                    if(!visibleBackdrop(node,visible))continue;
+                    long area=(long)visible.width()*visible.height();
+                    if(area>maxArea){bestImage=node;maxArea=area;}
+                }else gradient=node;
+            }
+            if(gradient!=null)return new ProfileSource(gradient,bestImage);
+            if(bestImage!=null)return new ProfileSource(bestImage,null);
+            if(source!=null && source.isAttachedToWindow() && source.isShown()
+                    && (LiquidGlassProfileSurfaces.isBackdropImage(source)
+                    || LiquidGlassProfileSurfaces.isBackdropGradient(source))
+                    && LiquidGlassProfileSurfaces.profileOwner(source)==owner)return new ProfileSource(source,null);
+            return new ProfileSource(null,null);
+        }
+        private boolean visibleBackdrop(View view,android.graphics.Rect visible) {
             return view!=null && view.isAttachedToWindow() && withinRoot(view) && view.isShown() && view.getGlobalVisibleRect(visible);
         }
         private boolean withinRoot(View view) {
@@ -548,15 +667,22 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         }
     }
 
+    private record ProfileSource(View source,View photo) { }
+
     static final class Binding implements AutoCloseable {
         final View view;final Drawable original,applied;final LiquidGlassDrawable glass;
+        final boolean floating,profileAnchor,commentSheet;
         final int left,top,right,bottom;final NavigationBackground navigationBackground;
         final NavigationGlassLayout layout;
+        private Drawable coveredMarker;
         boolean clearanceFallback;
         String lastTopCapacityReport;
         @android.annotation.SuppressLint("ResourceType") // ID verified in the original 41.0.0 APK, not module R.
         Binding(View view,boolean floating,LiquidGlassBackdrop backdrop) {
-            this.view=view;original=view.getBackground();left=view.getPaddingLeft();top=view.getPaddingTop();
+            this.view=view;this.floating=floating;
+            profileAnchor=!floating && LiquidGlassProfileSurfaces.foregroundScope(view)!=null;
+            commentSheet=!floating && LiquidGlassCommentSurfaces.isSheet(view);
+            original=view.getBackground();left=view.getPaddingLeft();top=view.getPaddingTop();
             right=view.getPaddingRight();bottom=view.getPaddingBottom();
             glass=new LiquidGlassDrawable(view,floating,backdrop);Drawable surface=glass;
             if(original instanceof RippleDrawable && original.getConstantState()!=null) {
@@ -568,17 +694,26 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 surface=replaced?ripple:new LayerDrawable(new Drawable[]{surface,original});
             } else if(original!=null && original.isStateful())surface=new LayerDrawable(new Drawable[]{surface,original});
             applied=surface;view.setBackground(applied);view.setPadding(left,top,right,bottom);
-            layout=new NavigationGlassLayout(view,LiquidGlassTargets.hasClass(view,
-                    "com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar"));
+            layout=floating?new NavigationGlassLayout(view,LiquidGlassTargets.hasClass(view,
+                    "com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar")):null;
             View background=floating && HomeUiHostContract.isBottomNavigation(view)
                     ?HomeUiHostContract.find(view,0x7f0a1435):null;
             navigationBackground=background instanceof ImageView?new NavigationBackground(background):null;
             syncNavigationBackground();
         }
-        boolean owned(){return view.getBackground()==applied;}
-        boolean refreshLayout(java.util.Collection<android.widget.TextView> labels){return layout.refresh(labels);}
-        boolean refreshLayout(java.util.Collection<android.widget.TextView> labels,int edge){return layout.refresh(labels,edge);}
-        String topCapacityDiagnostic(){return layout.topCapacityDiagnostic();}
+        boolean owned(){return view.getBackground()==applied || coveredMarker!=null && view.getBackground()==coveredMarker;}
+        void setCovered(boolean covered) {
+            if(covered){
+                if(view.getBackground()!=applied)return;
+                if(coveredMarker==null)coveredMarker=new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT);
+                setBackgroundPreservingPadding(view,coveredMarker);
+            }else if(coveredMarker!=null && view.getBackground()==coveredMarker){
+                setBackgroundPreservingPadding(view,applied);
+            }
+        }
+        boolean refreshLayout(java.util.Collection<android.widget.TextView> labels){return layout!=null && layout.refresh(labels);}
+        boolean refreshLayout(java.util.Collection<android.widget.TextView> labels,int edge){return layout!=null && layout.refresh(labels,edge);}
+        String topCapacityDiagnostic(){return layout==null?"result=not_top":layout.topCapacityDiagnostic();}
         void syncNavigationBackground() {
             if(navigationBackground!=null && owned())navigationBackground.sync();
         }
@@ -587,7 +722,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             view.setBackground(background);view.setPadding(l,t,r,b);
         }
         @Override public void close() {
-            layout.close();
+            if(layout!=null)layout.close();
             if(owned()) {
                 int l=view.getPaddingLeft(),t=view.getPaddingTop(),r=view.getPaddingRight(),b=view.getPaddingBottom();
                 view.setBackground(original);view.setPadding(l,t,r,b);

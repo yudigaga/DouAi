@@ -22,25 +22,27 @@ final class FeedRenderScaleHooks implements AutoCloseable {
         hostLayout = new BehaviorHookGroup("hide_video_black_edges.scale_host_layout", log);
     }
 
-    static FeedRenderScaleHooks install(XposedInterface api, ClassLoader loader, Consumer<String> log,
+    static FeedRenderScaleHooks install(XposedInterface api, ClassLoader loader, boolean host413, Consumer<String> log,
                                         Recovery prepareRecovery) {
         FeedRenderScaleHooks hooks = new FeedRenderScaleHooks(log == null ? ignored -> { } : log);
-        hooks.installHostLayout(api, loader, prepareRecovery);
+        hooks.installHostLayout(api, loader, host413, prepareRecovery);
         return hooks;
     }
 
-    private void installHostLayout(XposedInterface api, ClassLoader loader, Recovery prepareRecovery) {
+    private void installHostLayout(XposedInterface api, ClassLoader loader, boolean host413, Recovery prepareRecovery) {
         try {
             Class<?> service = hostType(loader, "com.ss.android.ugc.aweme.pad_impl.feed.PadBusinessFeedServiceImpl");
-            Method layout = service.getDeclaredMethod("LIZJ", Context.class, View.class,
+            String method = host413 ? "LIZLLL" : "LIZJ";
+            Method layout = service.getDeclaredMethod(method, Context.class, View.class,
                     hostType(loader, "com.ss.android.ugc.aweme.feed.model.Aweme"),
                     hostType(loader, "com.ss.android.ugc.aweme.feed.model.Video"),
-                    int.class, int.class, hostType(loader, "X.0tNk"),
+                    int.class, int.class, hostType(loader, host413 ? "X.16s5" : "X.0tNk"),
                     hostType(loader, "com.ss.android.ugc.aweme.feed.model.OcrLocation"),
-                    int.class, int.class, String.class, hostType(loader, "Y.AObjectS1367S0100000_30"));
+                    int.class, int.class, String.class,
+                    hostType(loader, host413 ? "Y.AObjectS1298S0100000_35" : "Y.AObjectS1367S0100000_30"));
             if (Modifier.isStatic(layout.getModifiers()) || layout.isSynthetic()
                     || layout.getReturnType() != boolean.class) {
-                throw new NoSuchMethodException("Unexpected PadBusinessFeedServiceImpl.LIZJ contract");
+                throw new NoSuchMethodException("Unexpected PadBusinessFeedServiceImpl." + method + " contract");
             }
             hostLayout.add(api, layout, chain -> observeHostLayout(chain, prepareRecovery));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
