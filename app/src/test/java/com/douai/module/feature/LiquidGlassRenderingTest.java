@@ -661,9 +661,10 @@ public final class LiquidGlassRenderingTest {
         Bitmap source = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
         try {
             Class<?> api = Class.forName("com.douai.module.feature.LiquidGlassDrawable$Api33");
-            java.lang.reflect.Method create = api.getDeclaredMethod("create", Bitmap.class);
+            java.lang.reflect.Method create = api.getDeclaredMethod("create", Shader.class);
             create.setAccessible(true);
-            assertNotNull("The actual AGSL program and child bitmap shader must compile", create.invoke(null, source));
+            BitmapShader input = new BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            assertNotNull("The actual AGSL program and child bitmap shader must compile", create.invoke(null, input));
         } finally { source.recycle(); }
     }
 
@@ -686,19 +687,27 @@ public final class LiquidGlassRenderingTest {
         programField.setAccessible(true); bitmapField.setAccessible(true);
         try (LiquidGlassBackdrop backdrop = new LiquidGlassBackdrop(root, ignored -> {},
                 (s, b, l, h) -> fail("A texture never uses PixelCopy"), () -> now[0]);
-             LiquidGlassDrawable glass = new LiquidGlassDrawable(label, true, backdrop)) {
+             LiquidGlassDrawable glass = new LiquidGlassDrawable(label, true, backdrop);
+             LiquidGlassDrawable secondGlass = new LiquidGlassDrawable(label, true, backdrop)) {
             glass.setBounds(0, 0, 160, 48);
             backdrop.setSource(texture); backdrop.refresh();
             Bitmap old = backdrop.frame(); assertNotNull(old);
             ShaderCanvas canvas = new ShaderCanvas();
             glass.draw(canvas);
             Shader program = canvas.program; assertNotNull("The real shader path must run", program);
-            assertTrue(shaderInput(program) instanceof BitmapShader);
+            Shader firstInput = shaderInput(program);
+            assertTrue(firstInput instanceof BitmapShader);
+            secondGlass.setBounds(0, 0, 120, 36);
+            secondGlass.draw(canvas);
+            Shader secondProgram = canvas.program;
+            assertNotSame(program, secondProgram);
+            assertSame(firstInput, shaderInput(secondProgram));
             boolean[] detachedBeforeRecycle = {false};
             Runnable notification = () -> {
                 try {
                     detachedBeforeRecycle[0] = programField.get(glass) == program && bitmapField.get(glass) == null
-                            && !(shaderInput(program) instanceof BitmapShader) && !old.isRecycled();
+                            && !(shaderInput(program) instanceof BitmapShader)
+                            && !(shaderInput(secondProgram) instanceof BitmapShader) && !old.isRecycled();
                 } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
             };
             backdrop.addObserver(notification);
@@ -710,6 +719,10 @@ public final class LiquidGlassRenderingTest {
             assertSame(program, canvas.program);
             assertSame(backdrop.frame(), bitmapField.get(glass));
             assertTrue(shaderInput(program) instanceof BitmapShader);
+            assertNotSame(firstInput, shaderInput(program));
+            secondGlass.draw(canvas);
+            assertSame(secondProgram, canvas.program);
+            assertSame(shaderInput(program), shaderInput(secondProgram));
             backdrop.setSource(null);
             assertSame(program, programField.get(glass));
             assertFalse(shaderInput(program) instanceof BitmapShader);

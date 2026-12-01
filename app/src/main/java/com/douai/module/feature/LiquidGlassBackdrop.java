@@ -1,6 +1,7 @@
 package com.douai.module.feature;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
@@ -8,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -264,8 +266,9 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         if(displayedGeometry!=null)syncDisplayedGeometry(snapshot());
     }
 
-    Bitmap frameForDraw() {
-        return preparedForDraw?(displayed==null?null:displayed.bitmap):frame();
+    Sample sampleForDraw() {
+        if(!preparedForDraw && displayedGeometry!=null)syncDisplayedGeometry(snapshot());
+        return displayed;
     }
 
     boolean isScreenMapped() {
@@ -562,13 +565,24 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         // An in-flight copy retains its reservation until its independent platform callback returns.
     }
 
-    private static final class Sample implements AutoCloseable {
+    static final class Sample implements AutoCloseable {
         final Bitmap bitmap;
-        final MediaMemoryBudget.Reservation memory;
-        ProfilePaint profilePaint=ProfilePaint.NONE;
-        boolean poster;
+        private final MediaMemoryBudget.Reservation memory;
+        private ProfilePaint profilePaint=ProfilePaint.NONE;
+        private boolean poster;
+        private BitmapShader input;
         Sample(Bitmap bitmap, MediaMemoryBudget.Reservation memory) { this.bitmap = bitmap; this.memory = memory; }
-        @Override public void close() { if (!bitmap.isRecycled()) bitmap.recycle(); memory.close(); }
+
+        @androidx.annotation.RequiresApi(33)
+        BitmapShader inputShader() {
+            if (input == null) {
+                BitmapShader shader = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                shader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
+                input = shader;
+            }
+            return input;
+        }
+        @Override public void close() { input=null; if (!bitmap.isRecycled()) bitmap.recycle(); memory.close(); }
     }
 
     private record ProfileTexture(View owner,Object person,ImageView photoView,Drawable photo,Drawable gradient,Drawable base) {

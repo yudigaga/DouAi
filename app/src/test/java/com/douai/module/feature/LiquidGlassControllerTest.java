@@ -201,6 +201,31 @@ public class LiquidGlassControllerTest {
             assertEquals("A structural refresh performs one new collection",3,root.childCountReads());
         } finally {controller.close();a.finish();}
     }
+    @Test @Config(sdk=32) public void compatibilityMaterialDoesNotQueueRecurringCapture() throws Exception {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root=new FrameLayout(activity);
+        MainTitleBar navigation=new MainTitleBar(activity);
+        Drawable original=new ColorDrawable(Color.BLACK);
+        navigation.setBackground(original);
+        root.addView(navigation,new FrameLayout.LayoutParams(-1,48));
+        TextureView media=new TextureView(activity);
+        root.addView(media,new FrameLayout.LayoutParams(-1,-1));
+        activity.setContentView(root);
+        View decor=activity.getWindow().getDecorView();
+        layout(decor);
+        List<String> observations=new ArrayList<>();
+        try(LiquidGlassController controller=new LiquidGlassController(activity,options(true),observations::add)) {
+            controller.onActivityResumed(activity);
+            Object monitor=monitor(controller,decor);
+            assertSame(media,monitorField(monitor,"source"));
+            assertNotSame(original,navigation.getBackground());
+            Runnable capture=(Runnable)monitorField(monitor,"capture");
+            capture.run();
+            android.os.Handler handler=(android.os.Handler)monitorField(controller,"main");
+            assertFalse(handler.hasCallbacks(capture));
+            assertEquals(1,observations.stream().filter(line->line.contains("backdrop=compat_api")).count());
+        } finally {activity.finish();}
+    }
     @Test public void anIncompleteWindowSnapshotKeepsOwnedNavigationButReleasesDetachedMedia() throws Exception {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();
         FrameLayout root=new FrameLayout(a);MainTitleBar navigation=new MainTitleBar(a);

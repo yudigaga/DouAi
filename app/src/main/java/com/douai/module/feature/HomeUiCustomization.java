@@ -237,7 +237,7 @@ public final class HomeUiCustomization implements AutoCloseable {
                     Map.Entry<TextView,LabelState> entry = it.next();
                     if (!currentLabels.containsKey(entry.getKey())) { entry.getValue().close(); it.remove(); }
                 }
-                foundLabels=currentLabels;
+                foundLabels=Collections.unmodifiableMap(currentLabels);
                 for(Iterator<Map.Entry<View,NavigationState>> it=navigation.entrySet().iterator();it.hasNext();) {
                     Map.Entry<View,NavigationState> entry=it.next();
                     if(!foundNavigation.contains(entry.getKey())){entry.getValue().close();it.remove();}
@@ -248,7 +248,7 @@ public final class HomeUiCustomization implements AutoCloseable {
                 for(Map.Entry<TextView,View> entry:foundLabels.entrySet())
                     if(within(entry.getKey(),root))retainedLabels.put(entry.getKey(),entry.getValue());
                 retainedLabels.putAll(currentLabels);
-                foundLabels=retainedLabels;
+                foundLabels=Collections.unmodifiableMap(retainedLabels);
             }
             syncNavigation();
             Set<Asset> retained=Collections.newSetFromMap(new IdentityHashMap<>());
@@ -308,6 +308,11 @@ public final class HomeUiCustomization implements AutoCloseable {
         List<TextView> result = new ArrayList<>();
         for (TextView label : foundLabels.keySet()) if (within(label, navigationOwner)) result.add(label);
         return Collections.unmodifiableList(result);
+    }
+
+    Collection<TextView> navigationLabelCandidates() {
+        // The layout checks current ancestry and visibility before measuring each label.
+        return foundLabels.keySet();
     }
 
     int nativeTopTitleSize(TextView title,int requestedPx) {

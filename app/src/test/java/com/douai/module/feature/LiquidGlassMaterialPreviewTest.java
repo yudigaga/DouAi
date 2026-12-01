@@ -88,7 +88,8 @@ public class LiquidGlassMaterialPreviewTest {
             LiquidGlassController.Binding topBinding=new LiquidGlassController.Binding(top,true,backdrop);
             LiquidGlassController.Binding bottomBinding=new LiquidGlassController.Binding(bottom,true,backdrop);
             bindings.add(topBinding);bindings.add(bottomBinding);
-            topBinding.refreshLayout(customization.labels(top));bottomBinding.refreshLayout(customization.labels(bottom));
+            topBinding.refreshLayout(customization.navigationLabelCandidates(),0);
+            bottomBinding.refreshLayout(customization.navigationLabelCandidates(),0);
             layout(root);root.draw(new Canvas(after));
             assertTrue(top.getWidth()<360);assertTrue(bottom.getWidth()<360);
             assertTrue(top.getHeight()>=64);assertTrue(bottom.getHeight()>=72);

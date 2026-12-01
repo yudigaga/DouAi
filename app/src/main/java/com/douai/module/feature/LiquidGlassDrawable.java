@@ -1,7 +1,6 @@
 package com.douai.module.feature;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -197,8 +196,9 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
     private String drawRefraction(Canvas canvas, float radius, boolean dark) {
         if (Build.VERSION.SDK_INT < 33 || !canvas.isHardwareAccelerated() || shaderUnavailable) return null;
         if (floating && !backdrop.isScreenMapped()) return null;
-        Bitmap frame = backdrop.frameForDraw();
-        if (frame == null || frame.isRecycled()) return null;
+        LiquidGlassBackdrop.Sample sample = backdrop.sampleForDraw();
+        if (sample == null || sample.bitmap.isRecycled()) return null;
+        Bitmap frame = sample.bitmap;
         boolean profileGradient = backdrop.isProfileGradientSample();
         boolean poster = backdrop.isPosterSample();
         boolean decorative = backdrop.isDecorativeSample() || profileGradient;
@@ -214,9 +214,9 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
                 refraction + blur, sampleMapping))) return null;
         try {
             if(sampled==null){
-                sampled=Api33.create(frame);
+                sampled=Api33.create(sample.inputShader());
                 opticalUniformsSet=false;
-            }else if(sampledBitmap!=frame)Api33.bind(sampled,frame);
+            }else if(sampledBitmap!=frame)Api33.bind(sampled,sample.inputShader());
             sampledBitmap = frame;
             float exposure = !floating && dark ? DARK_PANEL_EXPOSURE : 1f;
             syncOpticalUniforms(radius,screenSpace?matrixValues:IDENTITY_MATRIX,refraction,blur,edgeWidth,exposure);
@@ -520,15 +520,13 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
                 }
                 """;
 
-        static Shader create(Bitmap bitmap) {
+        static Shader create(Shader input) {
             RuntimeShader shader = new RuntimeShader(PROGRAM);
-            bind(shader, bitmap);
+            bind(shader, input);
             return shader;
         }
 
-        static void bind(Shader shader, Bitmap bitmap) {
-            BitmapShader input = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            input.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
+        static void bind(Shader shader, Shader input) {
             ((RuntimeShader) shader).setInputShader("image", input);
         }
 

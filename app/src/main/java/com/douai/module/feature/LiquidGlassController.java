@@ -232,6 +232,10 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         };
         final Runnable capture=new Runnable(){@Override public void run(){
             if(disposed || source==null && !followSelectedFeed)return;
+            if(Build.VERSION.SDK_INT<33){
+                backdrop.refresh();
+                return;
+            }
             if(root.isShown() && foregroundWindow(Monitor.this)){
                 if(followSelectedFeed)syncSelectedFeedSource();
                 if(source!=null)backdrop.refresh();
@@ -272,7 +276,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                             else iterator.remove();
                         }
                     } else {
-                        layoutChanged|=binding.refreshLayout(customization.labels(view),motionMargin());
+                        layoutChanged|=binding.refreshLayout(customization.navigationLabelCandidates(),motionMargin());
                         String capacity=binding.topCapacityDiagnostic();
                         if(!"result=not_top".equals(capacity) && !capacity.equals(binding.lastTopCapacityReport)) {
                             binding.lastTopCapacityReport=capacity;
@@ -474,7 +478,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                     else previouslyDrawableNavigation.remove(view);
                 }
                 for(Binding binding:bindings.values())if(binding.floating)
-                    binding.refreshLayout(customization.labels(binding.view),motionMargin());
+                    binding.refreshLayout(customization.navigationLabelCandidates(),motionMargin());
                 syncClearance();
                 View next=null;
                 View selectedFeed=null;
@@ -711,7 +715,6 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 setBackgroundPreservingPadding(view,applied);
             }
         }
-        boolean refreshLayout(java.util.Collection<android.widget.TextView> labels){return layout!=null && layout.refresh(labels);}
         boolean refreshLayout(java.util.Collection<android.widget.TextView> labels,int edge){return layout!=null && layout.refresh(labels,edge);}
         String topCapacityDiagnostic(){return layout==null?"result=not_top":layout.topCapacityDiagnostic();}
         void syncNavigationBackground() {
