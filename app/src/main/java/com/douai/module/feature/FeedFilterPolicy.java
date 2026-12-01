@@ -3,8 +3,6 @@ package com.douai.module.feature;
 import com.douai.module.config.FeatureSettings;
 import com.douai.module.config.LocalOptions;
 
-import java.util.Locale;
-
 /** Pure policy kept separate from the version-specific feed model adapter. */
 public final class FeedFilterPolicy {
     /** First matching rule in the established short-circuit order; no item contents leave this policy. */
@@ -33,7 +31,7 @@ public final class FeedFilterPolicy {
         if (settings.hideImagePosts && item.imagePost) return Reason.IMAGE_POST;
         if (settings.hideRecommendationCards && recommendationCard) return Reason.RECOMMENDATION_CARD;
         if (settings.hideRecommendationMerchants && recommendationMerchant) return Reason.RECOMMENDATION_MERCHANT;
-        if (settings.keywordFilterEnabled && containsKeyword(item.searchableText, settings.keyword)) return Reason.KEYWORD;
+        if (settings.matchesFeedKeyword(item.searchableText)) return Reason.KEYWORD;
         if (settings.minimumDurationEnabled && item.durationKnown
                 && item.durationMillis < settings.minimumDurationSeconds * 1000L) return Reason.MINIMUM_DURATION;
         return settings.minimumLikesEnabled && item.likeCountKnown
@@ -64,13 +62,4 @@ public final class FeedFilterPolicy {
         return Reason.NONE;
     }
 
-    private static boolean containsKeyword(String text, String configured) {
-        if (configured == null || configured.trim().isEmpty()) return false;
-        String haystack = text.toLowerCase(Locale.ROOT);
-        for (String term : configured.split("[,，\\n]+")) {
-            String needle = term.trim().toLowerCase(Locale.ROOT);
-            if (!needle.isEmpty() && haystack.contains(needle)) return true;
-        }
-        return false;
-    }
 }

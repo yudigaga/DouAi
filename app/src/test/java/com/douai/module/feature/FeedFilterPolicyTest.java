@@ -73,6 +73,22 @@ public class FeedFilterPolicyTest {
                 "", 15_000, 10), duration));
     }
 
+    @Test public void keywordMatchingUsesEachSnapshotsNormalizedTerms() {
+        FeatureSettings original = settings(true, false, false, false, false, true,
+                "  SALE, ，直播\n Review  ", false, 0, false, 0);
+        FeatureSettings edited = settings(true, false, false, false, false, true,
+                "新规则", false, 0, false, 0);
+        FeatureSettings disabled = settings(true, false, false, false, false, false,
+                "SALE", false, 0, false, 0);
+        assertTrue(original.matchesFeedKeyword("A sale is live"));
+        assertTrue(original.matchesFeedKeyword("本场直播"));
+        assertTrue(original.matchesFeedKeyword("REVIEW"));
+        assertFalse(original.matchesFeedKeyword("ordinary"));
+        assertFalse(edited.matchesFeedKeyword("REVIEW"));
+        assertTrue(edited.matchesFeedKeyword("这是一条新规则"));
+        assertFalse(disabled.matchesFeedKeyword("SALE"));
+    }
+
     @Test public void recommendationCardsAndMerchantsAreIndependent() {
         FeedItem recommendation = item(false, false, false, true, "", 20, 0);
         FeatureSettings cardsOnly = recommendationSettings(true, false);

@@ -191,6 +191,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
 
     private Object intercept(XposedInterface.Chain chain) throws Throwable {
         FeatureSettings current = settings;
+        LocalOptions options = this.options;
         if (!enabled || current == null || !current.feedFilterEnabled || !hasActiveFilter(current, options)) {
             DouAiLog.event("feed_filter", "decision", "disabled_or_no_active_filter", "host_response_forwarded=true");
             return chain.proceed();
@@ -232,7 +233,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
                 List<Object> filtered = FeedResponseFilter.filter(source, true,
                         item -> {
                             try {
-                                FeedFilterPolicy.Reason reason = hideReason(item, current);
+                                FeedFilterPolicy.Reason reason = hideReason(item, current, options);
                                 listCounts.classified++;
                                 if (reason.hides()) { listCounts.matched++; listCounts.rules.merge(reason, 1, Integer::sum); }
                                 return reason.hides();
@@ -302,7 +303,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
         } catch (Throwable unavailable) { return false; }
     }
 
-    private FeedFilterPolicy.Reason hideReason(Object item, FeatureSettings current) throws Exception {
+    private FeedFilterPolicy.Reason hideReason(Object item, FeatureSettings current, LocalOptions options) throws Exception {
         if (!awemeClass.isInstance(item)) {
             throw new IllegalArgumentException("Feed list contains a non-Aweme value");
         }
@@ -335,9 +336,9 @@ public final class FeedAdFilterHook implements AutoCloseable {
         }
         FeedItem attributes = new FeedItem(ad, live, image,
                 recommendationCard, desc, durationMillis, likeCount);
+        boolean game = options.enabled("hide_mini_games") && isMiniGame(anchorInfoField.get(item));
         return FeedFilterPolicy.reason(attributes, current,
-                recommendationCard, recommendationMerchant,
-                isMiniGame(anchorInfoField.get(item)), type, options);
+                recommendationCard, recommendationMerchant, game, type, options);
     }
 
     static String searchableText(Object aweme, String description) {

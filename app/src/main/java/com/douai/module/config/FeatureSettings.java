@@ -2,6 +2,11 @@ package com.douai.module.config;
 
 import android.content.SharedPreferences;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
 /** Immutable local configuration shared by the settings UI and module entry. */
 public final class FeatureSettings {
     public final boolean downloadEnabled;
@@ -14,6 +19,7 @@ public final class FeatureSettings {
     public final boolean hideRecommendationMerchants;
     public final boolean keywordFilterEnabled;
     public final String keyword;
+    private final List<String> feedKeywords;
     public final boolean minimumDurationEnabled;
     public final int minimumDurationSeconds;
     public final boolean minimumLikesEnabled;
@@ -80,6 +86,7 @@ public final class FeatureSettings {
         this.hideRecommendationMerchants = hideRecommendationMerchants;
         this.keywordFilterEnabled = keywordFilterEnabled;
         this.keyword = keyword == null ? "" : keyword.trim();
+        this.feedKeywords = keywordFilterEnabled ? normalizeFeedKeywords(this.keyword) : Collections.emptyList();
         this.minimumDurationEnabled = minimumDurationEnabled;
         this.minimumDurationSeconds = Math.max(0, minimumDurationSeconds);
         this.minimumLikesEnabled = minimumLikesEnabled;
@@ -89,6 +96,25 @@ public final class FeatureSettings {
         this.autoFollowEnabled = autoFollowEnabled;
         this.autoCommentEnabled = autoCommentEnabled;
         this.autoMessageEnabled = autoMessageEnabled;
+    }
+
+    private static List<String> normalizeFeedKeywords(String configured) {
+        if (configured.isEmpty()) return Collections.emptyList();
+        List<String> words = new ArrayList<>();
+        for (String term : configured.split("[,，\\n]+")) {
+            String word = term.trim();
+            if (!word.isEmpty()) words.add(word.toLowerCase(Locale.ROOT));
+        }
+        return words;
+    }
+
+    public boolean matchesFeedKeyword(String text) {
+        if (feedKeywords.isEmpty()) return false;
+        String haystack = text.toLowerCase(Locale.ROOT);
+        for (int index = 0; index < feedKeywords.size(); index++) {
+            if (haystack.contains(feedKeywords.get(index))) return true;
+        }
+        return false;
     }
 
     public static FeatureSettings defaults() {
