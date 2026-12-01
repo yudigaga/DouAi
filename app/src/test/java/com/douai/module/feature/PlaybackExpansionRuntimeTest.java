@@ -9,8 +9,9 @@ import static org.junit.Assert.*;
 @LooperMode(LooperMode.Mode.PAUSED)
 public class PlaybackExpansionRuntimeTest {
  NativeFollowLists accounts; PlaybackExpansionRuntime runtime; Fake host; Object holder=new Object();
+ String accountId="1";
  @Before public void setup()throws Exception {
-  accounts=new NativeFollowLists(()->new NativeFollowLists.Account("1","sec"),(kind,q)->{throw new IllegalStateException();},null);
+  accounts=new NativeFollowLists(()->new NativeFollowLists.Account(accountId,"sec"),(kind,q)->{throw new IllegalStateException();},null);
   HostTargets.field(NativeFollowLists.class,"active").set(null,accounts);host=new Fake();
   runtime=new PlaybackExpansionRuntime(host,new java.io.File(RuntimeEnvironment.getApplication().getCacheDir(),"resume-test"));
   runtime.enter("2",holder,host.owner);
@@ -63,6 +64,23 @@ public class PlaybackExpansionRuntimeTest {
   io.submit(()->{}).get(5,java.util.concurrent.TimeUnit.SECONDS);
  }
  private ResumeProgressStore resumeStore() throws Exception {return (ResumeProgressStore)HostTargets.field(PlaybackExpansionRuntime.class,"store").get(runtime);}
+ @Test public void switchAwayAndBackDiscardsQueuedSavesForThePreviousSession() throws Exception {
+  host.mode="auto";
+  ResumeProgressStore store=resumeStore();
+  long now=System.currentTimeMillis();
+  store.save("1",new ResumeProgressStore.Entry("2",15000,60000,now),store.epoch("1"),now);
+  java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.ExecutorService io=(java.util.concurrent.ExecutorService)HostTargets.field(PlaybackExpansionRuntime.class,"io").get(runtime);
+  io.submit(()->{release.await();return null;});
+  try{
+   host.position=40000;
+   runtime.progress();
+   accountId="3";runtime.enter("2",holder,host.owner);
+   accountId="1";runtime.enter("2",holder,host.owner);
+  }finally{release.countDown();}
+  awaitResumeIo();
+  assertEquals(15000,store.get("1","2",System.currentTimeMillis()).positionMs);
+ }
  @Test public void sameAidNewHolderFlushesOldVerifiedPositionBeforeReadingResume() throws Exception {
   host.mode="auto";host.position=40000;runtime.progress();awaitResumeIo();
   assertEquals(40000,resumeStore().get("1","2",System.currentTimeMillis()).positionMs);

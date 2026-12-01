@@ -41,7 +41,11 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   if(suspended)checkTimer();
   String uid=PlaybackBookmarks.account();
   if(java.util.Objects.equals(uid,account)&&java.util.Objects.equals(id,aid)&&entryHolder.get()==holder&&entryOwner.get()==owner){suspended=false;return;}
-  leave(false); if(!java.util.Objects.equals(uid,account))budget.cancel();
+  leave(false);
+  if(!java.util.Objects.equals(uid,account)){
+   if(PlaybackBookmarkStore.id(account))store.invalidate(account);
+   budget.cancel();
+  }
   entryHolder=new java.lang.ref.WeakReference<>(holder);entryOwner=new java.lang.ref.WeakReference<>(owner);suspended=false;resume.reset();
   account=uid;aid=id;lastVerified=null;blocked=false;epoch++;resume.enter(uid,id,SystemClock.elapsedRealtime());saved=null;loading=false;main.removeCallbacks(tick);main.post(tick);
   if(!PlaybackBookmarkStore.id(uid)||!PlaybackBookmarkStore.id(id)||"off".equals(host.mode())){resume.cancel();return;}
@@ -87,7 +91,7 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  private void sample(boolean force){
   if("off".equals(host.mode())||!PlaybackBookmarkStore.id(account))return;
   PlaybackPositionAccess.Snapshot s=host.snapshot();
-  if(owns(s))lastVerified=new ResumeProgressStore.Entry(s.aid,s.millis,s.duration,System.currentTimeMillis());
+  if(owns(s))lastVerified=new ResumeProgressStore.Entry(s.aid,s.millis,s.duration,System.currentTimeMillis(),epoch);
   flush(force);
  }
  private void flush(boolean force){
@@ -131,7 +135,13 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
    case "resume_settings":new MiuixDialogBuilder(owner,true).setTitle("断点续播")
     .setItems(new String[]{"关闭","提示恢复","自动恢复","清空当前账号进度"},(d,i)->{
      if(i<3){host.mode(new String[]{"off","prompt","auto"}[i]);optionsChanged();}
-     else {String uid=PlaybackBookmarks.account();epoch++;resume.cancel();dismissPrompt();saved=null;lastVerified=null;if(PlaybackBookmarkStore.id(uid))io.execute(()->{try{store.clear(uid);}catch(Exception ignored){}});}
+     else {
+      String uid=PlaybackBookmarks.account();epoch++;resume.cancel();dismissPrompt();saved=null;lastVerified=null;
+      if(PlaybackBookmarkStore.id(uid)){
+       store.invalidate(uid);
+       io.execute(()->{try{store.clearRecords(uid);}catch(Exception ignored){}});
+      }
+     }
     }).setNegativeButton("关闭",null).show();break;
    case "stop_budget":new MiuixDialogBuilder(owner,true).setTitle("观看暂停 · "+budget.status(SystemClock.elapsedRealtime()))
     .setItems(new String[]{"15 分钟后暂停","30 分钟后暂停","60 分钟后暂停","看完 5 条暂停","看完 10 条暂停","看完 20 条暂停","取消"},(d,i)->{
