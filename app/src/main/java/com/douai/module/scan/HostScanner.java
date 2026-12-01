@@ -32,10 +32,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.zip.ZipEntry;
+import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 
 public final class HostScanner {
-    private static final String DEX_PATTERN = "classes(?:[2-9]|[1-9][0-9]+)?\\.dex";
+    private static final Pattern DEX_PATTERN = Pattern.compile("classes(?:[2-9]|[1-9][0-9]+)?\\.dex");
     private static final int MAX_DEX_BYTES = 256 * 1024 * 1024;
     // Bump when matching/decoding semantics change. Unrelated module version changes are not a scan input.
     private static final String SCANNER_SCHEMA = "douai-host-identity-v2\n";
@@ -386,7 +387,10 @@ public final class HostScanner {
                 java.util.Enumeration<? extends ZipEntry> enumeration = zip.entries();
                 while (enumeration.hasMoreElements()) {
                     ZipEntry entry = enumeration.nextElement();
-                    if (entry.getName().matches(DEX_PATTERN) && !entry.isDirectory()) dexFiles.add(entry);
+                    String name = entry.getName();
+                    if (name.startsWith("classes") && !entry.isDirectory() && DEX_PATTERN.matcher(name).matches()) {
+                        dexFiles.add(entry);
+                    }
                 }
                 Collections.sort(dexFiles, (left, right) -> Integer.compare(
                         dexIndex(left.getName()), dexIndex(right.getName())));

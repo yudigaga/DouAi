@@ -146,6 +146,11 @@ public class HostScannerTest {
         HostScanner scanner = new HostScanner();
         String firstIdentity = scanner.hostIdentity(Collections.singletonList(apk), firstRules);
 
+        writeApk(apk, entries("classes.dex", firstDex, "classes1.dex", new byte[0],
+                "classes02.dex", new byte[0], "assets/classes2.dex", new byte[0],
+                "classes2.dex/", new byte[0], "res/raw/noise", new byte[0]));
+        assertEquals(firstIdentity, scanner.hostIdentity(Collections.singletonList(apk), firstRules));
+
         HostRule changedRule = HostRule.builder("one", "download", HostRule.Kind.METHOD)
                 .methodName("differentMethod")
                 .build();
