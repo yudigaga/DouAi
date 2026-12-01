@@ -406,6 +406,10 @@ final class HostNativeChatViews {
 
         View textView() { return text; }
 
+        void updateText(CharSequence value) throws ReflectiveOperationException {
+            setText.invoke(text, value == null ? "" : value);
+        }
+
         void bind(CharSequence value, int color, int maxWidth, boolean user) {
             try {
                 if (!backgroundInstalled || currentUser != user) {
@@ -423,7 +427,7 @@ final class HostNativeChatViews {
                 setWidth.invoke(text, Math.max(1, maxWidth));
                 // The official self bubble is blue; its foreground is white in both skins.
                 setColor.invoke(text, user ? messageTextColor(true) : color);
-                setText.invoke(text, value == null ? "" : value);
+                updateText(value);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
                 throw new IllegalStateException("抖音官方文本消息绑定失败", failure);
             }

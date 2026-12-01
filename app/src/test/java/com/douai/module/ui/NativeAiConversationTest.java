@@ -545,9 +545,16 @@ public final class NativeAiConversationTest {
         session.streamStarted = new CountDownLatch(1);
         session.streamContinue = new CountDownLatch(1);
         submit("原生流式回复");
-        View originalRow = row(1);
+        measureRoot(1080, 1920);
+        int answerPosition = messages.getHeaderViewsCount() + 1;
+        View originalRow = messages.getChildAt(answerPosition - messages.getFirstVisiblePosition());
+        assertNotNull(originalRow);
         View originalText = originalRow.findViewById(0x7f0a1dbf);
         View originalComposer = nativeViews.input;
+        var listUpdates = new java.util.concurrent.atomic.AtomicInteger();
+        messages.getAdapter().registerDataSetObserver(new android.database.DataSetObserver() {
+            @Override public void onChanged() { listUpdates.incrementAndGet(); }
+        });
         Thread io = new Thread(worker::runNext, "native-stream-provider");
         io.start();
         try {
@@ -558,12 +565,24 @@ public final class NativeAiConversationTest {
             assertFalse(firstChunk.isAlive());
             ShadowLooper.idleMainLooper();
             assertTrue("Native bubble updates while provider is still running", io.isAlive());
-            View rebound = messages.getAdapter().getView(1 + messages.getHeaderViewsCount(), originalRow, messages);
+            View rebound = messages.getChildAt(answerPosition - messages.getFirstVisiblePosition());
+            assertEquals("Streaming text must not invalidate unchanged history rows", 0, listUpdates.get());
             assertSame(originalRow, rebound);
             assertSame(originalText, rebound.findViewById(0x7f0a1dbf));
             assertEquals("第一段", ((IMMsgTextView) originalText).getText().toString());
             assertSame(originalComposer, nativeViews.input);
             assertEquals(2, messageCount());
+            messages.getViewTreeObserver().dispatchOnPreDraw();
+            session.onPartial.accept("一行流式回复\n".repeat(260));
+            ShadowLooper.idleMainLooper();
+            measureRoot(1080, 1920);
+            messages.getViewTreeObserver().dispatchOnPreDraw();
+            measureRoot(1080, 1920);
+            View latest = messages.getChildAt(answerPosition - messages.getFirstVisiblePosition());
+            assertNotNull(latest);
+            assertTrue(latest.getHeight() > messages.getHeight() * 2);
+            assertEquals("A reply growing by several screens should still follow the bottom",
+                    messages.getHeight() - messages.getListPaddingBottom(), latest.getBottom());
             session.answer = "第一段，最终完成";
         } finally {
             session.streamContinue.countDown();

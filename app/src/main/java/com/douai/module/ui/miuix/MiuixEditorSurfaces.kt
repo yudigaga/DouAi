@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -80,6 +81,7 @@ class MiuixChatEditorSurface(activity: Activity, private val model: View, close:
     private var draft by mutableStateOf(readNativeEditorValue(input))
     private var applyingVisibleEdit = false
     private var state by mutableStateOf(readState())
+    private val transcript = LazyListState()
     val view = ComposeView(environment.context())
 
     init {
@@ -101,6 +103,17 @@ class MiuixChatEditorSurface(activity: Activity, private val model: View, close:
         state = next
     }
 
+    fun updateReplyText(identity: Any, text: String, status: String) {
+        state.messages.firstOrNull { it.identity === identity }?.text = text
+        if (state.status != status) state = state.copy(status = status)
+    }
+
+    fun isAtBottom() = !transcript.isScrollInProgress && !transcript.canScrollForward
+
+    fun scrollToBottom(messageCount: Int) {
+        if (messageCount > 0) transcript.requestScrollToItem(messageCount)
+    }
+
     private fun editDraft(next: TextFieldValue) {
         applyingVisibleEdit = true
         try { draft = applyNativeTextEdit(input, draft, next) }
@@ -116,13 +129,14 @@ class MiuixChatEditorSurface(activity: Activity, private val model: View, close:
             is ViewGroup -> (0 until messages.childCount).map { messages.getChildAt(it) }
             else -> emptyList()
         }
-        val transcript = rows.map { messageRow ->
+        val transcript = rows.mapIndexed { index, messageRow ->
             val row = messageRow as ViewGroup
             val bubble = row.getChildAt(0) as LinearLayout
             val user = bubble.findViewWithTag<TextView>("ai.chat.user")
             val text = user ?: bubble.findViewWithTag("ai.chat.answer")
             ChatMessage(
-                text, user != null, (bubble.getChildAt(0) as? TextView)?.text?.toString().orEmpty(),
+                if (messages is ListView) messages.adapter.getItem(index) ?: messageRow else messageRow,
+                user != null, (bubble.getChildAt(0) as? TextView)?.text?.toString().orEmpty(),
                 text.text.toString(), text.currentTextColor,
                 (bubble.findViewWithTag<LinearLayout>("ai.chat.message.images")?.let { images ->
                     (0 until images.childCount).mapNotNull { child ->
@@ -160,10 +174,6 @@ class MiuixChatEditorSurface(activity: Activity, private val model: View, close:
 
     @Composable private fun Content() {
         val snapshot = state
-        val transcript = rememberLazyListState()
-        LaunchedEffect(snapshot.messages) {
-            if (snapshot.messages.isNotEmpty()) transcript.animateScrollToItem(snapshot.messages.lastIndex)
-        }
         BoxWithConstraints(
             Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp))
                 .background(MiuixTheme.colorScheme.background).testTag("miuix.chat"),
@@ -239,6 +249,8 @@ class MiuixChatEditorSurface(activity: Activity, private val model: View, close:
                             }
                         }
                     }
+                    // This anchor stays below the last answer even when it is taller than the viewport.
+                    item(key = "chat.end") { Spacer(Modifier.height(0.dp)) }
                 }
                 if (snapshot.images.isNotEmpty()) Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("ai.chat.attachments"),
@@ -295,8 +307,10 @@ class MiuixChatEditorSurface(activity: Activity, private val model: View, close:
                                  val sendDescription: String, val sendEnabled: Boolean, val attachEnabled: Boolean,
                                  val messages: List<ChatMessage>, val images: List<DraftImage>)
     private data class ContactAvatar(val bitmap: Bitmap?)
-    private data class ChatMessage(val identity: View, val user: Boolean, val role: String, val text: String, val color: Int,
-                                   val images: List<Bitmap>, val documents: List<String>, val retry: View?)
+    private class ChatMessage(val identity: Any, val user: Boolean, val role: String, initialText: String, val color: Int,
+                              val images: List<Bitmap>, val documents: List<String>, val retry: View?) {
+        var text by mutableStateOf(initialText)
+    }
     private data class DraftImage(val bitmap: Bitmap?, val name: String?, val remove: View)
     private fun ImageView.bitmap() = (drawable as? BitmapDrawable)?.bitmap
 }

@@ -196,6 +196,29 @@ class MiuixEditorsInteractionTest {
         assertEquals(listOf("第一次请求", "第一次请求"), session.prompts)
     }
 
+    @Test fun chatShowsPartialTextBeforeTheProviderReturns() {
+        openChat()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val finish = java.util.concurrent.CountDownLatch(1)
+        session.stream = { partial ->
+            partial.accept("已经收到的片段")
+            started.countDown()
+            check(finish.await(30, TimeUnit.SECONDS))
+        }
+        compose.onNodeWithTag("ai.chat.input").performTextReplacement("分段回答")
+        compose.onNodeWithTag("ai.chat.send").performClick()
+        val provider = Thread { worker.runNext() }
+        provider.start()
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            compose.onNodeWithText("已经收到的片段").assertIsDisplayed()
+        } finally {
+            finish.countDown()
+            provider.join(5_000)
+        }
+        compose.onNodeWithText("模型回复").assertIsDisplayed()
+    }
+
     @Test @Config(sdk = [28], qualifiers = "w296dp-h560dp-mdpi")
     fun contactConversationShowsCustomIdentityAndEditableProfileInMiuix() {
         var edited = false
@@ -516,6 +539,12 @@ class MiuixEditorsInteractionTest {
         val prompts = mutableListOf<String>()
         val images = mutableListOf<List<ChatImage>>()
         var failure: Exception? = null
+        var stream: ((java.util.function.Consumer<String>) -> Unit)? = null
+        override fun replyStreaming(message: String, images: List<ChatImage>, document: String,
+                                    onPartial: java.util.function.Consumer<String>): String {
+            stream?.invoke(onPartial)
+            return reply(message, images)
+        }
         override fun reply(message: String, images: List<ChatImage>): String {
             prompts += message
             this.images += images.toList()

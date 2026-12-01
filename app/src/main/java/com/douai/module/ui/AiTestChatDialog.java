@@ -42,11 +42,13 @@ import android.widget.ImageView;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.AbsListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.view.ViewCompat;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 
 import com.douai.module.R;
@@ -189,6 +191,8 @@ final class AiTestChatDialog extends Dialog {
     private final Map<ChatImage, Bitmap> thumbnails = new IdentityHashMap<>();
     private final List<Future<?>> thumbnailLoads = new ArrayList<>();
     private final ListView messages;
+    private boolean scrollingHistory;
+    private OneShotPreDrawListener pendingBottomScroll;
     private final List<ChatMessage> transcript = new ArrayList<>();
     private final TranscriptRows messageRows = new TranscriptRows();
     private final EditText input;
@@ -581,6 +585,16 @@ final class AiTestChatDialog extends Dialog {
             }
         }
         messages.setAdapter(messageRows);
+        messages.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView list, int scrollState) {
+                scrollingHistory = scrollState != SCROLL_STATE_IDLE;
+                if (scrollingHistory && pendingBottomScroll != null) {
+                    pendingBottomScroll.removeListener();
+                    pendingBottomScroll = null;
+                }
+            }
+            @Override public void onScroll(AbsListView list, int first, int visible, int total) { }
+        });
         LinearLayout.LayoutParams transcriptParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
         transcriptParams.topMargin = dp(10);
@@ -1636,11 +1650,17 @@ final class AiTestChatDialog extends Dialog {
             }
             if (disposed || !busy || pending != turn || turn.ticket != generation || turn.stopRequested) return;
             if (latest.equals(turn.answer.text)) return;
-            boolean follow = messages.getLastVisiblePosition() >= messages.getCount() - 2;
+            boolean follow = isAtBottom();
             turn.answer.text = latest;
-            state.setText("正在回复…");
-            messageRows.notifyDataSetChanged();
-            if (follow) scrollToBottom();
+            if (!"正在回复…".contentEquals(state.getText())) state.setText("正在回复…");
+            if (miuixSurface != null) {
+                miuixSurface.updateReplyText(turn.answer, latest, state.getText().toString());
+            } else {
+                int index = transcript.indexOf(turn.answer) + messages.getHeaderViewsCount();
+                MessageRow row = messageRows.rowFor(messages.getChildAt(index - messages.getFirstVisiblePosition()));
+                if (row != null && row.boundMessage == turn.answer) row.updateText(latest);
+            }
+            if (follow) followReplyToBottom();
         });
     }
 
@@ -1806,6 +1826,7 @@ final class AiTestChatDialog extends Dialog {
     private void showRequestResult(RequestTurn turn, String reply, ChatImage generatedImage, SkillResult artifact,
                                    Exception failure, HistorySave history) {
         if (!isCurrentTurn(turn)) return;
+        boolean follow = isAtBottom();
         busy = false;
         request = null;
         pending = null;
@@ -1867,7 +1888,7 @@ final class AiTestChatDialog extends Dialog {
         messageRows.notifyDataSetChanged();
         if (artifact instanceof SkillResult.Video) watchVideoCards();
         updateSend();
-        scrollToBottom();
+        if (follow) followReplyToBottom();
         turn.trace.finish(turn.stopRequested ? DouAiLog.Outcome.CANCELLED : failure == null ? DouAiLog.Outcome.SUCCESS
                         : failure instanceof java.net.SocketTimeoutException ? DouAiLog.Outcome.TIMED_OUT : DouAiLog.Outcome.FAILED,
                 turn.stopRequested ? "user_cancelled" : failure == null ? "response_rendered" : "request_failed",
@@ -3782,25 +3803,31 @@ final class AiTestChatDialog extends Dialog {
 
         @Override public View getView(int position, View recycled, ViewGroup parent) {
             try {
-                MessageRow row = recycled instanceof MessageRow ? (MessageRow) recycled
-                        : recycled != null && recycled.getTag() instanceof MessageRow ? (MessageRow) recycled.getTag()
-                        : new MessageRow(getContext());
+                MessageRow row = rowFor(recycled);
+                if (row == null) row = new MessageRow(getContext());
                 row.bind(getItem(position));
                 return row.shell;
             } catch (RuntimeException | LinkageError failure) {
                 if (nativeViews == null) throw failure;
-                if (!nativeFailure) {
-                    nativeFailure = true;
-                    DouAiLog.legacy(5, "DouAi.AiContact", "Native message unavailable", failure);
-                    main.post(() -> {
-                        android.widget.Toast.makeText(getContext(), "原生消息控件不可用，请查看模块适配信息",
-                                android.widget.Toast.LENGTH_LONG).show();
-                        dismiss();
-                    });
-                }
+                reportNativeMessageFailure(failure);
                 return label("原生消息控件不可用", 14, ERROR);
             }
         }
+
+        MessageRow rowFor(View view) {
+            if (view instanceof MessageRow row) return row;
+            return view != null && view.getTag() instanceof MessageRow row ? row : null;
+        }
+    }
+
+    private void reportNativeMessageFailure(Throwable failure) {
+        if (nativeFailure) return;
+        nativeFailure = true;
+        DouAiLog.legacy(5, "DouAi.AiContact", "Native message unavailable", failure);
+        main.post(() -> {
+            Toast.makeText(getContext(), "原生消息控件不可用，请查看模块适配信息", Toast.LENGTH_LONG).show();
+            dismiss();
+        });
     }
 
     private final class MessageRow extends LinearLayout {
@@ -3818,6 +3845,7 @@ final class AiTestChatDialog extends Dialog {
         private final ImageView messageAvatar;
         private final View shell;
         private Boolean avatarUser;
+        private ChatMessage boundMessage;
 
         MessageRow(Context context) {
             super(context);
@@ -3885,7 +3913,18 @@ final class AiTestChatDialog extends Dialog {
             addView(bubble, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
+        void updateText(String text) {
+            if (nativeBubble == null) body.setText(text);
+            else {
+                try { nativeBubble.updateText(text); }
+                catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                    reportNativeMessageFailure(failure);
+                }
+            }
+        }
+
         void bind(ChatMessage message) {
+            boundMessage = message;
             int color = message.user ? ACCENT : MUTED;
             role.setText(message.role);
             role.setTextColor(color);
@@ -4212,7 +4251,42 @@ final class AiTestChatDialog extends Dialog {
     }
 
     private void scrollToBottom() {
+        if (miuixSurface != null) {
+            miuixSurface.scrollToBottom(transcript.size());
+            return;
+        }
         if (messages.getCount() > 0) messages.post(() -> messages.setSelection(messages.getCount() - 1));
+    }
+
+    private boolean isAtBottom() {
+        if (miuixSurface != null) return miuixSurface.isAtBottom();
+        if (scrollingHistory) return false;
+        View last = messages.getChildAt(messages.getChildCount() - 1);
+        return last != null && messages.getLastVisiblePosition() == messages.getCount() - 1
+                && last.getBottom() <= messages.getHeight() - messages.getListPaddingBottom() + 1;
+    }
+
+    private void followReplyToBottom() {
+        if (miuixSurface != null) {
+            miuixSurface.scrollToBottom(transcript.size());
+        } else if (pendingBottomScroll == null) {
+            // Wraps and media can change the final row's height in this layout pass.
+            pendingBottomScroll = OneShotPreDrawListener.add(messages, () -> {
+                pendingBottomScroll = null;
+                View last = messages.getChildAt(messages.getChildCount() - 1);
+                if (!disposed && last != null && messages.getLastVisiblePosition() == messages.getCount() - 1) {
+                    int bottom = messages.getHeight() - messages.getListPaddingBottom();
+                    int viewport = bottom - messages.getListPaddingTop();
+                    int overflow = last.getBottom() - bottom;
+                    if (overflow >= viewport && viewport > 0) {
+                        // AbsListView limits scrollListBy to less than one viewport.
+                        messages.setSelectionFromTop(messages.getLastVisiblePosition(), viewport - last.getHeight());
+                    } else if (overflow > 0) {
+                        messages.scrollListBy(overflow);
+                    }
+                }
+            });
+        }
     }
 
     private TextView label(String text, int size, int color) {
