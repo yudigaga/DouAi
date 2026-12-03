@@ -224,18 +224,16 @@ public final class HostMediaPickerTest {
         assertFalse(HostMediaPicker.isPending(activity));
     }
 
-    @Test public void settingsRemainOpenWhileTheOfficialAlbumPausesTheirOwner() throws Exception {
+    @Test public void settingsRemainOpenWhileTheOfficialAlbumPausesTheirOwner() {
         HostUiController controller = new HostUiController(RuntimeEnvironment.getApplication(), ignored -> { });
-        Dialog settings = new Dialog(activity);
-        settings.setOwnerActivity(activity);
-        settings.show();
         PickerActivity chooser = null;
         try {
             controller.onActivityResumed(activity);
-            // This test targets lifecycle ownership, independent of settings-entry discovery.
-            Field ownerDialog = HostUiController.class.getDeclaredField("settingsDialog");
-            ownerDialog.setAccessible(true);
-            ownerDialog.set(controller, settings);
+            controller.showSettingsFromGesture(activity);
+            ShadowLooper.idleMainLooper();
+            Dialog settings = ShadowDialog.getLatestDialog();
+            assertNotNull(settings);
+            assertSame(activity, settings.getOwnerActivity());
             assertTrue(settings.isShowing());
             launch(true);
             controller.onActivityPaused(activity);
@@ -252,7 +250,6 @@ public final class HostMediaPickerTest {
             assertFalse("An ordinary pause still dismisses settings", settings.isShowing());
         } finally {
             controller.close();
-            settings.dismiss();
             if (chooser != null) chooser.finish();
         }
     }
