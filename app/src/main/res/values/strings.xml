@@ -9,6 +9,9 @@
     <string name="module_framework_waiting">等待 LSPosed 服务连接以读取抖音进程诊断。</string>
     <string name="module_restart_required">请完全退出并重新打开抖音后生效。</string>
     <string name="module_settings_title">功能设置</string>
+    <string name="analytics_tail_expand">展开%1$s</string>
+    <string name="analytics_tail_collapse">收起%1$s</string>
+    <string name="analytics_tail_page">第 %1$s–%2$s 项，共 %3$s 项</string>
     <string name="module_open_host">打开抖音</string>
     <string name="module_host_unavailable">未安装抖音或无法打开应用。</string>
     <string name="voice_quick_catalog_status">已缓存 %1$d 项 · 匹配 %2$d 项%3$s</string>

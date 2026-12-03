@@ -51,10 +51,14 @@ public final class UserSearchHostContractTest {
     private static final String LOG = ROOT + "feed/model/LogPbBean;";
     private static final String USER_MODULE = ROOT + "discover/ui/feedcontainer/modules/page/module/request/UserRequestParamsModule;";
     private static final String COMMON_MODULE = ROOT + "discover/ui/feedcontainer/modules/page/module/request/CommonRequestParamsModule;";
+    private static final String USER_FACTORY = ROOT + "discover/ui/feedcontainer/modules/page/module/request/UserRequestParamsFactory;";
+    private static final String DEFAULT_REQUEST = ROOT + "discover/model/request/DefaultCachalotSearchRequest;";
+    private static final String USER_PAGE_REQUEST = ROOT + "discover/model/request/SearchCachalotUserListRequest;";
     private static final String STRING = "Ljava/lang/String;", MAP = "Ljava/util/Map;";
     private static final String RX = "Lio/reactivex/Observable;", GSON = "Lcom/google/gson/Gson;";
     private static final Map<String, ClassDef> classes = new HashMap<>();
-    private static String response, responseBase, builder, channelGetter;
+    private static String response, responseBase, builder, channelGetter, apiMethod;
+    private static boolean host413;
 
     @BeforeClass public static void readTheVerifiedOriginalHost() throws Exception {
         String configured = System.getenv("DOUAI_TEST_APK");
@@ -62,14 +66,18 @@ public final class UserSearchHostContractTest {
         File apk = new File(configured);
         assertTrue(apk.isFile());
         String version = HostApkTestProfile.profile(apk).versionName;
-        builder = "40.6.0".equals(version) ? "LX/0fqT;" : "40.8.0".equals(version) ? "LX/0jA7;" : "LX/0exj;";
-        channelGetter = "40.6.0".equals(version) ? "e" : "40.8.0".equals(version) ? "LLLLZIL" : "LLLZI";
-        load(apk, new HashSet<>(Arrays.asList(API, BASE, REQUEST, WRAPPER, USER, PATCH,
+        host413 = "41.3.0".equals(version);
+        builder = host413 ? "LX/0iTD;" : "40.6.0".equals(version) ? "LX/0fqT;" : "40.8.0".equals(version) ? "LX/0jA7;" : "LX/0exj;";
+        channelGetter = host413 ? "LLLZIIL" : "40.6.0".equals(version) ? "e" : "40.8.0".equals(version) ? "LLLLZIL" : "LLLZI";
+        apiMethod = host413 ? "LJJIJIIJIL" : "LJJIJL";
+        Set<String> wanted = new HashSet<>(Arrays.asList(API, BASE, REQUEST, WRAPPER, USER, PATCH,
                 GSON_PROVIDER, GSON_COMPANION, GSON, LOG, builder, RX, ROOT + "base/api/BaseResponse;",
                 ROOT + "framework/services/IRetrofitService;", ROOT + "framework/services/IRetrofit;", ROOT + "app/api/Api;",
-                USER_MODULE, COMMON_MODULE)));
+                USER_MODULE, COMMON_MODULE));
+        if (host413) wanted.addAll(Arrays.asList(USER_FACTORY, DEFAULT_REQUEST, USER_PAGE_REQUEST));
+        load(apk, wanted);
         Matcher match = Pattern.compile("Lio/reactivex/Observable<(LX/[^;]+;)>;").matcher(
-                annotation(method(API, "LJJIJL", RX, MAP).getAnnotations(), "Ldalvik/annotation/Signature;"));
+                annotation(method(API, apiMethod, RX, MAP).getAnnotations(), "Ldalvik/annotation/Signature;"));
         assertTrue("Missing native response signature", match.find());
         response = match.group(1);
         load(apk, new HashSet<>(Arrays.asList(response)));
@@ -85,7 +93,7 @@ public final class UserSearchHostContractTest {
             if (!RX.equals(candidate.getReturnType()) || !candidate.getParameterTypes().equals(Arrays.asList(MAP))) continue;
             if (!"/aweme/v1/discover/search/".equals(annotation(candidate.getAnnotations(), "Lretrofit2/http/POST;"))) continue;
             matches++;
-            assertEquals("LJJIJL", candidate.getName());
+            assertEquals(apiMethod, candidate.getName());
             assertEquals("", annotation(candidate.getAnnotations(), "Lretrofit2/http/FormUrlEncoded;"));
             assertEquals("", annotation(candidate.getParameters().get(0).getAnnotations(), "Lretrofit2/http/FieldMap;"));
         }
@@ -93,10 +101,23 @@ public final class UserSearchHostContractTest {
     }
 
     @Test public void typedRequestAndDynamicMapsPreserveKeywordAndOverlayContinuation() {
-        assertEquals(BASE, classes.get(REQUEST).getSuperclass());
-        Method constructor = method(REQUEST, "<init>", "V", STRING);
-        assertTrue(strings(constructor).containsAll(Arrays.asList("cursor", "type", "user")));
-        assertTrue(calls(constructor, BASE, "<init>"));
+        if (host413) {
+            assertTrue(AccessFlags.STATIC.isSet(method(USER_FACTORY, "LIZ", USER_FACTORY).getAccessFlags()));
+            Method create = method(USER_FACTORY, "create", ROOT + "discover/ui/feedcontainer/modules/page/module/IModule;", "Ljava/lang/Object;");
+            assertTrue(allocates(create, USER_MODULE));
+            Method build = method(USER_MODULE, "LLLLZLLIL", DEFAULT_REQUEST, STRING);
+            assertTrue(allocates(build, USER_PAGE_REQUEST));
+            assertTrue(calls(build, DEFAULT_REQUEST, "<init>"));
+            assertTrue(strings(build).contains("type"));
+            assertEquals(DEFAULT_REQUEST, classes.get(USER_PAGE_REQUEST).getSuperclass());
+            assertEquals(BASE, classes.get(DEFAULT_REQUEST).getSuperclass());
+            assertTrue(strings(method(DEFAULT_REQUEST, "<init>", "V", STRING)).contains("cursor"));
+        } else {
+            assertEquals(BASE, classes.get(REQUEST).getSuperclass());
+            Method constructor = method(REQUEST, "<init>", "V", STRING);
+            assertTrue(strings(constructor).containsAll(Arrays.asList("cursor", "type", "user")));
+            assertTrue(calls(constructor, BASE, "<init>"));
+        }
         assertTrue(strings(method(BASE, "<init>", "V", STRING)).containsAll(
                 Arrays.asList("keyword", "count", "search_channel", "search_id")));
         method(BASE, "LJIILJJIL", "V", "I");
@@ -133,9 +154,12 @@ public final class UserSearchHostContractTest {
     }
 
     @Test public void nativeRequestNiceTypeDoesNotReplaceTheExplicitSearchChannel() {
-        Method constructor = method(REQUEST, "<init>", "V", STRING);
-        assertTrue(calls(constructor, BASE, "LJIJJLI"));
-        assertFalse("The native constructor does not populate search_channel", calls(constructor, BASE, "LJJIFFI"));
+        Method userParameters = host413
+                ? method(USER_MODULE, "LLLLZLL", DEFAULT_REQUEST, "LX/0iRe;", DEFAULT_REQUEST)
+                : method(REQUEST, "<init>", "V", STRING);
+        assertTrue(strings(userParameters).contains("user"));
+        assertTrue(calls(userParameters, BASE, "LJIJJLI"));
+        assertFalse(calls(userParameters, BASE, "LJJIFFI"));
         assertTrue(readsNamed(method(BASE, "LJIJJLI", "V", STRING), BASE, "LIZIZ"));
         assertTrue(readsNamed(method(BASE, "LJJIFFI", "V", STRING), BASE, "LJIIL"));
         Method baseConstructor = method(BASE, "<init>", "V", STRING);
@@ -205,6 +229,14 @@ public final class UserSearchHostContractTest {
             }
         }
         throw new AssertionError("Missing original method " + owner + "->" + name);
+    }
+
+    private static boolean allocates(Method method, String type) {
+        for (var instruction : method.getImplementation().getInstructions()) {
+            if (instruction.getOpcode() == Opcode.NEW_INSTANCE && instruction instanceof ReferenceInstruction reference
+                    && type.equals(reference.getReference().toString())) return true;
+        }
+        return false;
     }
 
     private static Field field(String owner, String name, String type, String jsonName) {

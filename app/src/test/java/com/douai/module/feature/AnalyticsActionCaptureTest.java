@@ -48,4 +48,43 @@ public final class AnalyticsActionCaptureTest {
             assertEquals(1, result.portrait.typeActions.get(0).count);
         } finally { store.setEnabled(false); store.clear(); store.close(); }
     }
+
+    @Test public void olderSelectionAndCaptureMadeAfterFocusLossCannotBorrowTheLastCoveredVisit() {
+        var app = RuntimeEnvironment.getApplication();
+        LocalAnalytics store = LocalAnalytics.get(app);
+        try {
+            store.clear(); store.setEnabled(true);
+            var work = Map.of("aid", "one");
+            String first = store.beginVisit(store.generation(), "one", "image", null, "", List.of(), false, -1, "unknown");
+            var stale = AnalyticsActionCapture.capture(app, work);
+            store.finishVisit(first, 0, "window_covered");
+            String second = store.beginVisit(store.generation(), "one", "image", null, "", List.of(), false, -1, "unknown");
+            assertNotEquals(first, second);
+            store.finishVisit(second, 0, "window_covered");
+            stale.menuAction("copy_text", "复制作品文案", "success");
+            AnalyticsActionCapture.capture(app, work).menuAction("save_media", "保存媒体", "entry");
+            AnalyticsSnapshot snapshot = store.snapshot(1);
+            assertEquals(2, snapshot.totalFeatureUses);
+            assertTrue(snapshot.portrait.typeActions.isEmpty());
+        } finally { store.setEnabled(false); store.clear(); store.close(); }
+    }
+
+    @Test public void historicalVisitInReopenedDatabaseCannotSupplyMenuAttribution() {
+        var app = RuntimeEnvironment.getApplication();
+        LocalAnalytics store = LocalAnalytics.get(app);
+        try {
+            store.clear(); store.setEnabled(true);
+            String token = store.beginVisit(store.generation(), "one", "image", null, "", List.of(), false, -1, "unknown");
+            store.finishVisit(token, 0, "window_covered");
+            assertEquals(1, store.snapshot(1).portrait.finishedVisits);
+            store.close();
+            store = LocalAnalytics.get(app);
+            store.setEnabled(true);
+            store.recordMenuAction(store.generation(), token, "one", "copy_text", "复制作品文案", "success");
+            AnalyticsSnapshot snapshot = store.snapshot(1);
+            assertEquals(1, snapshot.totalFeatureUses);
+            assertEquals(1, snapshot.portrait.finishedVisits);
+            assertTrue(snapshot.portrait.typeActions.isEmpty());
+        } finally { store.setEnabled(false); store.clear(); store.close(); }
+    }
 }

@@ -139,18 +139,19 @@ final class NativeAudioMessageSender implements AutoCloseable {
     }
 
     void submit(Object message, Content content, SpeechPreparation.Audio audio, Consumer<Boolean> done,
-                BooleanSupplier valid) throws Exception {
+                BooleanSupplier valid, boolean checkEditorOnMain) throws Exception {
         if (closed) { audio.delete(); done.accept(false); return; }
         String uuid = (String) messageUuid.invoke(message);
         Pending item = new Pending(uuid, audio, done);
         item.trace.stage("audio_local_insert", "message_ref=" + DouAiLog.reference(uuid) + ";bytes=" + audio.file.length() + ";duration_ms=" + audio.duration + ";remote_ack=false");
         if (pending.putIfAbsent(uuid, item) != null) throw new IllegalStateException("Duplicate native audio UUID");
-        main.postDelayed(() -> {
+        item.expire = () -> {
             item.trace.stage("audio_retention_expired", "retention_ms=" + RETENTION_MILLIS + ";remote_outcome=unknown;completed=" + item.completed.get());
             item.completed.set(true);
             pending.remove(uuid, item);
             audio.delete();
-        }, RETENTION_MILLIS);
+        };
+        main.postDelayed(item.expire, RETENTION_MILLIS);
         Object callback = Proxy.newProxyInstance(listener.getClassLoader(), new Class<?>[]{listener},
                 (proxy, method, arguments) -> {
                     if (method.getDeclaringClass() == Object.class) {
@@ -159,23 +160,33 @@ final class NativeAudioMessageSender implements AutoCloseable {
                         if ("equals".equals(method.getName())) return arguments != null && proxy == arguments[0];
                     }
                     // This callback acknowledges local database insertion, not remote delivery.
-                    if ("onFailure".equals(method.getName())) { item.trace.stage("audio_local_insert_failed", "remote_ack=false"); finish(item, false); }
-                    if ("onSuccess".equals(method.getName()) && !item.completed.get() && (closed || !valid.getAsBoolean())) {
-                        finish(item, false); return null;
+                    if ("onFailure".equals(method.getName()) && item.insertObserved.compareAndSet(false, true)) {
+                        item.trace.stage("audio_local_insert_failed", "remote_ack=false");
+                        finish(item, false);
                     }
-                    if ("onSuccess".equals(method.getName()) && !item.completed.get()
-                            && item.queued.compareAndSet(false, true)) {
-                        item.trace.stage("audio_upload_enqueue", "local_insert_success=true;remote_ack=false");
-                        try { enqueue.invoke(uploader, message, content.value, System.currentTimeMillis(), null); }
-                        catch (ReflectiveOperationException | RuntimeException ignored) {
-                            item.trace.error("audio_upload_enqueue", ignored);
-                            item.trace.stage("audio_enqueue_unknown", "native_invocation_threw=true;remote_outcome=unknown");
-                            // A throwing native queue may already have submitted an upload; retain its unknown outcome.
+                    if ("onSuccess".equals(method.getName()) && item.insertObserved.compareAndSet(false, true)) {
+                        if (checkEditorOnMain && Looper.myLooper() != main.getLooper()) {
+                            main.post(() -> enqueueAfterInsert(item, message, content, valid));
+                        } else {
+                            enqueueAfterInsert(item, message, content, valid);
                         }
                     }
                     return null;
                 });
         insert.invoke(null, message, null, callback, null);
+    }
+
+    private void enqueueAfterInsert(Pending item, Object message, Content content, BooleanSupplier valid) {
+        if (item.completed.get() || item.queued.get()) return;
+        if (closed || !valid.getAsBoolean()) { finish(item, false); return; }
+        if (!item.completed.get() && item.queued.compareAndSet(false, true)) {
+            item.trace.stage("audio_upload_enqueue", "local_insert_success=true;remote_ack=false");
+            try { enqueue.invoke(uploader, message, content.value, System.currentTimeMillis(), null); }
+            catch (ReflectiveOperationException | RuntimeException unknown) {
+                item.trace.error("audio_upload_enqueue", unknown);
+                item.trace.stage("audio_enqueue_unknown", "native_invocation_threw=true;remote_outcome=unknown");
+            }
+        }
     }
 
     private void acknowledge(Object message) throws ReflectiveOperationException {
@@ -198,6 +209,7 @@ final class NativeAudioMessageSender implements AutoCloseable {
 
     private void finish(Pending item, boolean success) {
         if (!item.completed.compareAndSet(false, true)) { item.trace.stage("audio_callback_ignored", "duplicate=true;success=" + success); return; }
+        main.removeCallbacks(item.expire);
         item.trace.stage("audio_callback", "success=" + success + ";evidence=" + (success ? "status_2_positive_server_id_status_code_0" : "native_failure_or_cancelled_before_upload"));
         pending.remove(item.uuid, item);
         synchronized (completedTraces) {
@@ -223,7 +235,9 @@ final class NativeAudioMessageSender implements AutoCloseable {
         final SpeechPreparation.Audio audio;
         final Consumer<Boolean> done;
         final AtomicBoolean completed = new AtomicBoolean();
+        final AtomicBoolean insertObserved = new AtomicBoolean();
         final AtomicBoolean queued = new AtomicBoolean();
+        Runnable expire;
         Pending(String uuid, SpeechPreparation.Audio audio, Consumer<Boolean> done) {
             this.uuid = uuid; this.audio = audio;
             trace = AutomationTrace.capture("native_audio_message", "send");

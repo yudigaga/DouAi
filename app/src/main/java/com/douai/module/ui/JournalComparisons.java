@@ -85,7 +85,13 @@ final class JournalComparisons {
         if(window==null || window.previousStart.isEmpty()) {label(c,parent,"缺少可比较的前期。",14,MUTED,paper,false);return;}
         label(c,parent,"前期 "+window.previousStart+" — "+window.previousEnd+"\n本期 "+window.currentStart+" — "+window.currentEnd,13,MUTED,paper,false);
         List<Rank> before=named(window.previousTopics),after=named(window.currentTopics);
-        if(before.isEmpty() || after.isEmpty()) {label(c,parent,"一侧没有可识别话题，不画名次迁移。",14,MUTED,paper,false);return;}
+        if (before.isEmpty() || after.isEmpty()) {
+            List<String> gaps = new ArrayList<>();
+            if (before.isEmpty()) gaps.add(window.previousComplete ? "前期没有保留可识别的话题" : "前期覆盖不足，暂无可比的话题记录");
+            if (after.isEmpty()) gaps.add("本期没有保留可识别的话题");
+            label(c,parent,String.join("。",gaps)+"。当前无法比较名次。",14,MUTED,paper,false);
+            return;
+        }
         LinkedHashSet<String> keys=new LinkedHashSet<>();
         for(int i=0;i<Math.min(2,before.size());i++)keys.add(before.get(i).label);
         for(int i=0;i<Math.min(2,after.size());i++)keys.add(after.get(i).label);

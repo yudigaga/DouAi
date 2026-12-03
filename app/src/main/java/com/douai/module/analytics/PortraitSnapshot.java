@@ -13,6 +13,7 @@ public final class PortraitSnapshot {
     /** Monday = 0; each cell counts observed work selections, including repeated visits. */
     public final long[][] weekdayHours;
     public final List<AnalyticsSnapshot.Rank> topicTiles, authorPareto, featureSources;
+    public final List<AnalyticsSnapshot.Rank> topicTail, authorTail;
     public final int browseDays, authorCount, topicCount;
     public final long topicOccurrences, repeatedWorks, capturedVisits, finishedVisits, visibleMillis, queueDropped;
     /** Normalized full-distribution Shannon diversity; 0 for fewer than two categories. */
@@ -47,11 +48,29 @@ public final class PortraitSnapshot {
             double weekendShare, Comparison comparison, Comparison weekComparison, Comparison monthComparison,
             List<Insight> insights, List<Joint> topicHours, List<Joint> typeActions, List<String> coverage,
             String evidenceLevel, PortraitEvidence evidence) {
+        this(startDate, endDate, days, weekdayHours, topicTiles, authorPareto, featureSources, browseDays,
+                authorCount, topicCount, topicOccurrences, repeatedWorks, capturedVisits, finishedVisits,
+                visibleMillis, queueDropped, authorDiversity, topicDiversity, topAuthorShare, topTopicShare,
+                crossDayRepeatShare, nightShare, weekendShare, comparison, weekComparison, monthComparison,
+                insights, topicHours, typeActions, coverage, evidenceLevel, evidence, List.of(), List.of());
+    }
+
+    PortraitSnapshot(String startDate, String endDate, List<Day> days, long[][] weekdayHours,
+            List<AnalyticsSnapshot.Rank> topicTiles, List<AnalyticsSnapshot.Rank> authorPareto,
+            List<AnalyticsSnapshot.Rank> featureSources, int browseDays, int authorCount, int topicCount,
+            long topicOccurrences, long repeatedWorks, long capturedVisits, long finishedVisits,
+            long visibleMillis, long queueDropped, double authorDiversity, double topicDiversity,
+            double topAuthorShare, double topTopicShare, double crossDayRepeatShare, double nightShare,
+            double weekendShare, Comparison comparison, Comparison weekComparison, Comparison monthComparison,
+            List<Insight> insights, List<Joint> topicHours, List<Joint> typeActions, List<String> coverage,
+            String evidenceLevel, PortraitEvidence evidence, List<AnalyticsSnapshot.Rank> topicTail,
+            List<AnalyticsSnapshot.Rank> authorTail) {
         this.startDate = startDate; this.endDate = endDate; this.days = immutable(days);
         this.weekdayHours = new long[7][24];
         for (int d = 0; d < Math.min(7, weekdayHours.length); d++)
             System.arraycopy(weekdayHours[d], 0, this.weekdayHours[d], 0, Math.min(24, weekdayHours[d].length));
         this.topicTiles = immutable(topicTiles); this.authorPareto = immutable(authorPareto);
+        this.topicTail = immutable(topicTail); this.authorTail = immutable(authorTail);
         this.featureSources = immutable(featureSources); this.browseDays = browseDays;
         this.authorCount = authorCount; this.topicCount = topicCount; this.topicOccurrences = topicOccurrences;
         this.repeatedWorks = repeatedWorks; this.capturedVisits = capturedVisits;

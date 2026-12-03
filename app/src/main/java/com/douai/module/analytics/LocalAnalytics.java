@@ -76,6 +76,7 @@ public final class LocalAnalytics implements AutoCloseable {
     private final AtomicLong writeTransactions = new AtomicLong();
     private boolean trimVisitsPending, trimActionsPending;
     private Visit currentVisit;
+    private Visit windowCoveredVisit;
 
     private static final class Visit {
         final String token, workHash;
@@ -306,6 +307,7 @@ public final class LocalAnalytics implements AutoCloseable {
                 if (!isEnabled() || generation != expectedGeneration) {
                     DouAiLog.event("local_analytics", "observation_skipped", "stale_generation_or_disabled", "enabled=" + isEnabled()); return null;
                 }
+                windowCoveredVisit = null;
                 long token = generation;
                 long timestamp = clock.millis();
                 ZonedDateTime local = Instant.ofEpochMilli(timestamp).atZone(zone.get());
@@ -371,19 +373,23 @@ public final class LocalAnalytics implements AutoCloseable {
                     "UPDATE visits SET visible_ms=MAX(visible_ms,?),ended=?,end_reason=? WHERE token=?",
                     new Object[]{total, endReason == null ? 0 : 1, endReason == null ? "" : endReason, token}));
             if (queued) visit.persistedMillis = total;
-            if (endReason != null) currentVisit = null;
+            if (endReason != null) {
+                windowCoveredVisit = "window_covered".equals(endReason) ? visit : null;
+                currentVisit = null;
+            }
         }
     }
 
     public String currentVisitToken(String workId) {
-        try {
-            if (workId == null) return null;
-            String workHash = hash(workId.trim());
-            synchronized (stateLock) {
-                return isEnabled() && currentVisit != null && currentVisit.generation == generation
-                        && currentVisit.workHash.equals(workHash) ? currentVisit.token : null;
-            }
-        } catch (Exception ignored) { return null; }
+        synchronized (stateLock) {
+            return isEnabled() && matchesWork(currentVisit, workId) ? currentVisit.token : null;
+        }
+    }
+
+    private boolean matchesWork(Visit visit, String workId) {
+        if (visit == null || visit.generation != generation || workId == null) return false;
+        try { return visit.workHash.equals(hash(workId.trim())); }
+        catch (Exception ignored) { return false; }
     }
 
     public void recordAction(long expectedGeneration, String workId, String key, String label, String source, String stage) {
@@ -392,16 +398,28 @@ public final class LocalAnalytics implements AutoCloseable {
 
     public void recordAction(long expectedGeneration, String expectedVisit, String workId, String key,
             String label, String source, String stage) {
+        recordAction(expectedGeneration, expectedVisit, workId, key, label, source, stage, false);
+    }
+
+    /** The open menu captured its visit before the resulting focus loss ended visible dwell. */
+    public void recordMenuAction(long expectedGeneration, String expectedVisit, String workId, String key,
+            String label, String stage) {
+        recordAction(expectedGeneration, expectedVisit, workId, key, label, "manual", stage, true);
+    }
+
+    private void recordAction(long expectedGeneration, String expectedVisit, String workId, String key,
+            String label, String source, String stage, boolean fromMenu) {
         String featureKey = clean(key, 100), featureLabel = clean(label, 120);
         if (featureKey.isEmpty() || featureLabel.isEmpty()) return;
         String actionSource = normalizeSource(source), actionStage = normalizeStage(stage);
         synchronized (stateLock) {
             if (!isEnabled() || generation != expectedGeneration) return;
-            String linked = currentVisitToken(workId);
-            final String visitToken = expectedVisit != null && expectedVisit.equals(linked) ? linked : null;
+            Visit visit = currentVisit == null && fromMenu ? windowCoveredVisit : currentVisit;
+            final String visitToken = expectedVisit != null && visit != null && expectedVisit.equals(visit.token)
+                    && matchesWork(visit, workId) ? expectedVisit : null;
             long timestamp = clock.millis();
             LocalDate day = Instant.ofEpochMilli(timestamp).atZone(zone.get()).toLocalDate();
-            LocalDate sampleDay = visitToken == null ? day : Instant.ofEpochMilli(currentVisit.started).atZone(zone.get()).toLocalDate();
+            LocalDate sampleDay = visitToken == null ? day : Instant.ofEpochMilli(visit.started).atZone(zone.get()).toLocalDate();
             boolean linkedMetric = visitToken != null && "manual".equals(actionSource) &&
                     (("save_media".equals(featureKey) && "entry".equals(actionStage)) || ("copy_text".equals(featureKey) && "success".equals(actionStage)));
             enqueueWrite(expectedGeneration, sampleDay, linkedMetric ? "events" : "summary", db -> {
@@ -1047,8 +1065,11 @@ public final class LocalAnalytics implements AutoCloseable {
         if (earliest > 0) coverage.add("可追溯记录起点：" + Instant.ofEpochMilli(earliest).atZone(zone.get()).toLocalDate() + "；没有记录的更早日期不能当作零使用。");
         coverage.add("本地写入队列自清空以来拒绝 " + dropped + " 个任务；拒绝会导致样本缺失。采集不覆盖宿主所有页面。");
         String evidenceLevel = views == 0 ? "暂无浏览样本" : views < 50 || browseDays < 3 ? "样本较少，仅作记录描述" : views < 200 || browseDays < 7 ? "已有跨日样本，仍受覆盖限制" : "跨日样本较充足，仍只代表已记录行为";
+        int displayedRanks = 8;
+        List<AnalyticsSnapshot.Rank> topicTiles = PortraitMetrics.headAndTail(allTopics, displayedRanks);
+        List<AnalyticsSnapshot.Rank> authorPareto = PortraitMetrics.headAndTail(allAuthors, displayedRanks);
         return new PortraitSnapshot(start.toString(), end.toString(), days, weekdayHours,
-                PortraitMetrics.headAndTail(allTopics, 8), PortraitMetrics.headAndTail(allAuthors, 8), sources,
+                topicTiles, authorPareto, sources,
                 browseDays, allAuthors.size(), allTopics.size(), PortraitMetrics.total(allTopics), repeated,
                 captured, finished, visible, dropped, PortraitMetrics.diversity(allAuthors), PortraitMetrics.diversity(allTopics),
                 allAuthors.isEmpty() ? 0 : PortraitMetrics.ratio(allAuthors.get(0).count, PortraitMetrics.total(allAuthors)),
@@ -1056,7 +1077,9 @@ public final class LocalAnalytics implements AutoCloseable {
                 PortraitMetrics.ratio(repeated, unique), PortraitMetrics.ratio(night, views), PortraitMetrics.ratio(weekend, views),
                 comparison, week, month, PortraitMetrics.insights(views, features, unique, browseDays, allAuthors,
                         allTopics, allTypes, sources, repeated, PortraitMetrics.ratio(night, views), PortraitMetrics.ratio(weekend, views), captured, visible, comparison),
-                topicHours, typeActions, coverage, evidenceLevel, PortraitEvidenceQuery.read(db, start, end, today()));
+                topicHours, typeActions, coverage, evidenceLevel, PortraitEvidenceQuery.read(db, start, end, today()),
+                topicTiles.size() > displayedRanks ? allTopics.subList(displayedRanks, allTopics.size()) : List.of(),
+                authorPareto.size() > displayedRanks ? allAuthors.subList(displayedRanks, allAuthors.size()) : List.of());
     }
 
     private PortraitSnapshot.Comparison comparison(SQLiteDatabase db, LocalDate start, LocalDate end, long first) {

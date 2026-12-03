@@ -1,6 +1,8 @@
 package com.douai.module.feature;
 
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
+import com.douai.module.scan.HostApkTestProfile;
 
 import org.junit.Assume;
 import org.junit.Test;
@@ -19,6 +21,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.zip.ZipFile;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -209,41 +213,64 @@ public final class OfficialLivePhotoDownloadTest {
         Assume.assumeTrue("DOUAI_TEST_APK is not configured", path != null);
         File apk = new File(path);
         assertTrue("DOUAI_TEST_APK must point to the original host APK", apk.isFile());
-        boolean legacy = com.douai.module.scan.HostApkTestProfile.is406(apk);
-        boolean latest = com.douai.module.scan.HostApkTestProfile.is410(apk);
-        String albumType = legacy ? "LX/0PoP;" : latest ? "LX/0UlC;" : "LX/0S4A;";
-        String resultType = legacy ? "LX/15De;" : latest ? "LX/1DS6;" : "LX/1WiA;";
-        String romType = legacy ? "LX/0BDp;" : latest ? "LX/0qS2;" : "LX/0eiB;";
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
+        var api = OfficialLivePhotoDownload.EncoderApi.forProfile(profile);
+        String albumType = "L" + api.albumClass().replace('.', '/') + ";";
+        String romType = "L" + api.romClass().replace('.', '/') + ";";
+        String resultType = profile == HostAdaptation.PROFILE_413 ? "LX/10AH;"
+                : profile == HostAdaptation.PROFILE_410 ? "LX/1DS6;"
+                : profile == HostAdaptation.PROFILE_406 ? "LX/15De;" : "LX/1WiA;";
+        Set<String> required = new HashSet<>(Arrays.asList("Lcom/ss/android/ugc/aweme/services/IExternalService;",
+                "Lcom/ss/android/ugc/aweme/services/IExternalService$Companion;", albumType, resultType, romType));
+        if (profile == HostAdaptation.PROFILE_413) required.add("LX/10Lw;");
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile archive = new ZipFile(apk)) {
             java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = archive.entries();
-            while (entries.hasMoreElements() && types.size() < 5) {
+            while (entries.hasMoreElements() && types.size() < required.size()) {
                 String dexName = entries.nextElement().getName();
                 if (!dexName.matches("classes[0-9]*\\.dex")) continue;
                 try (BufferedInputStream input = new BufferedInputStream(archive.getInputStream(archive.getEntry(dexName)))) {
                     DexBackedDexFile dex = DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input);
                     for (ClassDef type : dex.getClasses()) {
-                        if (Arrays.asList("Lcom/ss/android/ugc/aweme/services/IExternalService;",
-                                "Lcom/ss/android/ugc/aweme/services/IExternalService$Companion;",
-                                albumType, resultType, romType).contains(type.getType())) {
+                        if (required.contains(type.getType())) {
                             types.put(type.getType(), com.android.tools.smali.dexlib2.immutable.ImmutableClassDef.of(type));
                         }
                     }
                 }
             }
         }
-        assertEquals(5, types.size());
+        assertEquals(required, types.keySet());
         assertMethod(types.get("Lcom/ss/android/ugc/aweme/services/IExternalService;"), "albumService()" + albumType, false);
         assertField(types.get("Lcom/ss/android/ugc/aweme/services/IExternalService;"),
                 "Companion", "Lcom/ss/android/ugc/aweme/services/IExternalService$Companion;", true);
         assertMethod(types.get("Lcom/ss/android/ugc/aweme/services/IExternalService$Companion;"),
                 "getOrDefault()Lcom/ss/android/ugc/aweme/services/IExternalService;", false);
-        assertMethod(types.get(albumType), (legacy ? "Xi" : latest ? "gj" : "hj") + "(Ljava/lang/String;Ljava/lang/String;J)" + resultType, false);
+        assertMethod(types.get(albumType), api.encodeMethod() + "(Ljava/lang/String;Ljava/lang/String;J)" + resultType, false);
         assertMethod(types.get(albumType), "isLivePhoto(Ljava/lang/String;)Z", false);
         assertMethod(types.get(romType), "LIZLLL()Z", true);
         assertField(types.get(resultType), "LIZ", "Ljava/util/List;", false);
         assertField(types.get(resultType), "LIZIZ", "Z", false);
         assertField(types.get(resultType), "LIZJ", "I", false);
+        if (profile == HostAdaptation.PROFILE_413) {
+            assertTrue(references(types.get("LX/10Lw;"), api.encodeMethod())
+                    .contains("LX/10Lw;->LJ(JLjava/lang/String;Ljava/lang/String;)LX/10AH;"));
+            Set<String> encoding = references(types.get("LX/10Lw;"), "LJ");
+            assertTrue(encoding.contains(romType + "->LIZLLL()Z"));
+            assertTrue(encoding.contains(resultType + "->LIZIZ:Z"));
+            assertTrue(references(types.get(romType), "LIZLLL")
+                    .contains("Lcom/ss/android/ugc/aweme/utils/imm/RomUtils;->isVivoRom()Z"));
+        }
+    }
+
+    private static Set<String> references(ClassDef type, String methodName) {
+        Set<String> result = new HashSet<>();
+        for (Method method : type.getMethods()) {
+            if (!method.getName().equals(methodName)) continue;
+            for (var instruction : method.getImplementation().getInstructions())
+                if (instruction instanceof com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction ref)
+                    result.add(ref.getReference().toString());
+        }
+        return result;
     }
 
     private static void assertMethod(ClassDef type, String signature, boolean isStatic) {

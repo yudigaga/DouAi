@@ -62,7 +62,8 @@ public final class HashLongPressVoiceHook implements AutoCloseable {
                                                 DirectMessageSpeechHook messages,
                                                 NativeCommentSpeechHook comments,
                                                 Consumer<String> log) throws Exception {
-        boolean messageBindings = messages != null && messages.supportsTextToSpeech();
+        boolean messageBindings = HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413
+                && messages != null && messages.supportsTextToSpeech();
         Method conversation = messageBindings ? HostTargets.method(report, "dm_speech_conversation", loader) : null;
         Class<?> base = HostTargets.type(report, "portrait_comment_context_holder", loader);
         Field state = HostTargets.field(base, "e");

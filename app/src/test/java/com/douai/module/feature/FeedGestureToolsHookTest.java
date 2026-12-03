@@ -66,6 +66,7 @@ public final class FeedGestureToolsHookTest {
     }
     public static final class Aweme {
         final String aid;
+        public String desc;
         public String share_url;
         public String authorUid="10";
         public String getAuthorUid(){return authorUid;}
@@ -73,6 +74,7 @@ public final class FeedGestureToolsHookTest {
         public List<DownloadActionHookTest.ImageFixture> images;
         Aweme(String aid) { this.aid = aid; }
         public String getAid() { return aid; }
+        public DownloadActionHookTest.VideoFixture getVideo() { return video; }
     }
     public static final class ItemParams { public Panel mFeedContext; }
     public static class Holder {
@@ -82,6 +84,7 @@ public final class FeedGestureToolsHookTest {
         Aweme downloadAweme;
         public Aweme getAweme() { return downloadAweme == null ? new Aweme(aid) : downloadAweme; }
         public void selected() { }
+        public void selected(int index) { }
         public void resume() { }
         public void pause() { }
     }
@@ -121,6 +124,7 @@ public final class FeedGestureToolsHookTest {
         int hidePlayControlCalls;
         int showPlayControlCalls;
         public Holder currentHolder() { return current; }
+        public Holder getCurrentViewHolderP() { return current; }
         public IPlayerManager player() { return currentPlayer; }
         public void doubleTap(MotionEvent event) throws Throwable {
             nativeDoubleTaps++;
@@ -296,6 +300,7 @@ public final class FeedGestureToolsHookTest {
         void setSpeed(float speed);
         void resumePlay();
         String play();
+        default String play(DownloadActionHookTest.VideoFixture video) { return play(); }
         default void pausePlay() { }
     }
     public static final class FakeFeedWrapper implements IPlayerManager {
@@ -328,6 +333,7 @@ public final class FeedGestureToolsHookTest {
         @Override public void setSpeed(float speed) { delegate.setSpeed(speed); }
         @Override public void resumePlay() { delegate.resumePlay(); }
         @Override public String play() { return delegate.play(); }
+        @Override public String play(DownloadActionHookTest.VideoFixture video) { return delegate.play(video); }
         @Override public void pausePlay() { delegate.pausePlay(); }
     }
     public static final class DelayedPlayerManager implements IPlayerManager {
@@ -454,8 +460,10 @@ public final class FeedGestureToolsHookTest {
     }
     private static final class FeedRoot extends FrameLayout {
         boolean focused = true;
+        boolean analyticsWindowVisible;
         FeedRoot(Context context) { super(context); }
         @Override public boolean hasWindowFocus() { return focused; }
+        @Override public int getWindowVisibility() { return analyticsWindowVisible ? View.VISIBLE : super.getWindowVisibility(); }
     }
 
     @Test @Config(sdk = 28)
@@ -549,6 +557,167 @@ public final class FeedGestureToolsHookTest {
         assertEquals("保存媒体", dialog.getListView().getAdapter().getItem(1));
         dialog.getListView().performItemClick(null, 1, 1);
         ShadowLooper.idleMainLooper();
+    }
+
+    @Test public void directGestureSaveAndCopyLinkToTheVisibleVisit() throws Throwable {
+        assertGestureActionAttribution(false);
+    }
+
+    @Test public void coveredQuickMenuSaveAndCopyLinkToTheVisitThatOpenedIt() throws Throwable {
+        assertGestureActionAttribution(true);
+    }
+
+    @Test public void staleQuickMenuCannotCopyOrAttributeAReboundVideo() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of("long_press_top_left", "menu"));
+             LocalAnalyticsHook observer = observeGestureVisits(f)) {
+            var store = com.douai.module.analytics.LocalAnalytics.get(f.activity);
+            try {
+                store.clear(); store.setEnabled(true);
+                com.douai.module.analytics.LocalAnalytics.initialize(f.activity);
+                f.holder.downloadAweme = new Aweme("123");
+                f.holder.downloadAweme.desc = "first";
+                f.select(); f.longPress(0, 0);
+                android.app.AlertDialog menu = officialChoices();
+                gestureWindowFocus(f, false);
+                f.holder.downloadAweme = new Aweme("456");
+                f.holder.downloadAweme.desc = "second";
+                gestureWindowFocus(f, true);
+                f.select();
+                assertNotNull(store.currentVisitToken("456"));
+                android.content.ClipboardManager clipboard = f.activity.getSystemService(android.content.ClipboardManager.class);
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("fixture", "before"));
+                menu.getListView().performItemClick(null, 0, 0);
+                ShadowLooper.idleMainLooper();
+                store.snapshot(1);
+                assertTrue(gestureActions(f).isEmpty());
+                assertEquals("before", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            } finally { store.setEnabled(false); store.clear(); }
+        }
+    }
+
+    @Test public void quickMenuOpenedBeforeRecordingRestartCannotEnterTheNewSession() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of("long_press_top_left", "menu"));
+             LocalAnalyticsHook observer = observeGestureVisits(f)) {
+            var store = com.douai.module.analytics.LocalAnalytics.get(f.activity);
+            try {
+                store.clear(); store.setEnabled(true);
+                com.douai.module.analytics.LocalAnalytics.initialize(f.activity);
+                f.holder.downloadAweme = new Aweme("123");
+                f.holder.downloadAweme.desc = "first";
+                f.select(); f.longPress(0, 0);
+                android.app.AlertDialog menu = officialChoices();
+                gestureWindowFocus(f, false);
+                store.setEnabled(false); store.setEnabled(true);
+                menu.getListView().performItemClick(null, 0, 0);
+                ShadowLooper.idleMainLooper();
+                store.snapshot(1);
+                assertTrue(gestureActions(f).isEmpty());
+            } finally { store.setEnabled(false); store.clear(); }
+        }
+    }
+
+    @Test public void quickMenuStillCopiesTheSameWorkWithoutAnIdAsAnUnlinkedAction() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of("long_press_top_left", "menu"))) {
+            var store = com.douai.module.analytics.LocalAnalytics.get(f.activity);
+            try {
+                store.clear(); store.setEnabled(true);
+                com.douai.module.analytics.LocalAnalytics.initialize(f.activity);
+                f.holder.downloadAweme = new Aweme(null);
+                f.holder.downloadAweme.desc = "id-less caption";
+                f.select(); f.longPress(0, 0);
+                android.app.AlertDialog menu = officialChoices();
+                menu.getListView().performItemClick(null, 0, 0);
+                ShadowLooper.idleMainLooper();
+                assertEquals(2, store.snapshot(1).totalFeatureUses);
+                assertEquals(List.of("copy_text:null"), gestureActions(f));
+                android.content.ClipboardManager clipboard = f.activity.getSystemService(android.content.ClipboardManager.class);
+                assertEquals("id-less caption", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+
+                f.longPress(0, 0);
+                android.app.AlertDialog stale = officialChoices();
+                f.holder.downloadAweme = new Aweme(null);
+                f.holder.downloadAweme.desc = "different id-less caption";
+                stale.getListView().performItemClick(null, 0, 0);
+                ShadowLooper.idleMainLooper();
+                assertEquals(3, store.snapshot(1).totalFeatureUses);
+                assertEquals(List.of("copy_text:null"), gestureActions(f));
+                assertEquals("id-less caption", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            } finally { store.setEnabled(false); store.clear(); }
+        }
+    }
+
+    private void assertGestureActionAttribution(boolean menu) throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        Map<String,Object> options = Map.of("long_press_top_left", menu ? "menu" : "save_media",
+                "long_press_top_right", menu ? "menu" : "copy_text", LocalOptions.OFFICIAL_DOWNLOAD_DIRECT, false);
+        try (Fixture f = new Fixture(options); LocalAnalyticsHook observer = observeGestureVisits(f)) {
+            var store = com.douai.module.analytics.LocalAnalytics.get(f.activity);
+            try {
+                store.clear(); store.setEnabled(true);
+                com.douai.module.analytics.LocalAnalytics.initialize(f.activity);
+                f.holder.downloadAweme = new Aweme("123");
+                f.holder.downloadAweme.desc = "fixture caption";
+                f.select();
+                List<String> expected = new ArrayList<>();
+                for (int i = 0; i < 2; i++) {
+                    String token = store.currentVisitToken("123");
+                    assertNotNull("a visible selection must own this action", token);
+                    f.longPress(i == 0 ? 0 : 2, 0);
+                    if (menu) {
+                        android.app.AlertDialog dialog = officialChoices();
+                        gestureWindowFocus(f, false);
+                        assertNull(store.currentVisitToken("123"));
+                        int item = i == 0 ? 1 : 0;
+                        dialog.getListView().performItemClick(null, item, item);
+                        ShadowLooper.idleMainLooper();
+                        gestureWindowFocus(f, true);
+                    }
+                    expected.add((i == 0 ? "save_media" : "copy_text") + ":" + token);
+                }
+                assertEquals(menu ? 4 : 2, store.snapshot(1).totalFeatureUses);
+                assertEquals(expected, gestureActions(f));
+            } finally { store.setEnabled(false); store.clear(); }
+        }
+    }
+
+    private static LocalAnalyticsHook observeGestureVisits(Fixture f) throws Exception {
+        f.root.analyticsWindowVisible = true;
+        List<RuleScanResult> rules = new ArrayList<>();
+        add(rules, "feed_holder_page_selected", Holder.class.getMethod("selected"));
+        add(rules, "feed_holder_selected", Holder.class.getMethod("selected", int.class));
+        addType(rules, "feed_holder_main_root", Holder.class);
+        f.harness.downstream = new Harness();
+        var observer = LocalAnalyticsHook.install(f.harness.downstream.framework, new HostScanReport("fixture", rules, false),
+                Holder.class.getClassLoader(), f.activity, ignored -> { });
+        View decor = f.activity.getWindow().getDecorView();
+        decor.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY));
+        decor.layout(0, 0, 300, 600);
+        observer.onActivityResumed(f.activity);
+        assertTrue(LocalAnalyticsHook.visible(f.root, f.activity));
+        return observer;
+    }
+
+    private static void gestureWindowFocus(Fixture f, boolean focused) throws Exception {
+        f.root.focused = focused;
+        Method dispatch = android.view.ViewTreeObserver.class.getDeclaredMethod("dispatchOnWindowFocusChange", boolean.class);
+        dispatch.setAccessible(true);
+        dispatch.invoke(f.root.getViewTreeObserver(), focused);
+        ShadowLooper.idleMainLooper();
+    }
+
+    private static List<String> gestureActions(Fixture f) {
+        java.io.File file = new java.io.File(f.activity.getNoBackupFilesDir(), "douai-analytics/usage.db");
+        List<String> rows = new ArrayList<>();
+        try (android.database.sqlite.SQLiteDatabase db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                file.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+             android.database.Cursor c = db.rawQuery("SELECT feature,token FROM actions WHERE feature IN ('save_media','copy_text') ORDER BY id", null)) {
+            while (c.moveToNext()) rows.add(c.getString(0) + ":" + c.getString(1));
+        }
+        return rows;
     }
 
     private static android.app.AlertDialog officialChoices() {
@@ -2278,6 +2447,234 @@ public final class FeedGestureToolsHookTest {
         }
     }
 
+    @Test public void host413SettingsGestureKeepsVideoPausedUntilTheRootDialogCloses() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of("double_tap_top_left", "menu"));
+             var ui = new com.douai.module.ui.HostUiController(f.activity.getApplication(), ignored -> { })) {
+            ui.onActivityResumed(f.activity);
+            ui.setSettingsPlaybackPause(f.hook::pauseForSettings);
+            f.hook.setModuleSettingsLauncher(ui::showSettingsFromGesture);
+            f.selectSettingsVideo(true);
+            f.doubleTap(0, 0);
+            android.app.AlertDialog menu = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(menu);
+            assertEquals("模块设置", menu.getListView().getAdapter().getItem(7));
+            menu.getListView().performItemClick(null, 7, 7);
+            ShadowLooper.idleMainLooper();
+            android.app.Dialog root = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            assertNotNull(root);
+            assertTrue(root.isShowing());
+            assertFalse(f.player.isPlaying());
+
+            ui.showSidebarEntry(f.activity, "comment_history");
+            ShadowLooper.idleMainLooper();
+            android.app.Dialog child = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            assertTrue("The child is a separate dialog", root != child);
+            child.onBackPressed();
+            ShadowLooper.idleMainLooper();
+            assertTrue(root.isShowing());
+            assertFalse(f.player.isPlaying());
+            assertEquals(1, f.player.delegate.pauseCalls);
+
+            root.dismiss();
+            ShadowLooper.idleMainLooper();
+            assertTrue(f.player.isPlaying());
+            assertEquals(1, f.player.delegate.resumeCalls);
+        }
+    }
+
+    @Test public void host413OrdinarySettingsPausesPlayingVideoAndRestoresItOnceOnRootClose() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            assertNotNull(close);
+            assertFalse(f.player.isPlaying());
+            assertEquals(1, f.player.delegate.pauseCalls);
+            f.harness.invokeOrProceed(PlayerManager.class.getMethod("resumePlay"), f.player);
+            Method play = PlayerManager.class.getMethod("play", DownloadActionHookTest.VideoFixture.class);
+            assertNull(f.harness.invoke(play, f.player, f.holder.getAweme().getVideo()));
+            assertFalse(f.player.isPlaying());
+            assertEquals(0, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertTrue(f.player.isPlaying());
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertEquals(1, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+        }
+    }
+
+    @Test public void host413ClosingSettingsKeepsTheUsersOriginalPause() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(false);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            f.harness.invokeOrProceed(PlayerManager.class.getMethod("resumePlay"), f.player);
+            assertFalse(f.player.isPlaying());
+            if (close != null) close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertFalse(f.player.isPlaying());
+            assertEquals(0, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+        }
+    }
+
+    @Test public void host413SettingsRootCloseWaitsForFeedWindowFocusBeforeRestoringOnce() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            f.root.focused = false;
+            close.accept(true);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(240));
+            assertFalse(f.player.isPlaying());
+            assertEquals(0, f.player.delegate.resumeCalls);
+
+            f.root.focused = true;
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(240));
+            assertTrue(f.player.isPlaying());
+            close.accept(true);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(240));
+            assertEquals(1, f.player.delegate.resumeCalls);
+        }
+    }
+
+    @Test public void host413ReplacingSettingsRootBeforeFocusRestoresNeverPulsesPlayback() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var first = f.hook.pauseForSettings(f.activity, false);
+            f.root.focused = false;
+            first.accept(true);
+            f.root.focused = true;
+            var second = f.hook.pauseForSettings(f.activity, false);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(240));
+            assertFalse(f.player.isPlaying());
+            assertEquals(0, f.player.delegate.resumeCalls);
+            assertEquals(1, f.player.delegate.pauseCalls);
+
+            second.accept(true);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(240));
+            assertTrue(f.player.isPlaying());
+            assertEquals(1, f.player.delegate.resumeCalls);
+        }
+    }
+
+    @Test public void host413SidebarManagerPauseAfterCaptureCancelsTheSettingsRestore() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            FeedGestureToolsHook.captureSidebarPlayback(f.activity);
+            f.harness.invokeOrProceed(PlayerManager.class.getMethod("pausePlay"), f.player);
+            assertFalse(f.player.isPlaying());
+            var close = f.hook.pauseForSettings(f.activity, true);
+            close.accept(true);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(240));
+            assertFalse(f.player.isPlaying());
+            assertEquals(0, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+        }
+    }
+
+    @Test public void host413ExplicitManagerPauseWhileSettingsIsOpenCancelsAutomaticRestore() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            assertNotNull(close);
+            assertFalse(f.player.isPlaying());
+            f.harness.invokeOrProceed(PlayerManager.class.getMethod("pausePlay"), f.player);
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertFalse(f.player.isPlaying());
+            assertEquals(0, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+        }
+    }
+
+    @Test public void host413ClosingSettingsCannotResumeAnotherVideoOnTheSameHolder() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            assertNotNull(close);
+            f.holder.downloadAweme = new Aweme("456");
+            f.select();
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertEquals(0, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+        }
+    }
+
+    @Test public void host413ClosingSettingsCannotResumeAReplacementPlayerForTheSameVideo() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            assertNotNull(close);
+            PlayerManager next = new PlayerManager(new FakeFeedWrapper(1f));
+            next.delegate.playing = false;
+            f.panel.currentPlayer = next;
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertEquals(0, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+            assertEquals(0, next.delegate.resumeCalls + next.delegate.playCalls);
+        }
+    }
+
+    @Test public void host413SettingsLetsTheSameManagerPlayAnotherVideoAndReleasesTheOldResume() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            assertFalse(f.player.isPlaying());
+            Method play = PlayerManager.class.getMethod("play", DownloadActionHookTest.VideoFixture.class);
+            assertEquals("started", f.harness.invoke(play, f.player, new DownloadActionHookTest.VideoFixture()));
+            assertEquals(1, f.player.delegate.playCalls);
+            assertTrue(f.player.isPlaying());
+            f.player.delegate.playing = false;
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertFalse(f.player.isPlaying());
+            assertEquals(0, f.player.delegate.resumeCalls);
+        }
+    }
+
+    @Test public void host413SettingsDismissedWhileBackgroundedNeverRestoresOnReturn() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            var close = f.hook.pauseForSettings(f.activity, false);
+            assertNotNull(close);
+            f.hook.onActivityPaused(f.activity);
+            ShadowLooper.idleMainLooper();
+            close.accept(false);
+            f.hook.onActivityResumed(f.activity);
+            f.select();
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertEquals(0, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+        }
+    }
+
+    @Test public void host413SidebarSettingsRestoresPlaybackCapturedBeforeDrawerPausedIt() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of())) {
+            f.selectSettingsVideo(true);
+            FeedGestureToolsHook.captureSidebarPlayback(f.activity);
+            f.player.pausePlay();
+            f.harness.invoke(f.holder.getClass().getMethod("pause"), f.holder);
+            ShadowLooper.idleMainLooper();
+            var close = f.hook.pauseForSettings(f.activity, true);
+            assertNotNull(close);
+            f.harness.invokeOrProceed(PlayerManager.class.getMethod("resumePlay"), f.player);
+            assertFalse(f.player.isPlaying());
+            close.accept(true);
+            ShadowLooper.idleMainLooper();
+            assertTrue(f.player.isPlaying());
+            assertEquals(1, f.player.delegate.resumeCalls + f.player.delegate.playCalls);
+        }
+    }
+
     @Test public void sidebarPreviouslyPausedSurvivesCloseSettingsAndFocusResumeUntilRealUserTouch() throws Throwable {
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
         try(Fixture f=new Fixture(Map.of(),false,true)) {
@@ -2818,6 +3215,15 @@ public final class FeedGestureToolsHookTest {
             ShadowLooper.idleMainLooper();
         }
 
+        void selectSettingsVideo(boolean playing) throws Throwable {
+            hook.onActivityResumed(activity);
+            holder.downloadAweme = new Aweme("123");
+            holder.downloadAweme.video = new DownloadActionHookTest.VideoFixture();
+            player.delegate.playing = playing;
+            hook.setPausedStateProvider(id -> !playing);
+            select();
+        }
+
         HostBehaviorHooks suppressDoubleTaps(Map<String, ?> values) throws Exception {
             harness.downstream = new Harness();
             List<RuleScanResult> results = new ArrayList<>();
@@ -2941,7 +3347,10 @@ public final class FeedGestureToolsHookTest {
         add(results, "adv_gesture_player_get_speed", IPlayerInfo.class.getMethod("getSpeed"));
         add(results, "adv_gesture_player_is_playing", IPlayerInfo.class.getMethod("isPlaying"));
         add(results, "adv_gesture_player_resume", IPlayerManager.class.getMethod("resumePlay"));
-        add(results, "adv_gesture_player_play", IPlayerManager.class.getMethod("play"));
+        Method play = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413
+                ? IPlayerManager.class.getMethod("play", DownloadActionHookTest.VideoFixture.class)
+                : IPlayerManager.class.getMethod("play");
+        add(results, "adv_gesture_player_play", play);
         add(results, "adv_gesture_player_pause", IPlayerManager.class.getMethod("pausePlay"));
         add(results, "adv_gesture_panel_toggle_play", Panel.class.getMethod("togglePlayback", Aweme.class,
                 boolean.class, boolean.class));

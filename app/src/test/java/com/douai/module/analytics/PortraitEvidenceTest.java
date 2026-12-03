@@ -109,6 +109,40 @@ public class PortraitEvidenceTest {
  PortraitEvidence expired=PortraitEvidenceQuery.read(db,today.minusDays(90),today.minusDays(30),today);
  assertTrue(expired.detailStartDate.isEmpty()&&expired.detailEndDate.isEmpty());assertTrue(expired.actionRates.isEmpty());
  }
+ @Test public void actionCoverageRequiresTheSpecificManualStageInTheMetricWindow(){
+  String date="2026-11-01";
+  db.execSQL("CREATE TABLE source_coverage(source TEXT,status TEXT,since INTEGER,trimmed_before INTEGER)");
+  db.execSQL("INSERT INTO source_coverage VALUES ('visits','available',0,NULL),('events','available',0,NULL)");
+  db.execSQL("INSERT INTO collection_boundaries(ts,enabled) VALUES (0,1)");
+  visit("v","short_video",date,false,"A");
+  db.execSQL("INSERT INTO actions VALUES (NULL,'save_media','automatic','entry',?,0),(NULL,'save_media','manual','success',?,0),(NULL,'save_media','manual','entry','2026-10-31',0)",new Object[]{date,date});
+  PortraitEvidence.ActionRate saved=read(date,date).actionRates.get(0);
+  assertEquals(PortraitEvidence.ActionCoverage.UNKNOWN,saved.actionCoverage);
+  assertEquals(0,saved.withTopic.numerator);assertEquals(1,saved.withTopic.denominator);
+  assertNull(saved.withoutTopic.rate);assertNull(saved.differencePoints);
+  db.execSQL("INSERT INTO actions VALUES (NULL,'save_media','manual','entry',?,0)",new Object[]{date});
+  PortraitEvidence observed=read(date,date);
+  assertEquals(PortraitEvidence.ActionCoverage.OBSERVED,observed.actionRates.get(0).actionCoverage);
+  assertEquals(0d,observed.actionRates.get(0).withTopic.rate,0);
+  assertEquals(PortraitEvidence.ActionCoverage.UNKNOWN,observed.actionRates.get(1).actionCoverage);
+ }
+ @Test public void aTwoWeekComparisonNeedsEvidenceOfTheSaveStageForEachWeek(){
+  db.execSQL("CREATE TABLE source_coverage(source TEXT,status TEXT,since INTEGER,trimmed_before INTEGER)");
+  db.execSQL("INSERT INTO source_coverage VALUES ('visits','available',0,NULL),('events','available',0,NULL)");
+  db.execSQL("INSERT INTO collection_boundaries(ts,enabled) VALUES (0,1)");
+  for(int i=0;i<21;i++){
+   visit("old"+i,"image",LocalDate.parse("2026-10-28").plusDays(i%7).toString(),false,"A");
+   visit("now"+i,"image",LocalDate.parse("2026-11-04").plusDays(i%7).toString(),i<5,"A");
+  }
+  PortraitEvidence.Decomposition d=read("2026-10-28","2026-11-11").decomposition;
+  assertEquals(PortraitEvidence.ActionCoverage.UNKNOWN,d.previousCoverage);
+  assertEquals(PortraitEvidence.ActionCoverage.OBSERVED,d.currentCoverage);
+  assertEquals(0,d.previous.numerator);assertEquals(21,d.previous.denominator);
+  assertFalse(d.available);assertNull(d.differencePoints);
+  db.execSQL("INSERT INTO actions VALUES (NULL,'save_media','manual','entry','2026-10-29',0)");
+  d=read("2026-10-28","2026-11-11").decomposition;
+  assertTrue(d.available);assertEquals(0,d.previous.numerator);
+ }
  @Test public void symmetricDecompositionGoldenCase(){
  db.execSQL("CREATE TABLE source_coverage(source TEXT,status TEXT,since INTEGER,trimmed_before INTEGER)");db.execSQL("INSERT INTO source_coverage VALUES (\"visits\",\"available\",0,NULL),(\"events\",\"available\",0,NULL)");
  long begin=LocalDate.parse("2026-10-28").atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();db.execSQL("INSERT INTO collection_boundaries(ts,enabled) VALUES (?,1)",new Object[]{begin});
@@ -131,6 +165,7 @@ public class PortraitEvidenceTest {
  db.execSQL("INSERT INTO actions VALUES ('b','copy_text','automatic','success','2026-11-01',0)");
  PortraitEvidence.ActionRate rate=read("2026-11-01","2026-11-01").actionRates.stream().filter(r->r.topic.equals("A")&&r.action.equals("copy_text:success")).findFirst().get();
  assertEquals(1,rate.withTopic.numerator);assertEquals(0,rate.withoutTopic.numerator);
+ assertEquals(PortraitEvidence.ActionCoverage.OBSERVED,rate.actionCoverage);
  }
  @Test public void frozenCollectionsCannotBeChanged(){
  visit("a","image","2026-11-01",false,"A");
@@ -161,6 +196,23 @@ public class PortraitEvidenceTest {
  assertEquals(Long.valueOf(20),o.numerator);assertEquals(Long.valueOf(40),o.denominator);assertEquals("作品日",o.unit);
  PortraitEvidence.Familiarity f=p.familiarity.stream().filter(g->g.id.equals(o.parentMetricId)).findFirst().get();
  assertEquals(1500,f.familiar.median,0);assertEquals(9000,f.unseen.median,0);
+ }
+ @Test public void familiarityCountsOneExclusionPerCandidateAndReportsHistoryCoverageSeparately(){
+  enableFamiliarityTables();
+  String first="2026-11-01",second="2026-11-02";
+  long since=LocalDate.parse(second).minusDays(28).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+  db.execSQL("INSERT INTO collection_boundaries(ts,enabled) VALUES (?,1)",new Object[]{since});
+  visit("early","image",first,false,"");visit("missing","image",first,false,"");
+  db.execSQL("UPDATE visits SET work_hash='',ended=0 WHERE token='missing'");
+  visit("stopped","image",second,false,"");db.execSQL("UPDATE visits SET end_reason='window_covered' WHERE token='stopped'");
+  visit("one","image",second,false,"");visit("duplicate","image",second,false,"");
+  db.execSQL("UPDATE visits SET work_hash='one',started=1 WHERE token='duplicate'");
+  PortraitEvidence.Familiarity f=read(first,second).familiarity.get(0);
+  assertNotNull(f.exclusions);
+  assertEquals(1,f.exclusions.missingWork);assertEquals(1,f.exclusions.notNaturallyEnded);
+  assertEquals(1,f.exclusions.unknownHistory);assertEquals(1,f.exclusions.duplicateWorkDay);
+  assertEquals(4,f.excluded);assertEquals(3,f.exclusions.historyCoveredVisits);
+  assertEquals(0,f.familiar.n);assertEquals(1,f.unseen.n);
  }
  @Test public void familiarityUsesPrior28DaysAndFirstNaturalSegmentPerWorkDay(){
  enableFamiliarityTables();

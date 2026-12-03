@@ -1562,6 +1562,7 @@ public final class DouAiModule extends XposedModule {
                 HostUiController ui = hostUiController;
                 if (ui != null) feedGestureToolsHook.setModuleSettingsLauncher(ui::showSettingsFromGesture);
                 if (ui != null) feedGestureToolsHook.setSidebarSettingsVisible(ui::isSettingsShowing);
+                if (ui != null) ui.setSettingsPlaybackPause(feedGestureToolsHook::pauseForSettings);
                 feedGestureToolsHook.setManualLike((owner, id) -> {
                     AutoLikeHook liking = autoLikeHook;
                     if (liking != null) liking.requestManualLike(owner, id);
@@ -1590,7 +1591,7 @@ public final class DouAiModule extends XposedModule {
             DirectMessageSpeechHook candidate = null;
             try {
                 candidate = DirectMessageSpeechHook.install(hookFramework(), hostScanReport, hostClassLoader,
-                        localOptions, message -> moduleLog(3, TAG, message));
+                        localOptions, nativeMessagingHooks, message -> moduleLog(3, TAG, message));
                 candidate.setContext(targetContext);
                 directMessageSpeechHook = candidate;
                 directMessageSpeechHookFailure = null;

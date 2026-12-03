@@ -85,6 +85,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
     private String submittedDraft;
     private String submittedConversation;
     private long submittedAt;
+    private DirectMessageSpeech413 textSpeech413;
 
     private DirectMessageSpeechHook(HostScanReport report, ClassLoader loader,
                                       LocalOptions options, Consumer<String> log) throws Exception {
@@ -123,6 +124,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
 
     public static DirectMessageSpeechHook install(XposedInterface framework, HostScanReport report,
                                                     ClassLoader loader, LocalOptions options,
+                                                    NativeMessagingHooks messaging,
                                                     Consumer<String> log) throws Exception {
         DirectMessageSpeechHook hook = new DirectMessageSpeechHook(report, loader, options,
                 log == null ? ignored -> { } : log);
@@ -138,6 +140,14 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
                 synchronized (hook.recordingTraces) { DouAiLog.Operation trace = hook.recordingTraces.remove(logic); if (trace != null) trace.finish(DouAiLog.Outcome.CANCELLED, "audio_logic_destroyed", "record_complete_observed=false"); }
                 return chain.proceed();
             });
+            if (hook.recordOnly) {
+                try {
+                    hook.textSpeech413 = DirectMessageSpeech413.install(framework, report, loader, messaging,
+                            () -> hook.options, () -> hook.context);
+                } catch (Exception | LinkageError unavailable) {
+                    DouAiLog.failure("dm_tts", "native_413_installation", unavailable);
+                }
+            }
             return hook;
         } catch (Throwable failure) {
             hook.close();
@@ -146,7 +156,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
         }
     }
 
-    public boolean supportsTextToSpeech() { return !recordOnly; }
+    public boolean supportsTextToSpeech() { return !recordOnly || textSpeech413 != null; }
 
     private void installSynthesis(XposedInterface framework, HostScanReport report, ClassLoader loader) throws Exception {
         for (String id : new String[]{"dm_speech_send_click", "dm_speech_send_confirm"}) {
@@ -681,6 +691,10 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
     }
 
     @Override public synchronized void close() {
+        if (textSpeech413 != null) {
+            textSpeech413.close();
+            textSpeech413 = null;
+        }
         closed = true;
         generation.incrementAndGet();
         if (pending != null) { pending.cancel(); pending = null; }

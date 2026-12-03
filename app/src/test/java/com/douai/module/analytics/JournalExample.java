@@ -9,6 +9,20 @@ public final class JournalExample {
     public static AnalyticsSnapshot twoWeeks(File directory) {
         return twoWeeks(directory, 7);
     }
+
+    public static AnalyticsSnapshot recognizedTail(File directory) {
+        Clock clock = Clock.fixed(Instant.parse("2026-12-03T11:00:00Z"), ZoneId.of("Asia/Shanghai"));
+        try (LocalAnalytics store = new LocalAnalytics(directory, clock)) {
+            store.setEnabled(true);
+            for (int i = 0; i < 26; i++) {
+                store.recordView("tail-" + i, "short_video", "author-" + i,
+                        String.format(java.util.Locale.ROOT, "作者%02d", i),
+                        java.util.List.of("共同话题", String.format(java.util.Locale.ROOT, "话题%02d", i)), false, 2000);
+            }
+            store.recordView("unknown-work", "unavailable", null, null, java.util.List.of(), false, 0);
+            return store.snapshot(7);
+        }
+    }
     public static AnalyticsSnapshot twoWeeks(File directory, int rangeDays) {
         class Time extends Clock {
             final ZoneId zone = ZoneId.of("Asia/Shanghai");

@@ -1,6 +1,7 @@
 package com.douai.module.feature;
 
 import com.douai.module.scan.HostCandidate;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
 import com.google.gson.Gson;
@@ -61,6 +62,28 @@ public final class NativeUserSearchSourceTest {
         source.search("Bob", 0, "", () -> true);
         assertEquals(2, calls);
         assertEquals(1, factories);
+    }
+
+    @Test public void host413BuildsUserPagesWithTheNativeUserModuleAndKeepsSelectionIds() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try {
+            NativeUserSearchSource source = source();
+            NativeUserSearch.Page first = source.search(" Alice ", 0, "", () -> true);
+            assertEquals("Alice", sent.get("keyword"));
+            assertEquals("user", sent.get("nice_search_type"));
+            assertEquals("1", sent.get("type"));
+            assertEquals("user_search", sent.get("source"));
+            assertEquals("0", sent.get("cursor"));
+            assertEquals("123", first.entries.get(0).uid);
+            response = new Response(new SearchUser(new User("456", "第二页用户")));
+            response.more = false;
+            NativeUserSearch.Page next = source.search("Alice", first.cursor, first.searchId, () -> true);
+            assertEquals("30", sent.get("cursor"));
+            assertEquals("search-next", sent.get("search_id"));
+            assertEquals("456", next.entries.get(0).uid);
+            assertFalse(next.hasMore);
+        } finally { HostAdaptation.setCurrentProfile(previous); }
     }
 
     @Test public void nativeUserTypeRequestsUnfollowedResultsWithoutInventingASearchChannel() throws Exception {
@@ -148,7 +171,13 @@ public final class NativeUserSearchSourceTest {
         return new NativeUserSearchSource(name -> {
             switch (name) {
                 case "com.ss.android.ugc.aweme.search.op.standard.AbstractSearchRequest": return BaseRequest.class;
-                case "com.ss.android.ugc.aweme.search.op.standard.SearchUserListRequest": return Request.class;
+                case "com.ss.android.ugc.aweme.search.op.standard.SearchUserListRequest":
+                    return HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413 ? NoConstructor.class : Request.class;
+                case "com.ss.android.ugc.aweme.discover.ui.feedcontainer.modules.page.module.request.UserRequestParamsFactory": return UserParamsFactory.class;
+                case "com.ss.android.ugc.aweme.discover.ui.feedcontainer.modules.page.module.request.UserRequestParamsModule": return UserParamsModule.class;
+                case "com.ss.android.ugc.aweme.discover.ui.feedcontainer.modules.page.module.IModule": return Module.class;
+                case "com.ss.android.ugc.aweme.discover.model.request.DefaultCachalotSearchRequest": return PageRequest.class;
+                case "com.ss.android.ugc.aweme.discover.model.request.SearchCachalotUserListRequest": return UserPageRequest.class;
                 case "com.ss.android.ugc.aweme.discover.api.SearchApi$RealApi": return api;
                 case "com.ss.android.ugc.aweme.discover.model.SearchUser": return SearchUser.class;
                 case "com.ss.android.ugc.aweme.profile.model.User": return User.class;
@@ -179,6 +208,7 @@ public final class NativeUserSearchSourceTest {
         String query, searchId = "", niceType = "", channel; int count;
         public BaseRequest(String query) { this.query = query; }
         public void LJIILJJIL(int count) { this.count = count; }
+        public void LJIJJLI(String type) { niceType = type; }
         public void LJJII(String id) { searchId = id; }
         public Map<String, String> LJJIIZ() {
             Map<String, String> values = new LinkedHashMap<>();
@@ -193,6 +223,17 @@ public final class NativeUserSearchSourceTest {
     }
     public static final class Request extends BaseRequest {
         public Request(String query) { super(query); niceType = "user"; }
+    }
+    public static final class NoConstructor extends BaseRequest { private NoConstructor() { super(""); } }
+    public interface Module { }
+    public abstract static class PageRequest extends BaseRequest { PageRequest(String keyword) { super(keyword); } }
+    public static final class UserPageRequest extends PageRequest { private UserPageRequest(String keyword) { super(keyword); } }
+    public static final class UserParamsModule implements Module {
+        public PageRequest LLLLZLLIL(String keyword) { return new UserPageRequest(keyword); }
+    }
+    public static final class UserParamsFactory {
+        public static UserParamsFactory LIZ() { return new UserParamsFactory(); }
+        public Module create(Object configuration) { return new UserParamsModule(); }
     }
     public static final class Prefix { public static final String API_URL_PREFIX_SI = "https://native.invalid/"; }
     public interface Provider { Retrofit createNewRetrofit(String prefix); }

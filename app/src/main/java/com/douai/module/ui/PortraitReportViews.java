@@ -14,7 +14,9 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.douai.module.R;
 import com.douai.module.analytics.AnalyticsSnapshot.Rank;
+import com.douai.module.analytics.LocalAnalytics;
 import com.douai.module.analytics.PortraitSnapshot;
 
 import java.time.LocalDate;
@@ -28,6 +30,7 @@ import java.util.function.Consumer;
 /** All geometry and summaries are local; AI text is attached by the owning dialog. */
 final class PortraitReportViews {
     private static final int TEXT = 0xFF1F272D, MUTED = 0xFF69737A, ACCENT = 0xFF008579;
+    private static final int TAIL_PAGE_SIZE = 16;
     private static final int[] COLORS = {0xFF254763, 0xFFA74429, 0xFF5F5180, 0xFF286361,
             0xFF85522C, 0xFF435B78, 0xFF87405E, 0xFF58603F, 0xFF586168};
     interface Host {
@@ -60,9 +63,7 @@ final class PortraitReportViews {
         if (!data.days.isEmpty()) { report.calendar(); report.typeBands(); }
         if (!data.topicTiles.isEmpty() || data.topicCount > 0) report.topics();
         if (!data.authorPareto.isEmpty() || data.authorCount > 0) report.authors();
-        boolean rhythm = false;
-        for (long[] day : data.weekdayHours) for (long count : day) if (count > 0) rhythm = true;
-        if (rhythm) report.rhythm();
+        if (report.hasTimedViews()) report.rhythm();
         if (data.comparison != null && !data.comparison.currentStart.isEmpty()) report.comparison();
         if (!data.featureSources.isEmpty() || !data.topicHours.isEmpty() || !data.typeActions.isEmpty()
                 || data.capturedVisits > 0 || data.finishedVisits > 0 || data.visibleMillis > 0) report.associations();
@@ -75,10 +76,17 @@ final class PortraitReportViews {
         LinearLayout content = host.section("你的内容版图");
         if (!data.topicTiles.isEmpty()) { heading(content, "话题面积 · 标签出现次数"); topics(content, true); }
         if (!data.authorPareto.isEmpty()) { heading(content, "接触来源 · 作者累计占比"); authors(content, true); }
+        long unrecognizedTypes = 0;
+        for (PortraitSnapshot.Day day : data.days) {
+            unrecognizedTypes += day.types.getOrDefault(LocalAnalytics.typeLabel("unknown"), 0L);
+        }
+        if (unrecognizedTypes > 0) {
+            add(content, "未识别作品类型 · " + number(unrecognizedTypes) + " 次浏览", 13, MUTED, false);
+        }
         stories.content(content);
         LinearLayout clock = host.section("一天里的节奏");
         rhythm(clock, true);
-        JournalComparisons.rhythm(context, clock, data.weekdayHours, paper);
+        if (hasTimedViews()) JournalComparisons.rhythm(context, clock, data.weekdayHours, paper);
         LinearLayout actions = host.section("刷到之后，你做了什么");
         stories.actions(actions);
         LinearLayout changes = host.section("最近为什么变了");
@@ -132,8 +140,10 @@ final class PortraitReportViews {
             Map<String, Long> counts = new LinkedHashMap<>();
             for (int index = start; index < end; index++) {
                 for (Map.Entry<String, Long> type : data.days.get(index).types.entrySet()) {
-                    counts.merge(type.getKey(), type.getValue(), Long::sum);
-                    if (!colors.containsKey(type.getKey())) colors.put(type.getKey(), COLORS[colors.size() % COLORS.length]);
+                    String label = type.getKey().equals(LocalAnalytics.typeLabel("unknown"))
+                            ? "未识别作品类型" : type.getKey();
+                    counts.merge(label, type.getValue(), Long::sum);
+                    if (!colors.containsKey(label)) colors.put(label, COLORS[colors.size() % COLORS.length]);
                 }
             }
             String from = shortDate(data.days.get(start).date), to = shortDate(data.days.get(end - 1).date);
@@ -155,11 +165,16 @@ final class PortraitReportViews {
         if (data.topicTiles.isEmpty()) add(card, "暂无可识别话题，不能据此判断兴趣是否广泛。", 14, MUTED, false);
         else {
             LinearLayout figure = paperFigure(card);
-            TextView selected = add(figure, paper ? "面积代表话题出现次数，完整名称与次数列于图下" : "面积代表话题出现次数，点选色块查看完整名称", 13, MUTED, false);
+            TextView selected = add(figure, paper ? "面积代表话题出现次数，图下列出主要话题和其余话题的汇总" : "面积代表话题出现次数，点选色块查看完整名称", 13, MUTED, false);
             selected.setTag(journal ? "analytics.journal.topics.selection" : "analytics.portrait.topics.selection");
-            chart(figure, new TopicChart(context, data.topicTiles, topicColors, value -> select(selected, value)), journal ? "journal.topics" : "topics", 175);
+            String tail = tailLabel(data.topicTail);
+            chart(figure, new TopicChart(context, data.topicTiles, topicColors, tail, value -> select(selected, value)), journal ? "journal.topics" : "topics", 175);
             for (int index = 0; index < data.topicTiles.size(); index++) {
                 Rank rank = data.topicTiles.get(index);
+                if (tail != null && index == data.topicTiles.size() - 1) {
+                    rankTail(card, rank.count, data.topicTail, tail, "topic-tail");
+                    continue;
+                }
                 legend(index == 0 ? figure : card, rank.label + " · " + number(rank.count) + " 次", topicColors.color(rank.label, !paper && ModuleTheme.isDark(context)));
             }
         }
@@ -177,9 +192,14 @@ final class PortraitReportViews {
             LinearLayout figure = paperFigure(card);
             TextView selected = add(figure, "按出现次数排序，曲线表示累计占比", 13, MUTED, false);
             selected.setTag(journal ? "analytics.journal.authors.selection" : "analytics.portrait.authors.selection");
-            chart(figure, new AuthorChart(context, data.authorPareto, value -> select(selected, value)), journal ? "journal.authors" : "authors", 165);
+            String tail = tailLabel(data.authorTail);
+            chart(figure, new AuthorChart(context, data.authorPareto, tail, value -> select(selected, value)), journal ? "journal.authors" : "authors", 165);
             for (int index = 0; index < data.authorPareto.size(); index++) {
                 Rank rank = data.authorPareto.get(index);
+                if (tail != null && index == data.authorPareto.size() - 1) {
+                    rankTail(card, rank.count, data.authorTail, tail, "author-tail");
+                    continue;
+                }
                 add(index == 0 ? figure : card, (index + 1) + "  " + rank.label + " · " + number(rank.count) + " 次", 13, MUTED, false);
             }
         }
@@ -192,13 +212,23 @@ final class PortraitReportViews {
         rhythm(host.section("一周节奏 · 星期 × 小时"), false);
     }
     private void rhythm(LinearLayout card, boolean journal) {
+        if (!hasTimedViews()) {
+            add(card, "此区间没有可用的分时浏览记录，无法计算夜间或周末占比。", 13, MUTED, false);
+            host.analysis(card, "hours");
+            return;
+        }
         TextView selected = add(card, paper ? "颜色深浅表示各星期、小时的记录次数" : "点选格子查看次数；辅助功能点击可依次查看", 13, MUTED, false);
         selected.setTag(journal ? "analytics.journal.rhythm.selection" : "analytics.portrait.rhythm.selection");
         chart(card, new RhythmChart(context, data.weekdayHours, value -> select(selected, value)), journal ? "journal.rhythm" : "rhythm", 220);
         add(card, "按事件发生时的本地时间统计。夜间（0—5 时）占 " + pct(data.nightShare)
                 + "，周末占 " + pct(data.weekendShare)
-                + "。所选范围的工作日和周末天数可能不同；不代表睡眠或生活作息。", 13, MUTED, false);
+                + "。灰格没有保留的浏览记录，覆盖未知。所选范围的工作日和周末天数可能不同；不代表睡眠或生活作息。", 13, MUTED, false);
         host.analysis(card, "hours");
+    }
+
+    private boolean hasTimedViews() {
+        for (long[] day : data.weekdayHours) for (long count : day) if (count > 0) return true;
+        return false;
     }
 
     private void comparison() {
@@ -358,6 +388,89 @@ final class PortraitReportViews {
             button.setContentDescription(label + (expand ? "，已展开" : "，已收起"));
         });
     }
+
+    private static String tailLabel(List<Rank> tail) {
+        return tail.isEmpty() ? null : "其余 " + number(tail.size()) + " 类";
+    }
+
+    private void rankTail(LinearLayout parent, long count, List<Rank> items, String title, String key) {
+        String summary = title + " · " + number(count) + " 次";
+        if (paper) {
+            add(parent, summary, 13, MUTED, false);
+            return;
+        }
+        String tag = "analytics.portrait." + key;
+        Button toggle = rankTailButton(ModuleUiStrings.get(context, R.string.analytics_tail_expand, "展开%1$s", summary),
+                tag + ".toggle");
+        parent.addView(host.controlView(toggle), new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout detail = new LinearLayout(context);
+        detail.setOrientation(LinearLayout.VERTICAL);
+        detail.setVisibility(View.GONE);
+        parent.addView(detail, -1, -2);
+        toggle.setOnClickListener(view -> {
+            boolean open = detail.getVisibility() != View.VISIBLE;
+            if (open && detail.getChildCount() == 0) populateRankTail(detail, items, tag);
+            detail.setVisibility(open ? View.VISIBLE : View.GONE);
+            toggle.setText(ModuleUiStrings.get(context, open ? R.string.analytics_tail_collapse : R.string.analytics_tail_expand,
+                    open ? "收起%1$s" : "展开%1$s", summary));
+        });
+    }
+
+    private void populateRankTail(LinearLayout detail, List<Rank> items, String tag) {
+        LinearLayout rows = new LinearLayout(context);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setTag(tag + ".rows");
+        detail.addView(rows, -1, -2);
+        if (items.size() <= TAIL_PAGE_SIZE) {
+            renderRankTail(rows, items, 0, items.size());
+            return;
+        }
+        TextView range = add(detail, "", 13, MUTED, false);
+        LinearLayout pager = new LinearLayout(context);
+        Button previous = rankTailButton("上一页", tag + ".previous");
+        Button next = rankTailButton("下一页", tag + ".next");
+        pager.addView(host.controlView(previous), new LinearLayout.LayoutParams(0, -2, 1));
+        pager.addView(host.controlView(next), new LinearLayout.LayoutParams(0, -2, 1));
+        detail.addView(pager, -1, -2);
+        int[] start = {0};
+        Runnable showPage = () -> {
+            int end = Math.min(items.size(), start[0] + TAIL_PAGE_SIZE);
+            renderRankTail(rows, items, start[0], end);
+            range.setText(ModuleUiStrings.get(context, R.string.analytics_tail_page, "第 %1$s–%2$s 项，共 %3$s 项",
+                    number(start[0] + 1), number(end), number(items.size())));
+            previous.setEnabled(start[0] > 0);
+            next.setEnabled(end < items.size());
+        };
+        previous.setOnClickListener(view -> {
+            start[0] = Math.max(0, start[0] - TAIL_PAGE_SIZE);
+            showPage.run();
+        });
+        next.setOnClickListener(view -> {
+            if (start[0] + TAIL_PAGE_SIZE < items.size()) start[0] += TAIL_PAGE_SIZE;
+            showPage.run();
+        });
+        showPage.run();
+    }
+
+    private void renderRankTail(LinearLayout rows, List<Rank> items, int start, int end) {
+        rows.removeAllViews();
+        for (int i = start; i < end; i++) {
+            Rank item = items.get(i);
+            add(rows, item.label + " · " + number(item.count) + " 次", 13, TEXT, false);
+        }
+    }
+
+    private Button rankTailButton(String title, String tag) {
+        Button button = host.button(context);
+        button.setText(title);
+        button.setTextSize(14);
+        button.setTextColor(ACCENT);
+        button.setAllCaps(false);
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setTag(tag);
+        return button;
+    }
     private static void select(TextView label, String value) { label.setText(value); label.announceForAccessibility(value); }
     private int dp(float value) { return Math.round(value * context.getResources().getDisplayMetrics().density); }
     private static String number(long value) { return String.format(Locale.US, "%,d", value); }
@@ -501,7 +614,9 @@ final class PortraitReportViews {
                 for (int hour = 0; hour < 24; hour++) {
                     long count = day < values.length && hour < values[day].length ? values[day][hour] : 0;
                     RectF bounds = new RectF(left + hour * unit + d(.6f), d(27 + day * 25), left + (hour + 1) * unit - d(.6f), d(47 + day * 25));
-                    box(canvas, bounds, intensity(count, max)); hit(bounds, weekdays[day] + " " + hour + " 时 · " + number(count) + " 次记录");
+                    box(canvas, bounds, intensity(count, max));
+                    hit(bounds, weekdays[day] + " " + hour + " 时 · "
+                            + (count == 0 ? "无保留浏览记录，覆盖未知" : number(count) + " 次浏览记录"));
                 }
             }
             for (int hour = 0; hour < 24; hour += 6) label(canvas, hour + "时", left + hour * unit, d(15), MUTED, 10, Paint.Align.LEFT);
@@ -534,7 +649,10 @@ final class PortraitReportViews {
     private static final class TopicChart extends Chart {
         final List<Rank> ranks;
         final JournalTopicColors colors;
-        TopicChart(Context context, List<Rank> ranks, JournalTopicColors colors, Consumer<String> selection) { super(context, selection); this.ranks = ranks; this.colors = colors; }
+        final String tail;
+        TopicChart(Context context, List<Rank> ranks, JournalTopicColors colors, String tail, Consumer<String> selection) {
+            super(context, selection); this.ranks = ranks; this.colors = colors; this.tail = tail;
+        }
         @Override void drawChart(Canvas canvas) {
             hits.clear(); long remaining = total(ranks); RectF available = new RectF(0, d(6), getWidth(), getHeight() - d(6));
             for (int index = 0; index < ranks.size(); index++) {
@@ -548,11 +666,12 @@ final class PortraitReportViews {
                 if (paintBounds.width() > 0 && paintBounds.height() > 0) box(canvas, paintBounds, colors.color(rank.label, dark));
                 canvas.save(); canvas.clipRect(tile);
                 paint.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
-                String label = rank.label; while (label.length() > 1 && paint.measureText(label) > tile.width() - d(10)) label = label.substring(0, label.length() - 1);
-                if (!label.equals(rank.label) && label.length() > 1) label = label.substring(0, label.length() - 1) + "…";
+                String name = tail != null && index == ranks.size() - 1 ? tail : rank.label;
+                String label = name; while (label.length() > 1 && paint.measureText(label) > tile.width() - d(10)) label = label.substring(0, label.length() - 1);
+                if (!label.equals(name) && label.length() > 1) label = label.substring(0, label.length() - 1) + "…";
                 if (tile.width() > d(28) && tile.height() > d(24)) label(canvas, label, tile.centerX(), tile.centerY(), tileInk, 11, Paint.Align.CENTER);
                 if (tile.height() > d(46) && tile.width() > d(34)) label(canvas, number(rank.count), tile.centerX(), tile.centerY() + d(16), tileInk, 11, Paint.Align.CENTER);
-                canvas.restore(); hit(tile, rank.label + " · " + number(rank.count) + " 次标签出现");
+                canvas.restore(); hit(tile, name + " · " + number(rank.count) + " 次标签出现");
             }
             describe("话题矩形树图");
         }
@@ -560,7 +679,10 @@ final class PortraitReportViews {
 
     private static final class AuthorChart extends Chart {
         final List<Rank> ranks;
-        AuthorChart(Context context, List<Rank> ranks, Consumer<String> selection) { super(context, selection); this.ranks = ranks; }
+        final String tail;
+        AuthorChart(Context context, List<Rank> ranks, String tail, Consumer<String> selection) {
+            super(context, selection); this.ranks = ranks; this.tail = tail;
+        }
         @Override void drawChart(Canvas canvas) {
             hits.clear(); long total = total(ranks), accumulated = 0; float left = d(34), bottom = getHeight() - d(28), top = d(22);
             float width = getWidth() - left - d(10), lastX = left, lastY = bottom;
@@ -573,8 +695,9 @@ final class PortraitReportViews {
                 Rank rank = ranks.get(index); accumulated += rank.count;
                 float x = left + width * (index + 1) / Math.max(1, ranks.size()), y = bottom - (bottom - top) * accumulated / Math.max(1, total);
                 paint.setColor(COLORS[0]); paint.setStrokeWidth(d(2.5f)); canvas.drawLine(lastX, lastY, x, y, paint); canvas.drawCircle(x, y, d(4), paint);
-                label(canvas, (index == 8 && rank.label.startsWith("其他（")) ? "其余" : String.valueOf(index + 1), x, bottom + d(18), MUTED, 10, Paint.Align.CENTER);
-                hit(new RectF(x - d(10), top, x + d(10), bottom), rank.label + " · " + number(rank.count) + " 次 · 累计 " + pct(accumulated / (double) Math.max(1, total)));
+                boolean lastIsTail = index == ranks.size() - 1 && tail != null;
+                label(canvas, (lastIsTail || index == 8 && rank.label.startsWith("其他（")) ? "其余" : String.valueOf(index + 1), x, bottom + d(18), MUTED, 10, Paint.Align.CENTER);
+                hit(new RectF(x - d(10), top, x + d(10), bottom), (lastIsTail ? tail : rank.label) + " · " + number(rank.count) + " 次 · 累计 " + pct(accumulated / (double) Math.max(1, total)));
                 lastX = x; lastY = y;
             }
             describe("作者累计占比，其他作者为合并分组");

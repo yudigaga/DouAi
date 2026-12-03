@@ -128,6 +128,8 @@ public final class LocalAnalyticsDialogTest {
         View paper = ReportPresentation.build(activity,source.data,"7天",0,null,"","",0);
         assertNotNull(paper.findViewWithTag("analytics.story.headline"));
         assertFalse("A report containing two AI sessions cannot say it has no retained records", paperText(paper).contains("当前范围暂无保留记录"));
+        assertTrue(paperText(paper).contains("无法计算夜间或周末占比"));
+        assertFalse(paperText(paper).contains("夜间（0—5 时）占 0.0%"));
         ViewGroup body = find("analytics.body");
         assertNotNull("the first report surface is the discovery, not the recording settings", body.getChildAt(0).findViewWithTag("analytics.story.headline"));
         assertNotNull(find("analytics.story.all"));
@@ -223,6 +225,48 @@ public final class LocalAnalyticsDialogTest {
         assertNull("The story keeps ownership of its AI text after opening statistics",
                 find("analytics.section.body.features").findViewWithTag("analytics.analysis.text.features"));
         assertEquals(1, analysis.requests.size());
+    }
+
+    @Test public void reportEntryExpandsRecognizedTailInPagesAndKeepsItCompactInLongPng() throws Exception {
+        File directory = java.nio.file.Files.createTempDirectory(activity.getCacheDir().toPath(), "journal-tail").toFile();
+        source.data = JournalExample.recognizedTail(directory);
+        drain();
+        expandSection("story.topics");
+        View content = find("analytics.section.body.story.topics");
+        assertNotNull(content);
+        assertEquals(27, source.data.totalViews);
+        assertEquals(27, source.data.portrait.topicCount);
+        assertEquals(52, source.data.portrait.topicOccurrences);
+
+        View topics = content.findViewWithTag("analytics.portrait.topic-tail.toggle");
+        View authors = content.findViewWithTag("analytics.portrait.author-tail.toggle");
+        assertNotNull(topics);
+        assertNotNull(authors);
+        assertTrue(paperText(content).contains("其余 19 类 · 19 次"));
+        assertTrue(paperText(content).contains("其余 18 类 · 18 次"));
+        assertTrue(paperText(content).contains("未识别作品类型 · 1 次浏览"));
+        assertFalse(paperText(content).contains("话题25 · 1 次"));
+
+        topics.performClick();
+        View topicPage = content.findViewWithTag("analytics.portrait.topic-tail.rows");
+        assertNotNull(topicPage);
+        assertEquals(16, ((ViewGroup) topicPage).getChildCount());
+        content.findViewWithTag("analytics.portrait.topic-tail.next").performClick();
+        assertTrue(paperText(topicPage).contains("话题25 · 1 次"));
+        authors.performClick();
+        View authorPage = content.findViewWithTag("analytics.portrait.author-tail.rows");
+        assertEquals(16, ((ViewGroup) authorPage).getChildCount());
+        assertFalse(paperText(authorPage).contains("未识别作者"));
+
+        View paper = ReportPresentation.build(activity, source.data, "最近 7 天", 0, null, "", "", 0);
+        assertTrue(paperText(paper).contains("其余 19 类 · 19 次"));
+        assertTrue(paperText(paper).contains("未识别作品类型 · 1 次浏览"));
+        assertTrue(paperText(paper).contains("前期覆盖不足，暂无可比的话题记录"));
+        assertFalse(paperText(paper).contains("话题25 · 1 次"));
+        ReportImageExport.Document png = page.captureReportImage(1080, 4096);
+        assertNotNull(png);
+        png.requireFormat(ReportImageExport.Format.LONG_PNG);
+        writeReportFiles(png, "recognized-tail-synthetic");
     }
 
     private static int nodeCount(View view) {

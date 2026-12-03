@@ -39,4 +39,10 @@ final class AnalyticsActionCapture {
         try { store.recordAction(generation, visitToken, workId, key, label, "manual", stage); }
         catch (RuntimeException ignored) { /* Observation failure must not cancel the actual operation. */ }
     }
+
+    void menuAction(String key, String label, String stage) {
+        if (store == null) return;
+        try { store.recordMenuAction(generation, visitToken, workId, key, label, stage); }
+        catch (RuntimeException ignored) { /* Observation failure must not cancel the actual operation. */ }
+    }
 }

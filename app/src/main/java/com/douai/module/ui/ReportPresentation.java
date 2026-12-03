@@ -15,9 +15,12 @@ import android.widget.TextView;
 import com.douai.module.analytics.AnalyticsAiAnalysis;
 import com.douai.module.analytics.AnalyticsSnapshot;
 import com.douai.module.analytics.AnalyticsSnapshot.Rank;
+import com.douai.module.BuildConfig;
+import com.douai.module.analytics.PortraitSnapshot;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -42,6 +45,7 @@ final class ReportPresentation {
         if (journal) report.portrait(data);
         report.metrics(data);
         LinearLayout scope = report.section("记录概览", "已记录事件");
+        report.period(scope, data.portrait);
         report.body(scope, "刷到次数包括再次遇见同一作品；独立作品按标识去重。模块功能次数按已接入的触发统计。");
         if (data.advertisementViews > 0) report.body(scope, "其中广告接触 " + number(data.advertisementViews) + " 次。");
         if (!journal && data.totalViews == 0 && data.totalFeatureUses == 0) report.body(scope, "当前范围暂无保留记录。空白不代表没有使用。");
@@ -54,7 +58,7 @@ final class ReportPresentation {
                 for (AnalyticsSnapshot.Bucket point : data.trend) report.small(trend, point.label + "  ·  " + number(point.count) + " 次");
             }
             LinearLayout types = report.ranking("作品类型", data.types, "暂无作品类型记录。");
-            report.small(types, "Live 指实况照片，混合图集中含实况照片时计为一次实况图集。长视频为时长 ≥ 5 分钟的视频；无法识别的内容列为未知或其他。直播卡片不代表进入直播间或观看时长。");
+            report.small(types, "Live 指实况照片，混合图集中含实况照片时计为一次实况图集。长视频时长 ≥ 5 分钟。无法识别作品类型的记录单独统计。直播卡片只记录刷到次数。");
             LinearLayout hours = report.section("一天中的接触时段", "本地统计 · 当地时间");
             for (int hour = 0; hour < data.hours.length; hour++) {
                 if (data.hours[hour] > 0) report.bar(hours, String.format(Locale.ROOT, "%02d:00—%02d:00", hour, (hour + 1) % 24),
@@ -62,8 +66,10 @@ final class ReportPresentation {
             }
             report.small(hours, "按事件发生时的本地时间计数，不代表睡眠、实际观看时长或生活作息。");
         }
-        if (!coveredBy(data.authors, data.portrait.authorPareto)) report.ranking("作者排行", data.authors, "暂无可识别作者。");
-        if (!coveredBy(data.topics, data.portrait.topicTiles)) report.ranking("话题排行", data.topics, "暂无可识别话题。");
+        if (!coveredBy(data.authors, data.portrait.authorPareto, data.portrait.authorTail))
+            report.ranking("作者排行", data.authors, "暂无可识别作者。");
+        if (!coveredBy(data.topics, data.portrait.topicTiles, data.portrait.topicTail))
+            report.ranking("话题排行", data.topics, "暂无可识别话题。");
         report.ranking("模块功能排行", data.features, "暂无模块功能记录。");
         LinearLayout recent = report.section("最近记录", "本地统计 · 逐条记录摘要");
         if (data.recent.isEmpty()) report.body(recent, "暂无最近记录。");
@@ -102,6 +108,20 @@ final class ReportPresentation {
         this.context = context; paper = column(); paper.setTag("report.paper");
         paper.setBackgroundColor(0xFFFFFFFF); paper.setPadding(34, 36, 34, 30);
         paper.setLayoutParams(new LinearLayout.LayoutParams(LOGICAL_WIDTH, -2));
+    }
+
+    private void period(LinearLayout scope, PortraitSnapshot portrait) {
+        if (!portrait.startDate.isEmpty() && !portrait.endDate.isEmpty()) {
+            small(scope, "统计区间  " + portrait.startDate + " — " + portrait.endDate);
+            String first = null, last = null;
+            for (PortraitSnapshot.Day day : portrait.days) {
+                if (day.views == 0 && day.features == 0) continue;
+                if (first == null || day.date.compareTo(first) < 0) first = day.date;
+                if (last == null || day.date.compareTo(last) > 0) last = day.date;
+            }
+            if (first != null) small(scope, "区间内有浏览或功能记录的首末日期  " + first + " — " + last);
+        }
+        small(scope, "生成报告的模块版本  DouAi " + BuildConfig.VERSION_NAME + "（" + BuildConfig.VERSION_CODE + "）");
     }
 
     private void cover(String range, long generatedAt) {
@@ -180,7 +200,12 @@ final class ReportPresentation {
         }
         String[] titles = {"整体观察", "浏览趋势", "内容构成", "作者接触", "话题接触", "功能使用", "时段节奏"};
         String[] values = {ai.overview, ai.trend, ai.types, ai.authors, ai.topics, ai.features, ai.hours};
-        for (int index = 0; index < titles.length; index++) aiText(section, titles[index], values[index]);
+        List<String> chartOnly = new ArrayList<>();
+        for (int index = 0; index < titles.length; index++) {
+            if ("本地依据已显示在图表中；样本与覆盖限制见对应章节。".equals(values[index])) chartOnly.add(titles[index]);
+            else aiText(section, titles[index], values[index]);
+        }
+        if (!chartOnly.isEmpty()) small(section, String.join("、", chartOnly) + "的本地依据与覆盖限制见对应图表。");
     }
     private void aiText(LinearLayout section, String title, String value) {
         TextView heading = text(title, 15, TEAL, true); heading.setTag("report.keepWithNext");
@@ -203,14 +228,18 @@ final class ReportPresentation {
     }
     private static String number(long value) { return String.format(Locale.US, "%,d", value); }
     private static long maximum(long[] values) { long maximum = 1; for (long value : values) maximum = Math.max(maximum, value); return maximum; }
-    private static boolean coveredBy(List<Rank> ranks, List<Rank> shown) {
+    private static boolean coveredBy(List<Rank> ranks, List<Rank> shown, List<Rank> recognizedTail) {
         if (ranks.isEmpty()) return false;
         for (int i = 0; i < Math.min(10, ranks.size()); i++) {
-            Rank rank = ranks.get(i); boolean found = false;
-            for (Rank item : shown) if (rank.label.equals(item.label) && rank.count == item.count) { found = true; break; }
-            if (!found) return false;
+            Rank rank = ranks.get(i);
+            if (!containsRank(shown, rank) && !containsRank(recognizedTail, rank)) return false;
         }
         return true;
+    }
+
+    private static boolean containsRank(List<Rank> ranks, Rank target) {
+        for (Rank rank : ranks) if (target.label.equals(rank.label) && target.count == rank.count) return true;
+        return false;
     }
     private static String date(long value, String format) { return new SimpleDateFormat(format, Locale.getDefault()).format(new Date(value)); }
 

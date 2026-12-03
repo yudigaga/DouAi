@@ -75,7 +75,7 @@ public final class NativeAudioMessageSenderTest {
             Message message = new Message();
             sender.attach(message, audio);
             AtomicInteger ack = new AtomicInteger();
-            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), () -> true);
+            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), () -> true, false);
             assertEquals(1, Uploader.count);
             assertEquals(0, ack.get());
             assertTrue(audio.file.isFile());
@@ -95,7 +95,7 @@ public final class NativeAudioMessageSenderTest {
             Message message = new Message();
             sender.attach(message, audio);
             AtomicInteger ack = new AtomicInteger();
-            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), () -> true);
+            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), () -> true, false);
             message.localExt.put("s:status_code", "5");
             framework.invoke(Message.class.getMethod("setMsgId", long.class), message, 700L);
             framework.invoke(Message.class.getMethod("setMsgStatus", int.class), message, 2);
@@ -113,7 +113,7 @@ public final class NativeAudioMessageSenderTest {
             SpeechPreparation.Audio audio = audio();
             Message message = new Message(); sender.attach(message, audio);
             AtomicInteger ack = new AtomicInteger();
-            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), () -> true);
+            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), () -> true, false);
             assertEquals(-1, ack.get()); assertEquals(0, Uploader.count); assertFalse(audio.file.exists());
         }
     }
@@ -126,10 +126,58 @@ public final class NativeAudioMessageSenderTest {
             Message message = new Message(); sender.attach(message, audio);
             java.util.concurrent.atomic.AtomicBoolean valid = new java.util.concurrent.atomic.AtomicBoolean(true);
             AtomicInteger ack = new AtomicInteger();
-            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), valid::get);
+            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), valid::get, false);
             assertEquals(0, Uploader.count);
             valid.set(false); LocalInsert.callback.onSuccess(message);
             assertEquals(-1, ack.get()); assertEquals(0, Uploader.count); assertFalse(audio.file.exists());
+        }
+    }
+
+    @Test public void manualInsertRechecksTheCurrentEditorOnMainBeforeUpload() throws Exception {
+        LocalInsert.defer = true;
+        NativeMessagingHooksTest.Framework framework = new NativeMessagingHooksTest.Framework();
+        try (NativeAudioMessageSender sender = new NativeAudioMessageSender(framework.api, report(), getClass().getClassLoader())) {
+            SpeechPreparation.Audio audio = audio();
+            Message message = new Message();
+            sender.attach(message, audio);
+            java.util.concurrent.atomic.AtomicBoolean current = new java.util.concurrent.atomic.AtomicBoolean(true);
+            AtomicInteger ack = new AtomicInteger();
+            sender.submit(message, sender.content(audio), audio, success -> ack.set(success ? 1 : -1), () -> {
+                assertSame(android.os.Looper.getMainLooper(), android.os.Looper.myLooper());
+                return current.get();
+            }, true);
+            Thread callback = new Thread(() -> LocalInsert.callback.onSuccess(message));
+            callback.start();
+            callback.join(5000);
+            assertFalse(callback.isAlive());
+            assertEquals(0, Uploader.count);
+            LocalInsert.callback.onFailure(null);
+            assertTrue(audio.file.exists());
+            current.set(false);
+            ShadowLooper.idleMainLooper();
+            assertEquals(-1, ack.get());
+            assertEquals(0, Uploader.count);
+            assertFalse(audio.file.exists());
+        }
+    }
+
+    @Test public void repeatedLocalCallbacksCannotDeleteAudioOnceTheFirstSuccessQueuedIt() throws Exception {
+        LocalInsert.defer = true;
+        NativeMessagingHooksTest.Framework framework = new NativeMessagingHooksTest.Framework();
+        try (NativeAudioMessageSender sender = new NativeAudioMessageSender(framework.api, report(), getClass().getClassLoader())) {
+            SpeechPreparation.Audio audio = audio();
+            Message message = new Message();
+            sender.attach(message, audio);
+            AtomicInteger ack = new AtomicInteger();
+            sender.submit(message, sender.content(audio), audio, success -> ack.incrementAndGet(), () -> true, true);
+            LocalInsert.callback.onSuccess(message);
+            LocalInsert.callback.onFailure(null);
+            LocalInsert.callback.onSuccess(message);
+            assertEquals(1, Uploader.count);
+            assertEquals(0, ack.get());
+            assertTrue(audio.file.exists());
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(NativeAudioMessageSender.RETENTION_MILLIS + 1));
+            assertFalse(audio.file.exists());
         }
     }
 
@@ -139,7 +187,7 @@ public final class NativeAudioMessageSenderTest {
         SpeechPreparation.Audio audio = audio();
         Message message = new Message(); sender.attach(message, audio);
         AtomicInteger ack = new AtomicInteger();
-        sender.submit(message, sender.content(audio), audio, success -> ack.incrementAndGet(), () -> true);
+        sender.submit(message, sender.content(audio), audio, success -> ack.incrementAndGet(), () -> true, false);
         sender.close();
         ShadowLooper.getShadowMainLooper().idleFor(Duration.ofSeconds(31));
         assertTrue(audio.file.exists()); assertEquals(0, ack.get());
@@ -154,7 +202,7 @@ public final class NativeAudioMessageSenderTest {
             SpeechPreparation.Audio audio = audio();
             Message message = new Message(); sender.attach(message, audio);
             AtomicInteger ack = new AtomicInteger();
-            sender.submit(message, sender.content(audio), audio, success -> ack.incrementAndGet(), () -> true);
+            sender.submit(message, sender.content(audio), audio, success -> ack.incrementAndGet(), () -> true, false);
             ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(NativeAudioMessageSender.RETENTION_MILLIS + 1));
             assertFalse(audio.file.exists());
             LocalInsert.callback.onSuccess(message);

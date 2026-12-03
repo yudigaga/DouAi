@@ -121,6 +121,7 @@ media_current_user	comment_tools	method	Lcom/ss/android/ugc/aweme/user/service/A
 adv_im_conversation_core	message	method	Lcom/bytedance/im/core/model/Conversation;		getCoreInfo	()Lcom/bytedance/im/core/model/ConversationCoreInfo;								
 adv_im_conversation_name	message	method	Lcom/bytedance/im/core/model/ConversationCoreInfo;		getName	()Ljava/lang/String;								
 relation_im_user_cache	method_scan	method	Lcom/ss/android/ugc/aweme/im/sdk/core/IMUserRepository;		LJIILLIIL	()Lcom/bytedance/im/core/model/cache/IMMemoryCache;								
+relation_retrofit_service	method_scan	method	Lcom/ss/android/ugc/aweme/services/RetrofitService;		LIZIZ	()Lcom/ss/android/ugc/aweme/framework/services/IRetrofitService;								
 portrait_comment_aweme_resolver	auto_comment	method	LX/0fs3;		LIZLLL	(LX/0fg0;)Lcom/ss/android/ugc/aweme/feed/model/Aweme;								
 auto_comment_work_context	auto_comment	method	LX/0fdk;		LIZ	(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)LX/0fg0;								
 auto_comment_checked_request	auto_comment	method	Lcom/ss/android/ugc/aweme/comment/data/publish/CommentPublishRequest;		LJIILLIIL	(LX/0fla;)Z	sendRequestWithFakeComment							
@@ -201,6 +202,11 @@ adv_im_recall_modern_notice	message	method	Lcom/ss/android/ugc/aweme/im/business
 dm_speech_conversation	message_voice	method	Lcom/ss/android/ugc/aweme/im/sdk/chat/SessionInfo;		getConversationId	()Ljava/lang/String;								
 dm_speech_audio_destroy	message_voice	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/audio/logic/AudioLogic;		onDestroy	()V								
 dm_speech_private_session	message_voice	class	LX/1H84;										Ljava/lang/Long;|Ljava/lang/String;	avatarUid|shareUserId
+dm_speech_send	message_voice	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerLogic2;		sendMsg	(Z)V	onSendMessageBtnClick							
+dm_speech_input_api	message_voice	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerLogic2;		LJLJJLL	()Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerUIApi;								
+dm_speech_content	message_voice	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerUI2;		content	()Landroid/text/Editable;								
+dm_speech_edit_text	message_voice	method	Lcom/ss/android/ugc/aweme/im/business/chat/feature/input/drawer/new/InputDrawerUI2;		getEditTextView	()Landroid/widget/EditText;								
+dm_speech_send_click	message_voice	method	LY/ACListenerS853S0100000_32;		onClick	(Landroid/view/View;)V							I|Ljava/lang/Object;	$t|l0
 dm_speech_record_event	message_voice	method	LY/AsS3243S0100000_40;		LIZIZ	(LX/1HKQ;LX/1HJX;)V	im_feed_bottom_reply_bar|oAHC onRecordComplete, exists: 						I|Ljava/lang/Object;	$t|l0
 dm_speech_record_model	message_voice	class	LX/1HJX;										Ljava/io/File;|Ljava/lang/Long;|Ljava/util/List;	LIZ|LIZIZ|LIZJ
 dm_speech_record_state	message_voice	class	LX/1HKQ;											RECORD_START|RECORD_COMPLETE|RECORD_CANCEL

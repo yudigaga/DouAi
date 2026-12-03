@@ -26,6 +26,7 @@ import io.github.libxposed.api.XposedInterface;
 import org.json.JSONObject;
 
 import java.lang.reflect.Constructor;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
@@ -1352,6 +1353,27 @@ public final class NativeMessagingHooks implements AutoCloseable {
                            Consumer<Boolean> done, BooleanSupplier beforeNativeSend,
                            java.util.concurrent.atomic.AtomicBoolean submitted, Object resolved,
                            Runnable invoking) throws Exception {
+        sendAudio(id, audio, account, epoch, group, done, beforeNativeSend, submitted, resolved, invoking, null);
+    }
+
+    boolean supportsUserAudio() { return !closed && receive.isActive() && audioSender != null; }
+
+    long userAudioAccount() { return supportsUserAudio() ? ownUid() : 0; }
+
+    void sendUserAudio(DirectMessageSpeech413.Request request, SpeechPreparation.Audio audio, Consumer<Boolean> done)
+            throws Exception {
+        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413 || !request.isCurrent()) {
+            done.accept(false);
+            return;
+        }
+        sendAudio(request.conversation(), audio, request.account(), generation.get(), false, done,
+                request::isCurrent, new java.util.concurrent.atomic.AtomicBoolean(), null, request::markSubmitted, request);
+    }
+
+    private void sendAudio(String id, SpeechPreparation.Audio audio, long account, long epoch, boolean group,
+                           Consumer<Boolean> done, BooleanSupplier beforeNativeSend,
+                           java.util.concurrent.atomic.AtomicBoolean submitted, Object resolved,
+                           Runnable invoking, DirectMessageSpeech413.Request userRequest) throws Exception {
         NativeAudioMessageSender sender = audioSender;
         if (closed || !receive.isActive() || sender == null || ownUid() != account
                 || generation.get() != epoch || sdk == null) { done.accept(false); return; }
@@ -1376,10 +1398,18 @@ public final class NativeMessagingHooks implements AutoCloseable {
             if (!beforeNativeSend.getAsBoolean()) { done.accept(false); return; }
             invoking.run();
             submitted.set(true);
+            WeakReference<DirectMessageSpeech413.Request> editorOwner = userRequest == null ? null : new WeakReference<>(userRequest);
             sender.submit(message, content, audio, done,
                     () -> !closed && receive.isActive() && generation.get() == epoch && ownUid() == account
-                            && sdk == activeSdk && automatic("native_auto_reply", options) && conversationExists(id, group, resolved));
+                            && sdk == activeSdk && (editorOwner == null
+                            ? automatic("native_auto_reply", options) && conversationExists(id, group, resolved)
+                            : validUserAudioOwner(editorOwner) && conversationExists(id, false, null)), editorOwner != null);
         }
+    }
+
+    private static boolean validUserAudioOwner(WeakReference<DirectMessageSpeech413.Request> editorOwner) {
+        DirectMessageSpeech413.Request request = editorOwner.get();
+        return request != null && request.isCurrent();
     }
 
     private void streakTick() {

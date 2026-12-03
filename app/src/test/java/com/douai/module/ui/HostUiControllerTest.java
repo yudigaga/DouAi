@@ -22,6 +22,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowDialog;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.Assert.*;
 
@@ -31,6 +33,12 @@ public final class HostUiControllerTest {
     @Test public void sidebarShortcutsReuseOneOwnedSettingsScreenAndCloseItsChildrenOnPause() throws Exception {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         HostUiController controller = new HostUiController(RuntimeEnvironment.getApplication(), ignored -> { });
+        List<Boolean> opens = new ArrayList<>(), releases = new ArrayList<>();
+        controller.setSettingsPlaybackPause((owner, sidebar) -> {
+            assertSame(activity, owner);
+            opens.add(sidebar);
+            return releases::add;
+        });
         try {
             controller.onActivityResumed(activity);
             controller.showSidebarEntry(activity, "module");
@@ -47,12 +55,48 @@ public final class HostUiControllerTest {
             idleMainLooper();
             assertFalse(history.isShowing());
             assertTrue(settings.isShowing());
+            assertEquals(List.of(true), opens);
+            assertTrue(releases.isEmpty());
             controller.onActivityPaused(activity);
             assertFalse(settings.isShowing());
             controller.showSidebarEntry(activity, "reply_history");
             idleMainLooper();
             assertFalse(ShadowDialog.getLatestDialog().isShowing());
+            assertEquals(List.of(false), releases);
         } finally { controller.close(); activity.finish(); }
+    }
+
+    @Test public void gestureSettingsReleasePlaybackAfterClosingAllOwnedPages() throws Exception {
+        Activity owner = Robolectric.buildActivity(Activity.class).setup().get();
+        HostUiController controller = new HostUiController(RuntimeEnvironment.getApplication(), ignored -> { });
+        List<Boolean> origins = new ArrayList<>(), releases = new ArrayList<>();
+        try {
+            controller.onActivityResumed(owner);
+            controller.setSettingsPlaybackPause((activity, sidebar) -> {
+                assertSame(owner, activity);
+                assertFalse(controller.isSettingsShowing(owner));
+                origins.add(sidebar);
+                return resume -> {
+                    assertFalse(ShadowDialog.getLatestDialog().isShowing());
+                    releases.add(resume);
+                };
+            });
+            controller.showSettingsFromGesture(owner);
+            idleMainLooper();
+            Dialog root = ShadowDialog.getLatestDialog();
+            controller.showSettingsFromGesture(owner);
+            controller.showSidebarEntry(owner, "comment_history");
+            idleMainLooper();
+            Dialog child = ShadowDialog.getLatestDialog();
+            assertNotSame(root, child);
+            assertTrue(child.isShowing());
+            assertEquals(List.of(false), origins);
+            assertTrue(releases.isEmpty());
+            root.dismiss();
+            idleMainLooper();
+            assertFalse(child.isShowing());
+            assertEquals(List.of(true), releases);
+        } finally { controller.close(); owner.finish(); }
     }
 
     private static final String ENTRY_TAG = "DouAi.HostSettingsEntry";
@@ -326,6 +370,12 @@ public final class HostUiControllerTest {
                 .setup().get();
         LinearLayout container = setSettingsContent(activity);
         HostUiController controller = controller();
+        List<Boolean> origins = new ArrayList<>(), releases = new ArrayList<>();
+        controller.setSettingsPlaybackPause((owner, sidebar) -> {
+            assertSame(activity, owner);
+            origins.add(sidebar);
+            return releases::add;
+        });
         try {
             controller.onActivityResumed(activity);
             idleMainLooper();
@@ -341,6 +391,7 @@ public final class HostUiControllerTest {
             assertEquals(1, countTagged(root, ENTRY_TAG));
             assertEquals(3, container.getChildCount());
             container.getChildAt(1).performClick();
+            assertEquals(List.of(false), origins);
             Dialog settings = ShadowDialog.getLatestDialog();
             assertTrue(settings.isShowing());
             assertSame(activity, settings.getOwnerActivity());
@@ -351,6 +402,8 @@ public final class HostUiControllerTest {
             assertTrue(settings.getWindow().getAttributes().height > 0);
             controller.close();
             assertFalse(settings.isShowing());
+            idleMainLooper();
+            assertEquals(List.of(false), releases);
             assertEquals(0, countTagged(root, ENTRY_TAG));
         } finally {
             controller.close();

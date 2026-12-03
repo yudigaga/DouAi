@@ -104,6 +104,7 @@ public final class LivePhotoRecognitionRegressionTest {
         Assume.assumeTrue("DOUAI_TEST_APK is not configured", path != null);
         assertTrue(new File(path).isFile());
         Set<String> videoKeys = new HashSet<>(), bitrateKeys = new HashSet<>(), workKeys = new HashSet<>();
+        Set<String> photoKeys = new HashSet<>();
         try (ZipFile archive = new ZipFile(path)) {
             java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = archive.entries();
             while (entries.hasMoreElements()) {
@@ -116,6 +117,7 @@ public final class LivePhotoRecognitionRegressionTest {
                         if (type.getType().equals("Lcom/ss/android/ugc/aweme/feed/model/Video;")) keys = videoKeys;
                         else if (type.getType().equals("Lcom/ss/android/ugc/aweme/feed/model/BitRate;")) keys = bitrateKeys;
                         else if (type.getType().equals("Lcom/ss/android/ugc/aweme/feed/model/Aweme;")) keys = workKeys;
+                        else if (type.getType().equals("Lcom/ss/ugc/aweme/ImageUrlStruct;")) keys = photoKeys;
                         else continue;
                         for (Field field : type.getFields()) for (var annotation : field.getAnnotations()) {
                             if (!annotation.getType().equals("Lcom/google/gson/annotations/SerializedName;")) continue;
@@ -132,6 +134,9 @@ public final class LivePhotoRecognitionRegressionTest {
         assertTrue(videoKeys.containsAll(List.of("play_addr_bytevc1", "play_addr_lowbr", "bit_rate")));
         assertTrue(bitrateKeys.containsAll(List.of("play_addr", "play_addr_265", "play_addr_bytevc1")));
         assertTrue(workKeys.contains("is_live_photo"));
+        if (com.douai.module.scan.HostApkTestProfile.profile(new File(path)) == com.douai.module.scan.HostAdaptation.PROFILE_413)
+            assertTrue(photoKeys.containsAll(List.of("clip_type", "video", "url_list", "download_url_list",
+                    "watermark_free_download_url_list")));
     }
 
     private static void assertLiveChoicesAndPlan(Work work) {

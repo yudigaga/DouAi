@@ -10,7 +10,7 @@ import static org.junit.Assert.*;
 public class AIFlowAnalyticsTest {
  @Test public void generatedOnlyIsNotExplorationAndClicksCountSessionsNotEvents(){
   try(SQLiteDatabase db=SQLiteDatabase.create(null)){
-   db.execSQL("CREATE TABLE daily(day TEXT,views INTEGER)");db.execSQL("CREATE TABLE ranks(day TEXT,kind TEXT,item_key TEXT,label TEXT,count INTEGER)");db.execSQL("CREATE TABLE visits(token TEXT,work_hash TEXT,type TEXT,day TEXT)");db.execSQL("CREATE TABLE visit_topics(token TEXT,topic TEXT)");db.execSQL("CREATE TABLE actions(token TEXT,feature TEXT,source TEXT,stage TEXT)");db.execSQL("CREATE TABLE collection_boundaries(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER,enabled INTEGER)");
+   db.execSQL("CREATE TABLE daily(day TEXT,views INTEGER)");db.execSQL("CREATE TABLE ranks(day TEXT,kind TEXT,item_key TEXT,label TEXT,count INTEGER)");db.execSQL("CREATE TABLE visits(token TEXT,work_hash TEXT,type TEXT,day TEXT)");db.execSQL("CREATE TABLE visit_topics(token TEXT,topic TEXT)");db.execSQL("CREATE TABLE actions(token TEXT,feature TEXT,source TEXT,stage TEXT,day TEXT)");db.execSQL("CREATE TABLE collection_boundaries(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER,enabled INTEGER)");
    db.execSQL("CREATE TABLE flow_events(id INTEGER PRIMARY KEY,operation_id TEXT,kind TEXT,stage TEXT,day TEXT,ts INTEGER,task INTEGER DEFAULT 0)");
    db.execSQL("INSERT INTO flow_events(id,operation_id,kind,stage,day,ts) VALUES (1,'prefetch','ai','generated','2026-11-11',1)");
    LocalDate date=LocalDate.parse("2026-11-11");

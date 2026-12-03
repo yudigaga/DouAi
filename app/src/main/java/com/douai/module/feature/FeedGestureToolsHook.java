@@ -134,6 +134,14 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private volatile java.util.function.Predicate<Activity> sidebarSettingsVisible = owner -> false;
     private volatile java.util.function.BiConsumer<Object,Boolean> bookmarkPlaybackSync;
     private final Runnable sidebarPauseReadback = this::checkSidebarPause;
+    private volatile SettingsPause beforeSidebarSettings;
+    private volatile SettingsPause settingsPause;
+    private volatile SettingsPause settingsRestore;
+    private SettingsPause windowPause;
+    private Class<?> sidebarPauseObservedClass;
+    private final Runnable settingsPauseReadback = this::checkSettingsPause;
+    private final Runnable settingsRestoreReadback = this::checkSettingsRestore;
+    private long settingsRestoreDeadline;
     private long bookmarkReadbackSequence;
     private volatile boolean closed;
     private WeakReference<Object> selectedHolder = new WeakReference<>(null);
@@ -244,8 +252,15 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 });
             }
             lifecycle.add(framework, paused, chain -> {
-                Object result = chain.proceed();
                 Object holder = chain.getThisObject();
+                SettingsPause previous = installed.windowPause;
+                SettingsPause drawer = installed.beforeSidebarSettings;
+                boolean drawerPause = Looper.myLooper() == installed.main.getLooper()
+                        && drawer != null && drawer.holder == holder;
+                if (drawerPause) installed.windowPause = drawer;
+                Object result;
+                try { result = chain.proceed(); }
+                finally { if (drawerPause) installed.windowPause = previous; }
                 installed.onMain(() -> {
                     if (installed.selectedHolder.get() == holder) {
                         installed.pausedHolder = new WeakReference<>(holder);
@@ -270,8 +285,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             if (PlaybackBookmarks.enabled()) {
                 hook.installPlaybackExpansion(framework, report, loader);
                 PlaybackBookmarks.attach(hook.bookmarkNavigation);
-                currentTools = new WeakReference<>(hook);
             }
+            if (PlaybackBookmarks.enabled() || HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413)
+                currentTools = new WeakReference<>(hook);
             hook.application.registerActivityLifecycleCallbacks(hook);
             hook.safeLog("Feed gesture tools registered; longPress=" + hook.supports("long_press_action")
                     + ", doubleTap=" + hook.supports("double_tap_action")
@@ -286,10 +302,10 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
 
     public boolean onVerifiedCompletion(String aid,long epoch) {
-        return expansion!=null && expansion.completion(aid,epoch);
+        return settingsBlocks(aid) || expansion!=null && expansion.completion(aid,epoch);
     }
     public boolean blocksAutomaticPlayback(String aid) {
-        return expansion!=null && expansion.blocks(aid);
+        return settingsBlocks(aid) || expansion!=null && expansion.blocks(aid);
     }
     private void installPlaybackExpansion(XposedInterface framework,HostScanReport report,ClassLoader loader) {
         if(!PlaybackBookmarks.enabled()||positions==null)return;
@@ -391,6 +407,12 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private void captureBeforeSidebar(Activity owner) {
         // An actual touch back on the feed also releases the guard before the host handles user play.
         clearSidebarPause();
+        beforeSidebarSettings = captureSettingsTarget(owner);
+        if (beforeSidebarSettings != null && beforeSidebarSettings.resumeAllowed
+                && sidebarPauseObservedClass != beforeSidebarSettings.player.getClass()) {
+            sidebarPauseObservedClass = beforeSidebarSettings.player.getClass();
+            ensureSettingsPauseObserver(beforeSidebarSettings.player, groups.get("finder_pause_guard"));
+        }
         Object holder=selectedHolder.get();View root=activeRoot();
         if(closed||owner==null||resumed.get()!=owner||root==null||activity(root.getContext())!=owner
                 ||holder==null||isPlaying==null||playerAccessor==null||speedHolderAccessor==null)return;
@@ -439,10 +461,137 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         }catch(ReflectiveOperationException|RuntimeException ignored){clearSidebarPause();}
     }
 
+    /** Holds one root settings dialog, including any child dialogs it owns. */
+    public Consumer<Boolean> pauseForSettings(Activity owner, boolean fromSidebar) {
+        SettingsPause hold = fromSidebar ? beforeSidebarSettings : null;
+        beforeSidebarSettings = null;
+        SettingsPause previous = settingsPause == null ? settingsRestore : settingsPause;
+        clearSettingsRestore();
+        if (hold == null || hold.owner != owner || !sameSettingsTarget(hold)) hold = captureSettingsTarget(owner);
+        if (hold == null) return ignored -> { };
+        if (previous != null && previous.player == hold.player && previous.holder == hold.holder
+                && previous.video == hold.video && previous.owner == owner && sameSettingsTarget(previous)) {
+            hold.resumeAllowed = previous.resumeAllowed;
+        }
+        settingsPause = hold;
+        ensureFinderPauseGuard(hold.player);
+        playbackStopListener.run();
+        checkSettingsPause();
+        SettingsPause owned = hold;
+        return restore -> onMain(() -> finishSettingsPause(owned, Boolean.TRUE.equals(restore)));
+    }
+
+    private SettingsPause captureSettingsTarget(Activity owner) {
+        if (closed || owner == null || resumed.get() != owner || isPlaying == null
+                || managerPause == null || speedHolderAccessor == null || playerAccessor == null) return null;
+        Object holder = selectedHolder.get();
+        View root = activeRoot();
+        if (holder == null || root == null) return null;
+        try {
+            Object panel = panel(holder);
+            if (panel == null || speedHolderAccessor.invoke(panel) != holder) return null;
+            Object work = awemeAccessor.invoke(holder);
+            String aid = readAid(work);
+            Object player = playerAccessor.invoke(panel);
+            if (aid == null || player == null) return null;
+            return new SettingsPause(owner, holder, root, player, HostTargets.invoke(work, "getVideo"),
+                    aid, Boolean.TRUE.equals(isPlaying.invoke(player)));
+        } catch (ReflectiveOperationException | RuntimeException failure) { return null; }
+    }
+
+    private boolean sameSettingsTarget(SettingsPause hold) {
+        if (closed || Looper.myLooper() != main.getLooper() || resumed.get() != hold.owner
+                || hold.owner.isFinishing() || hold.owner.isDestroyed() || !hold.root.isAttachedToWindow()
+                || activity(hold.root.getContext()) != hold.owner) return false;
+        Object selected = selectedHolder.get();
+        if (selected != hold.holder && (selected != null || pausedHolder.get() != hold.holder)) return false;
+        try {
+            Object panel = panel(hold.holder);
+            Object work = awemeAccessor.invoke(hold.holder);
+            return rootField.get(hold.holder) == hold.root && panel != null
+                    && speedHolderAccessor.invoke(panel) == hold.holder && playerAccessor.invoke(panel) == hold.player
+                    && hold.aid.equals(readAid(work)) && HostTargets.invoke(work, "getVideo") == hold.video;
+        } catch (ReflectiveOperationException | RuntimeException failure) { return false; }
+    }
+
+    private boolean settingsBlocks(String aid) {
+        SettingsPause hold = settingsPause;
+        return hold != null && hold.aid.equals(aid) && sameSettingsTarget(hold);
+    }
+
+    private void checkSettingsPause() {
+        main.removeCallbacks(settingsPauseReadback);
+        SettingsPause hold = settingsPause;
+        if (hold == null || resumed.get() != hold.owner) return;
+        if (!sameSettingsTarget(hold)) { finishSettingsPause(hold, false); return; }
+        try {
+            if (Boolean.TRUE.equals(isPlaying.invoke(hold.player))) {
+                SettingsPause previous = windowPause;
+                windowPause = hold;
+                try { managerPause.invoke(hold.player); }
+                finally { windowPause = previous; }
+            }
+            if (settingsPause == hold) main.postDelayed(settingsPauseReadback, 200);
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            finishSettingsPause(hold, false);
+        }
+    }
+
+    private void finishSettingsPause(SettingsPause hold, boolean restore) {
+        if (settingsPause != hold) return;
+        settingsPause = null;
+        main.removeCallbacks(settingsPauseReadback);
+        if (!restore || !hold.resumeAllowed || !sameSettingsTarget(hold)) return;
+        settingsRestore = hold;
+        settingsRestoreDeadline = android.os.SystemClock.elapsedRealtime() + 800;
+        main.post(settingsRestoreReadback);
+    }
+
+    private void clearSettingsRestore() {
+        settingsRestore = null;
+        main.removeCallbacks(settingsRestoreReadback);
+    }
+
+    private void checkSettingsRestore() {
+        SettingsPause hold = settingsRestore;
+        if (hold == null) return;
+        if (!hold.resumeAllowed || !sameSettingsTarget(hold)
+                || android.os.SystemClock.elapsedRealtime() >= settingsRestoreDeadline) {
+            clearSettingsRestore();
+            return;
+        }
+        if (!hold.root.isShown() || !hold.root.hasWindowFocus()) {
+            main.postDelayed(settingsRestoreReadback, 32);
+            return;
+        }
+        clearSettingsRestore();
+        try {
+            if (Boolean.FALSE.equals(isPlaying.invoke(hold.player))) managerResume.invoke(hold.player);
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            safeLog("Could not resume playback after closing settings: " + failure.getClass().getSimpleName());
+        }
+    }
+
+    private static final class SettingsPause {
+        final Activity owner;
+        final View root;
+        final Object holder, player, video;
+        final String aid;
+        volatile boolean resumeAllowed;
+
+        SettingsPause(Activity owner, Object holder, View root, Object player, Object video, String aid, boolean playing) {
+            this.owner = owner; this.holder = holder; this.root = root; this.player = player;
+            this.video = video; this.aid = aid; this.resumeAllowed = playing;
+        }
+    }
+
     public static void launchCurrentAction(Context context, String action) {
         FeedGestureToolsHook tools = currentTools.get();
         Activity owner = activity(context);
-        if (tools == null || owner == null) { if(context != null) toast(context, "当前作品工具尚未就绪"); return; }
+        if (tools == null || owner == null || !PlaybackBookmarks.enabled()) {
+            if (context != null) toast(context, "当前作品工具尚未就绪");
+            return;
+        }
         tools.launchAction(owner, action);
     }
 
@@ -872,6 +1021,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         if (guard == null) return;
         Method resume = concreteImplementation(player.getClass(), managerResume);
         Method play = concreteImplementation(player.getClass(), managerPlay);
+        ensureSettingsPauseObserver(player, guard);
         if (resume == null && play == null) {
             safeLog("View finder pause guard unavailable: concrete player methods not found");
             return;
@@ -885,6 +1035,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             try {
                 if (target == resume) {
                     guard.add(framework, target, XposedInterface.PRIORITY_HIGHEST, chain -> {
+                        SettingsPause hold = settingsPause;
+                        if (hold != null && hold.player == chain.getThisObject() && sameSettingsTarget(hold)) return null;
                         if(sidebarBlocks(chain.getThisObject()))return null;
                         if (isGuardedPausedPlayer(chain.getThisObject())) {
                             deferFinderPlayback(chain, target);
@@ -896,6 +1048,15 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 } else {
                     guard.add(framework, target, XposedInterface.PRIORITY_HIGHEST, chain -> {
                         // A play call for the next video may reuse this concrete player instance.
+                        SettingsPause hold = settingsPause;
+                        if (hold != null && hold.player == chain.getThisObject() && sameSettingsTarget(hold)) {
+                            Object video = chain.getArg(0);
+                            if (video != null && video == hold.video) return null;
+                            if (video != null) finishSettingsPause(hold, false);
+                        }
+                        SettingsPause restoring = settingsRestore;
+                        if (restoring != null && restoring.player == chain.getThisObject()
+                                && chain.getArg(0) != restoring.video) restoring.resumeAllowed = false;
                         if(sidebarBlocks(chain.getThisObject()) && java.util.Objects.equals(
                                 HostTargets.invoke(awemeAccessor.invoke(sidebarPause.holder()),"getVideo"),chain.getArg(0))
                                 && chain.getArg(0)!=null)return null;
@@ -913,6 +1074,31 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             }
         }
         if (guard.isActive()) safeLog("View finder pause guard registered on " + player.getClass().getName());
+    }
+
+    private void ensureSettingsPauseObserver(Object player, BehaviorHookGroup guard) {
+        if (guard == null || managerPause == null || framework == null) return;
+        Method pause = concreteImplementation(player.getClass(), managerPause);
+        if (pause == null) return;
+        synchronized (pauseGuardMethods) {
+            if (pauseGuardMethods.putIfAbsent(pause, Boolean.TRUE) != null) return;
+        }
+        try {
+            guard.add(framework, pause, chain -> {
+                Object playerOwner = chain.getThisObject();
+                SettingsPause ownPause = Looper.myLooper() == main.getLooper() ? windowPause : null;
+                denySettingsResume(settingsPause, playerOwner, ownPause);
+                denySettingsResume(settingsRestore, playerOwner, ownPause);
+                denySettingsResume(beforeSidebarSettings, playerOwner, ownPause);
+                return chain.proceed();
+            });
+        } catch (RuntimeException | LinkageError failure) {
+            synchronized (pauseGuardMethods) { pauseGuardMethods.remove(pause); }
+        }
+    }
+
+    private static void denySettingsResume(SettingsPause hold, Object player, SettingsPause ownPause) {
+        if (hold != null && hold != ownPause && hold.player == player) hold.resumeAllowed = false;
     }
 
     private static Method concreteImplementation(Class<?> type, Method contract) {
@@ -1359,6 +1545,15 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 Activity activity = activity(root.getContext());
                 if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
                 String selectedAid = readAid(awemeAccessor.invoke(holder));
+                SettingsPause hold = settingsPause;
+                if (hold != null && (holder != hold.holder || root != hold.root || !hold.aid.equals(selectedAid)))
+                    finishSettingsPause(hold, false);
+                SettingsPause restoring = settingsRestore;
+                if (restoring != null && (holder != restoring.holder || root != restoring.root || !restoring.aid.equals(selectedAid)))
+                    clearSettingsRestore();
+                if (beforeSidebarSettings != null && (holder != beforeSidebarSettings.holder
+                        || root != beforeSidebarSettings.root || !beforeSidebarSettings.aid.equals(selectedAid)))
+                    beforeSidebarSettings = null;
                 if (!java.util.Objects.equals(selectedAid,lastSelectedAid) || activity!=lastSelectedOwner.get()) {
                     expansionEpoch++;
                     clearSidebarPause();
@@ -1447,6 +1642,10 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
 
     private void dispatch(String action, Object holder, View root) {
+        dispatch(action, holder, root, null);
+    }
+
+    private void dispatch(String action, Object holder, View root, AnalyticsActionCapture menuVisit) {
         DouAiLog.Operation operation = DouAiLog.begin("gesture", "action_" + action);
         onMain(operation.wrap(() -> {
             if (closed || holder == null || holder != selectedHolder.get() || root != activeRoot()) {
@@ -1461,9 +1660,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 }
                 operation.stage("dispatch", "action=" + action + ";work_ref=" + DouAiLog.reference(readAid(aweme)));
                 switch (action) {
-                    case "menu": showMenu(root, holder); break;
-                    case "copy_text": copyText(root.getContext(), aweme); break;
-                    case "save_media": saveMedia(root, holder, aweme); break;
+                    case "menu": showMenu(root, holder, aweme); break;
+                    case "copy_text": copyText(root.getContext(), aweme, menuVisit); break;
+                    case "save_media": saveMedia(root, holder, aweme, menuVisit); break;
                     case "open_comments": openComments(root, readAid(aweme)); break;
                     case "like":
                         java.util.function.BiConsumer<Activity, String> liking = manualLike;
@@ -1548,7 +1747,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         }));
     }
 
-    private void showMenu(View root, Object holder) {
+    private void showMenu(View root, Object holder, Object aweme) {
         dismissDialog();
         Activity owner = activity(root.getContext());
         if (owner == null || owner != resumed.get()) {
@@ -1556,15 +1755,31 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             return;
         }
         String[] labels = PlaybackBookmarks.enabled() ? QUICK_MENU_LABELS : java.util.Arrays.copyOf(QUICK_MENU_LABELS, 9);
+        String aid = readAid(aweme);
+        long selection = commentSelectionEpoch;
+        AnalyticsActionCapture visit = AnalyticsActionCapture.capture(owner, aid == null ? null : aweme);
         AlertDialog menu = new MiuixDialogBuilder(owner, true).setTitle("快捷菜单")
                 .setItems(labels, (dialog, index) -> {
                     if (index >= 0 && index < labels.length) {
-                        dispatch(QUICK_MENU_ACTIONS[index], holder, root);
+                        String action = QUICK_MENU_ACTIONS[index];
+                        if ("save_media".equals(action) || "copy_text".equals(action)) {
+                            if (dialog != actionDialog || !actionDialog.isShowing() || selection != commentSelectionEpoch
+                                    || !matchesMenuWork(holder, aweme, aid)) return;
+                            dispatch(action, holder, root, visit);
+                        } else dispatch(action, holder, root);
                     }
                 })
                 .setNegativeButton("取消", null).create();
         presentActionDialog(owner, menu);
         com.douai.module.analytics.LocalAnalytics.feature("gesture_menu", "快捷菜单打开");
+    }
+
+    private boolean matchesMenuWork(Object holder, Object originalWork, String originalAid) {
+        try {
+            Object current = awemeAccessor.invoke(holder);
+            String aid = readAid(current);
+            return originalAid == null ? current == originalWork && aid == null : originalAid.equals(aid);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { return false; }
     }
 
     private void showModelPicker(View root) {
@@ -1764,7 +1979,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         if (current != null) current.close();
     }
 
-    private void copyText(Context context, Object aweme) {
+    private void copyText(Context context, Object aweme, AnalyticsActionCapture menuVisit) {
         Object value = DownloadActionHook.jsonValue(aweme, "desc");
         if (!(value instanceof String) || ((String) value).isEmpty()) {
             toast(context, "当前视频没有文案"); return;
@@ -1772,13 +1987,13 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard == null) { toast(context, "剪贴板不可用"); return; }
         clipboard.setPrimaryClip(ClipData.newPlainText("抖音文案", (String) value));
-        com.douai.module.analytics.LocalAnalytics.action(readAid(aweme), "copy_text", "复制作品文案", "manual", "success");
+        recordGestureAction(menuVisit, aweme, "copy_text", "复制作品文案", "success");
         toast(context, "文案已复制");
     }
 
-    private void saveMedia(View root, Object holder, Object aweme) {
+    private void saveMedia(View root, Object holder, Object aweme, AnalyticsActionCapture menuVisit) {
         Context context = root.getContext();
-        com.douai.module.analytics.LocalAnalytics.action(readAid(aweme), "save_media", "手势保存媒体入口", "manual", "entry");
+        recordGestureAction(menuVisit, aweme, "save_media", "手势保存媒体入口", "entry");
         LocalOptions current = options == null ? new LocalOptions(Collections.emptyMap()) : options;
         if (new com.douai.module.config.ThirdPartyDownloadSettings(current).thirdParty) {
             String expectedAid = readAid(aweme);
@@ -1798,6 +2013,11 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 () -> !closed && holder == selectedHolder.get() && root == activeRoot()
                         && java.util.Objects.equals(expectedAid, currentAid()));
         downloadDialog.show();
+    }
+
+    private void recordGestureAction(AnalyticsActionCapture menuVisit, Object aweme, String key, String label, String stage) {
+        if (menuVisit == null) com.douai.module.analytics.LocalAnalytics.action(readAid(aweme), key, label, "manual", stage);
+        else menuVisit.menuAction(key, label, stage);
     }
 
     private void saveDefaultOfficialMedia(Context context, Object aweme, LocalOptions current) {
@@ -2323,6 +2543,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 else if(jumpToken!=0 && jumpLeftOrigin && !isDetail(activity))cancelJump();
                 if (pausedActivity.get() == activity) pausedActivity.clear();
                 resumed = new WeakReference<>(activity);
+                checkSettingsPause();
                 refreshToolbar();
                 applyPersistentSpeed();
             }
@@ -2340,6 +2561,13 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 if(expansion!=null)expansion.suspend();
                 expansionEpoch++;
                 clearSidebarPause();
+                beforeSidebarSettings = null;
+                clearSettingsRestore();
+                SettingsPause hold = settingsPause;
+                if (hold != null && hold.owner == activity) {
+                    hold.resumeAllowed = false;
+                    main.removeCallbacks(settingsPauseReadback);
+                }
                 commentSelectionEpoch++;
                 resumed.clear(); dismissToolbar(); dismissDialog(); dismissViewFinder(); detachSpeedTarget();
             }
@@ -2347,6 +2575,10 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
     @Override public void onActivityDestroyed(Activity activity) {
         onActivityPaused(activity);
+        onMain(() -> {
+            SettingsPause hold = settingsPause;
+            if (hold != null && hold.owner == activity) finishSettingsPause(hold, false);
+        });
         View root = selectedRoot.get();
         if (root != null && activity(root.getContext()) == activity) onMain(this::clearSelected);
     }
@@ -2367,6 +2599,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             cancelJump();
             PlaybackReadingDialog.dismiss();
             clearSidebarPause();bookmarkPlaybackSync=null;
+            beforeSidebarSettings = null;
+            clearSettingsRestore();
+            if (settingsPause != null) finishSettingsPause(settingsPause, false);
             resumed.clear(); pausedActivity.clear(); pausedHolder.clear(); clearSelected();
             main.removeCallbacks(authorSpeedWatch);
             AuthorSpeedRules.listen(null);

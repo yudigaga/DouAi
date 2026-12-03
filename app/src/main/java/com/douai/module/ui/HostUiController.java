@@ -25,6 +25,7 @@ import com.douai.module.config.SidebarSettings;
 import com.douai.module.feature.AiMessageEntryHook;
 
 import java.lang.ref.WeakReference;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 /** Injects the module entry into host settings and displays first-scan progress. */
@@ -44,6 +45,8 @@ public final class HostUiController implements Application.ActivityLifecycleCall
     private Dialog scanDialog;
     private Dialog settingsDialog;
     private ModuleSettingsScreen settingsScreen;
+    private volatile BiFunction<Activity, Boolean, Consumer<Boolean>> settingsPlaybackPause;
+    private Consumer<Boolean> releaseSettingsPlayback;
     private TextView scanTitle;
     private TextView scanDetail;
     private ProgressBar scanProgress;
@@ -135,6 +138,10 @@ public final class HostUiController implements Application.ActivityLifecycleCall
 
     public boolean isSettingsShowing(Activity owner) {
         return !closed && settingsDialog != null && settingsDialog.isShowing() && settingsDialog.getOwnerActivity() == owner;
+    }
+
+    public void setSettingsPlaybackPause(BiFunction<Activity, Boolean, Consumer<Boolean>> pause) {
+        settingsPlaybackPause = pause;
     }
 
     private void attachNativeSettingsEntry(Activity activity) {
@@ -239,20 +246,21 @@ public final class HostUiController implements Application.ActivityLifecycleCall
     private void showSettings(Activity activity, boolean settingsPageOnly, String sidebarEntry) {
         if (closed || activity == null || settingsPageOnly && !isSettingsPage(activity) || resumedActivity.get() != activity
                 || activity.isFinishing() || activity.isDestroyed()) return;
-        if (settingsDialog != null && settingsDialog.isShowing()) {
-            if (sidebarEntry != null && settingsDialog.getOwnerActivity() == activity && settingsScreen != null) {
-                openSidebarEntry(activity, settingsScreen, sidebarEntry);
+        if (settingsDialog != null) {
+            if (settingsDialog.isShowing()) {
+                if (sidebarEntry != null && settingsDialog.getOwnerActivity() == activity && settingsScreen != null) {
+                    openSidebarEntry(activity, settingsScreen, sidebarEntry);
+                }
+                return;
             }
-            return;
+            // Android may deliver the previous dialog's dismissal after the next open request.
+            finishSettings(settingsDialog, true);
         }
         Dialog dialog = new Dialog(activity, ModuleTheme.dialogTheme(activity));
         dialog.setOwnerActivity(activity);
         dialog.setCanceledOnTouchOutside(true);
         ModuleSettingsScreen screen = createSettingsScreen(activity, dialog::dismiss);
-        dialog.setOnDismissListener(ignored -> {
-            screen.close();
-            if (settingsDialog == dialog) { settingsDialog = null; settingsScreen = null; }
-        });
+        dialog.setOnDismissListener(ignored -> finishSettings(dialog, true));
         try {
             dialog.setContentView(screen.createMiuixView());
         } catch (RuntimeException | LinkageError failure) {
@@ -273,15 +281,24 @@ public final class HostUiController implements Application.ActivityLifecycleCall
         }
         settingsDialog = dialog;
         settingsScreen = screen;
+        BiFunction<Activity, Boolean, Consumer<Boolean>> pause = settingsPlaybackPause;
+        if (pause != null) {
+            try { releaseSettingsPlayback = pause.apply(activity, sidebarEntry != null); }
+            catch (RuntimeException | LinkageError failure) {
+                safeLog("Could not pause settings playback: " + failure.getClass().getSimpleName());
+            }
+        }
         try {
             dialog.show();
             screen.bindMiuixBackNavigation(dialog);
             HostDialogBounds.install(activity, dialog, false);
             if (sidebarEntry != null) openSidebarEntry(activity, screen, sidebarEntry);
         } catch (RuntimeException failure) {
-            screen.close();
-            settingsDialog = null;
-            settingsScreen = null;
+            try {
+                if (dialog.isShowing()) dialog.dismiss();
+            } finally {
+                finishSettings(dialog, true);
+            }
             safeLog("Could not show in-host settings page: " + failure.getMessage());
         }
     }
@@ -495,9 +512,34 @@ public final class HostUiController implements Application.ActivityLifecycleCall
 
     private void dismissSettingsDialog() {
         Dialog current = settingsDialog;
+        if (current == null) return;
+        try {
+            finishSettings(current, false);
+        } finally {
+            if (current.isShowing()) current.dismiss();
+        }
+    }
+
+    private void finishSettings(Dialog dialog, boolean allowResume) {
+        if (settingsDialog != dialog) return;
+        ModuleSettingsScreen screen = settingsScreen;
+        Consumer<Boolean> release = releaseSettingsPlayback;
         settingsDialog = null;
         settingsScreen = null;
-        if (current != null && current.isShowing()) current.dismiss();
+        releaseSettingsPlayback = null;
+        try {
+            screen.close();
+        } finally {
+            if (release != null) {
+                Activity owner = dialog.getOwnerActivity();
+                boolean resume = allowResume && !closed && settingsDialog == null && owner != null
+                        && resumedActivity.get() == owner && !owner.isFinishing() && !owner.isDestroyed();
+                try { release.accept(resume); }
+                catch (RuntimeException | LinkageError failure) {
+                    safeLog("Could not release settings playback: " + failure.getClass().getSimpleName());
+                }
+            }
+        }
     }
 
     private int dp(Context context, int value) {

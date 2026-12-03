@@ -50,9 +50,29 @@ public final class PortraitEvidence {
         public final long n;public final Double median,q1,q3;
         public Distribution(long n,Double median,Double q1,Double q3){this.n=n;this.median=median;this.q1=q1;this.q3=q3;}
     }
+    public static final class FamiliarityExclusions {
+        public final long missingWork,notNaturallyEnded,unknownHistory,duplicateWorkDay;
+        /** All candidates on dates with known history coverage, including excluded candidates. */
+        public final long historyCoveredVisits;
+        public FamiliarityExclusions(long missingWork,long notNaturallyEnded,long unknownHistory,long duplicateWorkDay,long historyCoveredVisits){
+            this.missingWork=missingWork;this.notNaturallyEnded=notNaturallyEnded;this.unknownHistory=unknownHistory;
+            this.duplicateWorkDay=duplicateWorkDay;this.historyCoveredVisits=historyCoveredVisits;
+        }
+        long total(){return missingWork+notNaturallyEnded+unknownHistory+duplicateWorkDay;}
+    }
     public static final class Familiarity {
         public final String id,type,source;public final Distribution familiar,unseen;public final long excluded;public final boolean eligible;public final List<String> coverage;
-        public Familiarity(String type,String source,Distribution familiar,Distribution unseen,long excluded,boolean eligible,List<String> coverage){this.id="familiarity:"+type+":"+source;this.type=type;this.source=source;this.familiar=familiar;this.unseen=unseen;this.excluded=excluded;this.eligible=eligible;this.coverage=List.copyOf(coverage);}
+        public final FamiliarityExclusions exclusions;
+        public Familiarity(String type,String source,Distribution familiar,Distribution unseen,long excluded,boolean eligible,List<String> coverage){
+            this(type,source,familiar,unseen,excluded,eligible,coverage,null);
+        }
+        public Familiarity(String type,String source,Distribution familiar,Distribution unseen,FamiliarityExclusions exclusions,boolean eligible,List<String> coverage){
+            this(type,source,familiar,unseen,exclusions.total(),eligible,coverage,exclusions);
+        }
+        private Familiarity(String type,String source,Distribution familiar,Distribution unseen,long excluded,boolean eligible,List<String> coverage,FamiliarityExclusions exclusions){
+            this.id="familiarity:"+type+":"+source;this.type=type;this.source=source;this.familiar=familiar;this.unseen=unseen;
+            this.excluded=excluded;this.eligible=eligible;this.coverage=List.copyOf(coverage);this.exclusions=exclusions;
+        }
     }    public static final class TopicDay {
         public final String date; public final long count; public final Long views; public final Double share;
         public TopicDay(String date,long count,Long views){this.date=date;this.count=count;this.views=views;share=views==null||views<=0?null:(double)count/views;}
@@ -66,11 +86,23 @@ public final class PortraitEvidence {
         public final long numerator,denominator,uniqueWorks; public final int sampleDays; public final Double rate;
         public Group(long n,long total,long works,int days){numerator=n;denominator=total;uniqueWorks=works;sampleDays=days;rate=total==0?null:(double)n/total;}
     }
+    /** OBSERVED is evidence of this manual action and stage somewhere in the window. Completeness is unknown. */
+    public enum ActionCoverage { UNKNOWN, OBSERVED }
     public static final class ActionRate {
         public final String id,topic,action,label,startDate,endDate; public final Group withTopic,withoutTopic;
         public final Double differencePoints; public final boolean eligible; public final List<String> coverage;
+        public final ActionCoverage actionCoverage;
         public ActionRate(String id,String topic,String action,String label,Group withTopic,Group withoutTopic,boolean eligible,List<String> coverage){this(id,topic,action,label,withTopic,withoutTopic,eligible,coverage,"","");}
-        public ActionRate(String id,String topic,String action,String label,Group withTopic,Group withoutTopic,boolean eligible,List<String> coverage,String startDate,String endDate){this.startDate=startDate;this.endDate=endDate;this.id=id;this.topic=topic;this.action=action;this.label=label;this.withTopic=withTopic;this.withoutTopic=withoutTopic;this.eligible=eligible;this.coverage=List.copyOf(coverage);differencePoints=withTopic.rate==null||withoutTopic.rate==null?null:100*(withTopic.rate-withoutTopic.rate);}
+        public ActionRate(String id,String topic,String action,String label,Group withTopic,Group withoutTopic,boolean eligible,List<String> coverage,String startDate,String endDate){
+            this(id,topic,action,label,withTopic,withoutTopic,eligible,coverage,startDate,endDate,
+                    withTopic.numerator>0||withoutTopic.numerator>0?ActionCoverage.OBSERVED:ActionCoverage.UNKNOWN);
+        }
+        public ActionRate(String id,String topic,String action,String label,Group withTopic,Group withoutTopic,boolean eligible,List<String> coverage,String startDate,String endDate,ActionCoverage actionCoverage){
+            this.startDate=startDate;this.endDate=endDate;this.id=id;this.topic=topic;this.action=action;this.label=label;
+            this.withTopic=withTopic;this.withoutTopic=withoutTopic;this.actionCoverage=actionCoverage;
+            this.eligible=eligible && actionCoverage==ActionCoverage.OBSERVED;this.coverage=List.copyOf(coverage);
+            differencePoints=actionCoverage==ActionCoverage.UNKNOWN||withTopic.rate==null||withoutTopic.rate==null?null:100*(withTopic.rate-withoutTopic.rate);
+        }
     }
     public static final class Term {
         public final String type; public final Group previous,current; public final double compositionPoints,withinPoints;
@@ -80,7 +112,19 @@ public final class PortraitEvidence {
         public final String previousStart,previousEnd,currentStart,currentEnd,limitation;
         public final boolean available; public final Group previous,current; public final Double compositionPoints,withinPoints,differencePoints;
         public final List<Term> terms;
-        public Decomposition(String ps,String pe,String cs,String ce,boolean available,Group previous,Group current,Double compositionPoints,Double withinPoints,List<Term> terms,String limitation){previousStart=ps;previousEnd=pe;currentStart=cs;currentEnd=ce;this.available=available;this.previous=previous;this.current=current;this.compositionPoints=compositionPoints;this.withinPoints=withinPoints;differencePoints=previous.rate==null||current.rate==null?null:100*(current.rate-previous.rate);this.terms=List.copyOf(terms);this.limitation=limitation;}
+        public final ActionCoverage previousCoverage,currentCoverage;
+        public Decomposition(String ps,String pe,String cs,String ce,boolean available,Group previous,Group current,Double compositionPoints,Double withinPoints,List<Term> terms,String limitation){
+            this(ps,pe,cs,ce,available,previous,current,compositionPoints,withinPoints,terms,limitation,
+                    previous.numerator>0?ActionCoverage.OBSERVED:ActionCoverage.UNKNOWN,current.numerator>0?ActionCoverage.OBSERVED:ActionCoverage.UNKNOWN);
+        }
+        public Decomposition(String ps,String pe,String cs,String ce,boolean available,Group previous,Group current,Double compositionPoints,Double withinPoints,List<Term> terms,String limitation,ActionCoverage previousCoverage,ActionCoverage currentCoverage){
+            previousStart=ps;previousEnd=pe;currentStart=cs;currentEnd=ce;this.previous=previous;this.current=current;
+            this.previousCoverage=previousCoverage;this.currentCoverage=currentCoverage;
+            boolean observed=previousCoverage==ActionCoverage.OBSERVED && currentCoverage==ActionCoverage.OBSERVED;
+            this.available=available && observed;this.compositionPoints=this.available?compositionPoints:null;this.withinPoints=this.available?withinPoints:null;
+            differencePoints=!observed||previous.rate==null||current.rate==null?null:100*(current.rate-previous.rate);
+            this.terms=List.copyOf(terms);this.limitation=limitation;
+        }
         public static Decomposition empty(String reason){return new Decomposition("","","","",false,new Group(0,0,0,0),new Group(0,0,0,0),null,null,List.of(),reason);}
     }
     public static final class Observation {

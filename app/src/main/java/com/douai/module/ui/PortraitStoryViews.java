@@ -14,12 +14,15 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.douai.module.BuildConfig;
 import com.douai.module.analytics.LocalAnalytics;
 import com.douai.module.analytics.PortraitEvidence;
 import com.douai.module.analytics.PortraitEvidence.*;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Locale;
 import java.util.function.Consumer;
 
@@ -98,6 +101,8 @@ final class PortraitStoryViews {
         }
         for(String limit:data.coverage){if(evidence.length()>0)evidence.append("\n");evidence.append(limit);}
         if(evidence.length()==0)evidence.append("本期没有额外依据。");
+        if(!paper)evidence.append("\n生成报告的模块版本  DouAi ").append(BuildConfig.VERSION_NAME)
+                .append("（").append(BuildConfig.VERSION_CODE).append("）");
         TextView detail=text(section,evidence,13,false,muted);detail.setTag("analytics.story.coverage");return detail;
     }
     /** Only draw a non-topic lead if the chosen observation maps back to its own series. */
@@ -105,10 +110,10 @@ final class PortraitStoryViews {
         for(ActionRate r:data.actionRates)if(r.id.equals(observation.parentMetricId)){
             for(int i=0;i<2;i++){
                 Group g=i==0?r.withTopic:r.withoutTopic;int color=i==0?accent:fg;
-                text(cover,(i==0?"有此话题":"其他已识别话题")+"   "+group(g),15,true,color);
-                if(g.rate!=null)mark(cover,0,g.rate,null,0,1,color,false);
+                text(cover,(i==0?"有此话题":"其他已识别话题")+"   "+group(g,r.actionCoverage),15,true,color);
+                if(r.actionCoverage==ActionCoverage.OBSERVED && g.rate!=null)mark(cover,0,g.rate,null,0,1,color,false);
             }
-            if(r.withTopic.rate!=null || r.withoutTopic.rate!=null)axis(cover,"0%","100%",soft);
+            if(r.actionCoverage==ActionCoverage.OBSERVED && (r.withTopic.rate!=null || r.withoutTopic.rate!=null))axis(cover,"0%","100%",soft);
             text(cover,range(observation.startDate,observation.endDate),13,false,soft);
             return true;
         }
@@ -201,18 +206,14 @@ final class PortraitStoryViews {
                 if(lead==null || (r.eligible && !lead.eligible) || (r.eligible==lead.eligible && positives(r)>positives(lead)))lead=r;
             }
             if(lead!=null)rate(section,lead);
-            else note(section,"保留片段中没有记录到这些操作。");
-            ActionRate featured=lead;
-            int count=data.actionRates.size()-(lead==null?0:1);
-            if(count>0){
-                Consumer<LinearLayout> summaries=area->{
-                    LinkedHashSet<String> limits=new LinkedHashSet<>();
-                    for(ActionRate r:data.actionRates)if(r!=featured){compactRate(area,r);limits.addAll(r.coverage);}
-                    for(String limit:limits)note(area,limit);
-                };
-                if(count==1 && lead==null)summaries.accept(section);
-                else remaining(section,"其余操作对照 · "+count+" 组",summaries);
+            Map<String,List<ActionRate>> byAction=new LinkedHashMap<>();
+            for(ActionRate row:data.actionRates)byAction.computeIfAbsent(row.action,ignored->new ArrayList<>()).add(row);
+            List<ActionRate> other=new ArrayList<>();
+            for(List<ActionRate> rows:byAction.values()){
+                if(rows.stream().noneMatch(row->positives(row)>0))zeroAction(section,rows);
+                else for(ActionRate row:rows)if(row!=lead)other.add(row);
             }
+            if(!other.isEmpty())remaining(section,"其余操作对照 · "+other.size()+" 组",area->rateDetails(area,other));
         }
         if(!data.flowStages.isEmpty() || !data.flowPaths.isEmpty())flow(section);
         if(!data.familiarity.isEmpty()){
@@ -226,34 +227,63 @@ final class PortraitStoryViews {
             if(data.familiarity.size()>1)remaining(section,"其他停留对照 · "+(data.familiarity.size()-1)+" 组",more->{
                 for(Familiarity f:data.familiarity)if(f!=featured){
                     text(more,typeName(f.type)+" · "+sourceName(f.source),15,true,ink);
-                    note(more,"近期遇见："+distribution(f.familiar)+"\n没有保留相遇记录："+distribution(f.unseen)+"\n排除 "+f.excluded+" 个片段。"+(f.eligible?"":"样本或历史不足。"));
+                    note(more,"近期遇见："+distribution(f.familiar)+"\n没有保留相遇记录："+distribution(f.unseen)+"\n"+exclusions(f)+(f.eligible?"":" 样本或历史不足。"));
                 }
             });
         }
         host.analysis(section,"features");
     }
     private static long positives(ActionRate r){return r.withTopic.numerator+r.withoutTopic.numerator;}
+
+    private void zeroAction(LinearLayout section,List<ActionRate> rows){
+        ActionRate first=rows.get(0);
+        long denominator=first.withTopic.denominator+first.withoutTopic.denominator;
+        // Each topic partitions the same tagged visits; adding denominators would count them repeatedly.
+        boolean sameSample=rows.stream().allMatch(r->r.withTopic.denominator+r.withoutTopic.denominator==denominator);
+        String sample=sameSample && denominator>0?"（"+denominator+" 段有已识别话题的记录）":"";
+        String status;
+        if(sameSample && denominator==0)status="无可用片段，比例未知。";
+        else if(first.actionCoverage==ActionCoverage.UNKNOWN)status="未记录到此动作，动作覆盖未知。";
+        else status="已观察到此动作，其中能关联到这些话题的记录为 0 段。";
+        note(section,actionLabel(first)+" · "+rows.size()+" 组话题对照"+sample+"。"+status);
+        if(!paper)remaining(section,"查看"+actionLabel(first)+"的原始计数",area->rateDetails(area,rows));
+    }
+
+    private void rateDetails(LinearLayout area,List<ActionRate> rows){
+        LinkedHashSet<String> limits=new LinkedHashSet<>();
+        for(ActionRate row:rows){compactRate(area,row);limits.addAll(row.coverage);}
+        for(String limit:limits)note(area,limit);
+    }
+
+    private static String actionLabel(ActionRate row){
+        return switch(row.action){
+            case "copy_text:success" -> "模块复制作品文案";
+            case "save_media:entry" -> "模块保存媒体入口";
+            default -> row.label;
+        };
+    }
+
     private void compactRate(LinearLayout g,ActionRate r){
-        text(g,r.topic+" · "+r.label,15,true,ink);
-        note(g,"有此话题 "+group(r.withTopic)+" · "+r.withTopic.uniqueWorks+" 部 / "+r.withTopic.sampleDays+" 天\n其他已识别话题 "+group(r.withoutTopic)+" · "+r.withoutTopic.uniqueWorks+" 部 / "+r.withoutTopic.sampleDays+" 天");
+        text(g,r.topic+" · "+actionLabel(r),15,true,ink);
+        note(g,"有此话题 "+group(r.withTopic,r.actionCoverage)+" · "+r.withTopic.uniqueWorks+" 部 / "+r.withTopic.sampleDays+" 天\n其他已识别话题 "+group(r.withoutTopic,r.actionCoverage)+" · "+r.withoutTopic.uniqueWorks+" 部 / "+r.withoutTopic.sampleDays+" 天");
         if(r.eligible && r.differencePoints!=null)note(g,"相差 "+points(r.differencePoints));
         if(!r.startDate.isEmpty() && (!r.startDate.equals(data.detailStartDate)||!r.endDate.equals(data.detailEndDate)))dates(g,r.startDate,r.endDate);
     }
     private void rate(LinearLayout section,ActionRate r){
         LinearLayout g=block(section);
-        title(g,r.topic+" · "+r.label);
+        title(g,r.topic+" · "+actionLabel(r));
         if(!r.startDate.isEmpty() && (!r.startDate.equals(data.detailStartDate)||!r.endDate.equals(data.detailEndDate)))dates(g,r.startDate,r.endDate);
-        actionGroup(g,"有此话题",r.withTopic,orange);
-        actionGroup(g,"其他已识别话题",r.withoutTopic,blue);
-        if(r.withTopic.rate!=null || r.withoutTopic.rate!=null)axis(g,"0%","100%");
+        actionGroup(g,"有此话题",r.withTopic,r.actionCoverage,orange);
+        actionGroup(g,"其他已识别话题",r.withoutTopic,r.actionCoverage,blue);
+        if(r.actionCoverage==ActionCoverage.OBSERVED && (r.withTopic.rate!=null || r.withoutTopic.rate!=null))axis(g,"0%","100%");
         if(r.eligible && r.differencePoints!=null)text(g,"相差 "+points(r.differencePoints),18,true,ink);
         else note(g,"样本或覆盖不足，只列出已记录的片段。");
         note(g,"有此话题 "+r.withTopic.uniqueWorks+" 部作品 / "+r.withTopic.sampleDays+" 天；对照 "+r.withoutTopic.uniqueWorks+" 部作品 / "+r.withoutTopic.sampleDays+" 天");
         if(!r.coverage.isEmpty())note(g,String.join("\n",r.coverage));
     }
-    private void actionGroup(LinearLayout g,String name,Group item,int color){
-        text(g,name+"   "+group(item),15,true,color);
-        if(item.rate!=null)mark(g,0,item.rate,null,0,1,color,false);
+    private void actionGroup(LinearLayout g,String name,Group item,ActionCoverage coverage,int color){
+        text(g,name+"   "+group(item,coverage),15,true,color);
+        if(coverage==ActionCoverage.OBSERVED && item.rate!=null)mark(g,0,item.rate,null,0,1,color,false);
     }
     private void flow(LinearLayout section){
         subhead(section,"刷到之后，继续探索");
@@ -276,7 +306,7 @@ final class PortraitStoryViews {
                 for(FlowPath edge:paths.subList(3,paths.size()))note(area,pathLabel(edge));
             });
         }
-        note(section,"同一会话可经过多个阶段，不能相加。没有曝光分母，不计算转化率。");
+        note(section,"AI 按单轮请求计数，同一轮可经过多个阶段。界面派发记录的是卡片或推荐问题交给界面，实际曝光次数未知。");
     }
     private static String pathLabel(FlowPath edge){return stageName(edge.from)+" → "+stageName(edge.to)+"   "+edge.sessions+" 个会话";}
     private static String distribution(Distribution d){return d.n==0?"无可用样本":d.n+" 个作品日，中位 "+seconds(d.median)+"，中间一半 "+seconds(d.q1)+" — "+seconds(d.q3);}
@@ -287,7 +317,7 @@ final class PortraitStoryViews {
         dist(g,"近 28 天遇见过",f.familiar,max,orange);dist(g,"没有保留的相遇记录",f.unseen,max,blue);
         if(max>0){axis(g,"0 秒",seconds(max));note(g,"粗线：中间一半样本；圆点：中位数。");}
         if(!f.eligible)note(g,"样本或历史不足，不比较停留差异。");
-        note(g,"排除 "+f.excluded+" 个片段。可见停留不等于完播。");
+        note(g,exclusions(f)+" 可见停留不等于完播。");
         for(String limit:f.coverage)note(g,limit);
     }
     private void dist(LinearLayout g,String label,Distribution d,double max,int color){
@@ -300,9 +330,9 @@ final class PortraitStoryViews {
     void changes(LinearLayout section){
         Decomposition d=data.decomposition;
         if(!d.previousStart.isEmpty()){
-            title(section,"保存入口记录率");
-            note(section,"前期 "+range(d.previousStart,d.previousEnd)+"   "+group(d.previous));
-            note(section,"本期 "+range(d.currentStart,d.currentEnd)+"   "+group(d.current));
+            title(section,"模块保存媒体入口记录率");
+            note(section,"前期 "+range(d.previousStart,d.previousEnd)+"   "+group(d.previous,d.previousCoverage));
+            note(section,"本期 "+range(d.currentStart,d.currentEnd)+"   "+group(d.current,d.currentCoverage));
         }
         if(d.available && d.differencePoints!=null && d.compositionPoints!=null && d.withinPoints!=null){
             LinearLayout g=block(section);
@@ -345,7 +375,10 @@ final class PortraitStoryViews {
         LinearLayout row=new LinearLayout(context);parent.addView(row,new LinearLayout.LayoutParams(-1,-2));
         for(int i=0;i<2;i++){TextView label=new TextView(context);label.setText(i==0?a:b);label.setTextColor(color);label.setTextSize(12);label.setGravity(i==0?Gravity.START:Gravity.END);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));ModuleTheme.preserveColors(label);}
     }
-    private static String typeName(String s){return s.matches("[a-z_]+")?LocalAnalytics.typeLabel(s):s;}
+    private static String typeName(String s){
+        if("other".equals(s)||"unknown".equals(s))return "未识别作品类型";
+        return s.matches("[a-z_]+")?LocalAnalytics.typeLabel(s):s;
+    }
     private static String sourceName(String s){switch(s){case "manual":return "手动到达";case "automatic":return "自动到达";case "system":return "系统到达";case "unknown":case "":return "来源未知";default:return s;}}
     private static String kindName(String s){switch(s){case "ai":return "继续探索";case "download":return "下载过程";case "playback":return "播放状态";case "speed":return "播放速度";case "backward":return "主动回划";default:return "其他操作";}}
     private static String stageName(String s){
@@ -355,7 +388,23 @@ final class PortraitStoryViews {
     static String points(double v){return (v>0?"+":v<0?"−":"")+String.format(Locale.ROOT,"%.1f",Math.abs(v))+" 个百分点";}
     private static String seconds(Double ms){return ms==null?"未知":String.format(Locale.ROOT,"%.1f 秒",ms/1000);}
     private static String percent(double n){return String.format(Locale.ROOT,"%.1f%%",n*100);}
-    private static String group(Group g){return g.rate==null?"无可用片段，比例未知":g.numerator+"/"+g.denominator+" 段 · "+percent(g.rate);}
+    private static String group(Group g,ActionCoverage coverage){
+        if(g.denominator==0)return "无可用片段，比例未知";
+        String counts=g.numerator+"/"+g.denominator+" 段";
+        return coverage==ActionCoverage.UNKNOWN?counts+"（动作覆盖未知）":counts+" · "+percent(g.rate);
+    }
+    private static String exclusions(Familiarity f){
+        String total="排除 "+f.excluded+" 个片段。";
+        FamiliarityExclusions detail=f.exclusions;
+        if(detail==null)return total;
+        List<String> reasons=new ArrayList<>();
+        if(detail.missingWork>0)reasons.add("缺少作品标识 "+detail.missingWork);
+        if(detail.notNaturallyEnded>0)reasons.add("未自然结束 "+detail.notNaturallyEnded);
+        if(detail.unknownHistory>0)reasons.add("历史覆盖未知 "+detail.unknownHistory);
+        if(detail.duplicateWorkDay>0)reasons.add("同作品同日重复 "+detail.duplicateWorkDay);
+        return total+(reasons.isEmpty()?"":String.join("、",reasons)+"。")
+                +" 本组候选片段中，"+detail.historyCoveredVisits+" 段的所在日期具备完整历史覆盖。";
+    }
     private static String range(String a,String b){return a.equals(b)?a:a+" — "+b;}
     private void dates(LinearLayout g,String a,String b){if(!a.isEmpty() && !b.isEmpty() && a.compareTo(b)<=0)note(g,"明细范围  "+range(a,b));else note(g,"此范围没有可用明细日期。");}
     private void note(LinearLayout parent,String s){if(!s.isEmpty())text(parent,s,13,false,muted);}

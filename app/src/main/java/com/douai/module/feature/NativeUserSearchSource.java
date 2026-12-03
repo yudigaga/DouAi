@@ -1,6 +1,7 @@
 package com.douai.module.feature;
 
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.HostCandidate;
 import java.lang.annotation.Annotation;
@@ -19,6 +20,7 @@ import java.util.function.BooleanSupplier;
 /** Reflects the reviewed native global user-search API. */
 final class NativeUserSearchSource implements NativeUserSearch.Source {
     interface TypeResolver { Class<?> resolve(String name) throws ClassNotFoundException; }
+    private interface RequestFactory { Object create(String keyword) throws ReflectiveOperationException; }
     private static final String ROOT = "com.ss.android.ugc.aweme.";
     private static final String ENDPOINT = "/aweme/v1/discover/search/";
     private final TypeResolver types;
@@ -51,7 +53,7 @@ final class NativeUserSearchSource implements NativeUserSearch.Source {
             checkCurrent(current);
             stage = "build_parameters";
             stage(stage, cursor);
-            Object request = nativeApi.constructor.newInstance(keyword);
+            Object request = nativeApi.requestFactory.create(keyword);
             nativeApi.setCount.invoke(request, 10);
             nativeApi.setSearchId.invoke(request, continuation);
             Map<String, String> extras = new LinkedHashMap<>();
@@ -188,8 +190,36 @@ final class NativeUserSearchSource implements NativeUserSearch.Source {
 
     private static IllegalStateException changed() { return new IllegalStateException("Native user search contract changed"); }
 
+    private RequestFactory resolveRequestFactory(Class<?> base) throws ReflectiveOperationException {
+        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) {
+            Class<?> request = types.resolve(ROOT + "search.op.standard.SearchUserListRequest");
+            if (request.getSuperclass() != base) throw changed();
+            Constructor<?> constructor = request.getConstructor(String.class);
+            return keyword -> constructor.newInstance(keyword);
+        }
+        String modules = ROOT + "discover.ui.feedcontainer.modules.page.module.";
+        Class<?> factory = types.resolve(modules + "request.UserRequestParamsFactory");
+        Class<?> module = types.resolve(modules + "request.UserRequestParamsModule");
+        Class<?> defaultRequest = types.resolve(ROOT + "discover.model.request.DefaultCachalotSearchRequest");
+        Class<?> userRequest = types.resolve(ROOT + "discover.model.request.SearchCachalotUserListRequest");
+        if (defaultRequest.getSuperclass() != base || userRequest.getSuperclass() != defaultRequest) throw changed();
+        Method instance = factory.getMethod("LIZ");
+        if (!Modifier.isStatic(instance.getModifiers()) || instance.getReturnType() != factory) throw changed();
+        Method createModule = method(factory, "create", types.resolve(modules + "IModule"), Object.class);
+        Object userModule = createModule.invoke(instance.invoke(null), (Object) null);
+        if (!module.isInstance(userModule)) throw changed();
+        Method build = method(module, "LLLLZLLIL", defaultRequest, String.class);
+        Method niceType = method(base, "LJIJJLI", void.class, String.class);
+        return keyword -> {
+            Object request = build.invoke(userModule, keyword);
+            if (!userRequest.isInstance(request)) throw changed();
+            niceType.invoke(request, "user");
+            return request;
+        };
+    }
+
     private final class Api {
-        final Constructor<?> constructor;
+        final RequestFactory requestFactory;
         final Class<?> observable, wrapper, user;
         final Method setCount, setSearchId, values, dynamic, search, timeout, blockingFirst, fromJson;
         final Field extras;
@@ -198,9 +228,7 @@ final class NativeUserSearchSource implements NativeUserSearch.Source {
 
         Api() throws Exception {
             Class<?> base = types.resolve(ROOT + "search.op.standard.AbstractSearchRequest");
-            Class<?> request = types.resolve(ROOT + "search.op.standard.SearchUserListRequest");
-            if (request.getSuperclass() != base) throw changed();
-            constructor = request.getConstructor(String.class);
+            requestFactory = resolveRequestFactory(base);
             setCount = method(base, "LJIILJJIL", void.class, int.class);
             setSearchId = method(base, "LJJII", void.class, String.class);
             values = method(base, "LJJIIZ", Map.class);

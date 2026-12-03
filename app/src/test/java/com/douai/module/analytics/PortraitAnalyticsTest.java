@@ -54,6 +54,10 @@ public class PortraitAnalyticsTest {
         assertEquals(30, p.topicOccurrences);
         assertEquals(15, PortraitMetrics.total(p.authorPareto));
         assertEquals(30, PortraitMetrics.total(p.topicTiles));
+        assertEquals(8, p.topicTail.size());
+        assertEquals(7, p.authorTail.size());
+        assertEquals(p.topicTiles.get(8).count, PortraitMetrics.total(p.topicTail));
+        assertEquals(p.authorPareto.get(8).count, PortraitMetrics.total(p.authorTail));
         assertEquals(9, p.topicTiles.size());
         assertEquals(1, p.authorDiversity, 1e-10);
         assertEquals(.5, p.topTopicShare, 1e-10);

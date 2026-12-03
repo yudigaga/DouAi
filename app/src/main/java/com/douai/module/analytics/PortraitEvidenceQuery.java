@@ -153,27 +153,44 @@ final class PortraitEvidenceQuery {
                 if(w!=null)history[w]|=1L<<offsets.get(c.getString(1));
             }
         }
-        Map<String,List<Double>> familiar=new TreeMap<>(),unseen=new TreeMap<>();Map<String,Long> excluded=new HashMap<>();
-        Map<String,BitSet> sampleWorks=new HashMap<>(),sampleDays=new HashMap<>();
+        Map<String,FamiliaritySamples> groups=new TreeMap<>();
         for(Row row:samples.rows){
             if(row.day.compareTo(range[0])<0)continue;
             String key=row.type+"\n"+row.source;
-            familiar.computeIfAbsent(key,k->new ArrayList<>());unseen.computeIfAbsent(key,k->new ArrayList<>());
+            FamiliaritySamples group=groups.computeIfAbsent(key,k->new FamiliaritySamples());
             int offset=offsets.get(row.day),w=row.workIndex;
             long bit=1L<<offset;
-            if(w<0||!row.natural||!Boolean.TRUE.equals(dayCoverage.get(row.day))||(chosen[w]&bit)!=0){
-                excluded.merge(key,1L,Long::sum);continue;
-            }
+            boolean covered=Boolean.TRUE.equals(dayCoverage.get(row.day));
+            if(covered)group.historyCoveredVisits++;
+            if(w<0){group.missingWork++;continue;}
+            if(!row.natural){group.notNaturallyEnded++;continue;}
+            if(!covered){group.unknownHistory++;continue;}
+            if((chosen[w]&bit)!=0){group.duplicateWorkDay++;continue;}
             chosen[w]|=bit;
             boolean seen=(history[w]&(((1L<<28)-1)<<(offset-28)))!=0;
-            (seen?familiar:unseen).get(key).add((double)row.visible);
-            String sampleKey=key+"\n"+seen;
-            sampleWorks.computeIfAbsent(sampleKey,k->new BitSet()).set(w);
-            sampleDays.computeIfAbsent(sampleKey,k->new BitSet()).set(offset);
+            (seen?group.familiar:group.unseen).add((double)row.visible);
+            (seen?group.familiarWorks:group.unseenWorks).set(w);
+            (seen?group.familiarDays:group.unseenDays).set(offset);
         }
         List<PortraitEvidence.Familiarity> result=new ArrayList<>();
-        for(String key:familiar.keySet()){String[] parts=key.split("\n",2);PortraitEvidence.Distribution a=distribution(familiar.get(key)),b=distribution(unseen.get(key));boolean eligible=a.n>=PortraitEvidence.MIN_GROUP_VISITS&&b.n>=PortraitEvidence.MIN_GROUP_VISITS&&sampleWorks.getOrDefault(key+"\ntrue",new BitSet()).cardinality()>=PortraitEvidence.MIN_GROUP_WORKS&&sampleWorks.getOrDefault(key+"\nfalse",new BitSet()).cardinality()>=PortraitEvidence.MIN_GROUP_WORKS&&sampleDays.getOrDefault(key+"\ntrue",new BitSet()).cardinality()>=PortraitEvidence.MIN_GROUP_DAYS&&sampleDays.getOrDefault(key+"\nfalse",new BitSet()).cardinality()>=PortraitEvidence.MIN_GROUP_DAYS&&!parts[1].equals("unknown")&&!parts[1].isEmpty();result.add(new PortraitEvidence.Familiarity(parts[0],parts[1],a,b,excluded.getOrDefault(key,0L),eligible,List.of("按此前28天的作品记录分组；同一作品在同一天只取首次因切换作品而自然结束的可见片段。","可见毫秒不是完播率；未结束、恢复合成结束、覆盖未知及重复片段均排除。")));}
+        for(Map.Entry<String,FamiliaritySamples> entry:groups.entrySet()){
+            String[] parts=entry.getKey().split("\n",2);
+            FamiliaritySamples group=entry.getValue();
+            boolean eligible=!parts[1].equals("unknown")&&!parts[1].isEmpty()
+                    &&group.familiar.size()>=PortraitEvidence.MIN_GROUP_VISITS&&group.unseen.size()>=PortraitEvidence.MIN_GROUP_VISITS
+                    &&group.familiarWorks.cardinality()>=PortraitEvidence.MIN_GROUP_WORKS&&group.unseenWorks.cardinality()>=PortraitEvidence.MIN_GROUP_WORKS
+                    &&group.familiarDays.cardinality()>=PortraitEvidence.MIN_GROUP_DAYS&&group.unseenDays.cardinality()>=PortraitEvidence.MIN_GROUP_DAYS;
+            var exclusions=new PortraitEvidence.FamiliarityExclusions(group.missingWork,group.notNaturallyEnded,group.unknownHistory,
+                    group.duplicateWorkDay,group.historyCoveredVisits);
+            result.add(new PortraitEvidence.Familiarity(parts[0],parts[1],distribution(group.familiar),distribution(group.unseen),exclusions,eligible,
+                    List.of("按此前28天的作品记录分组；同一作品在同一天只取首次因切换作品而自然结束的可见片段。","可见毫秒不是完播率；未结束、恢复合成结束、覆盖未知及重复片段均排除。")));
+        }
         return result;
+    }
+    private static final class FamiliaritySamples {
+        final List<Double> familiar=new ArrayList<>(),unseen=new ArrayList<>();
+        final BitSet familiarWorks=new BitSet(),unseenWorks=new BitSet(),familiarDays=new BitSet(),unseenDays=new BitSet();
+        long missingWork,notNaturallyEnded,unknownHistory,duplicateWorkDay,historyCoveredVisits;
     }
     // Fold collection transitions into at most 30 history windows. An event exactly
     // at the left edge establishes the initial state; a later disable is always a gap.
@@ -249,6 +266,7 @@ final class PortraitEvidenceQuery {
         final List<Row> rows=new ArrayList<>();
         final Map<String,Row> byToken=new HashMap<>();
         final Map<String,Integer> works=new HashMap<>();
+        final Map<String,NavigableSet<String>> actionDays=new HashMap<>();
         final boolean hasVisitMetadata;
         Samples(SQLiteDatabase db,LocalDate start,LocalDate end){
             String[] range={start.toString(),end.toString()};
@@ -272,13 +290,24 @@ final class PortraitEvidenceQuery {
                     if(token!=null&&!token.isEmpty()){r.linkable=true;byToken.put(token,r);}
                 }
             }
-            // A segment can have several identical events; membership in each numerator is boolean.
-            try(Cursor c=db.rawQuery("SELECT a.token,a.feature FROM visits v JOIN actions a ON a.token=v.token WHERE v.day BETWEEN ? AND ? AND a.source='manual' AND ((a.feature='save_media' AND a.stage='entry') OR (a.feature='copy_text' AND a.stage='success'))",range)){
+            // Linked events belong to the visit day; unlinked events establish observation only, on their own day.
+            String filter=" AND a.source='manual' AND ((a.feature='save_media' AND a.stage='entry') OR (a.feature='copy_text' AND a.stage='success'))";
+            String actions="SELECT a.token,a.feature,v.day FROM visits v JOIN actions a ON a.token=v.token WHERE v.day BETWEEN ? AND ?"+filter
+                    +" UNION ALL SELECT NULL,a.feature,a.day FROM actions a WHERE a.day BETWEEN ? AND ?"+filter
+                    +" AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.token=a.token) GROUP BY a.feature,a.day";
+            try(Cursor c=db.rawQuery(actions,new String[]{range[0],range[1],range[0],range[1]})){
                 while(c.moveToNext()){
+                    boolean saved="save_media".equals(c.getString(1));
+                    actionDays.computeIfAbsent(saved?ACTIONS[0]:ACTIONS[1],key->new TreeSet<>()).add(c.getString(2));
                     Row r=byToken.get(c.getString(0));if(r==null)continue;
-                    if("save_media".equals(c.getString(1)))r.saved=true;else r.copied=true;
+                    if(saved)r.saved=true;else r.copied=true;
                 }
             }
+        }
+        PortraitEvidence.ActionCoverage actionCoverage(String action,String from,String until){
+            NavigableSet<String> days=actionDays.get(action);
+            String first=days==null?null:days.ceiling(from);
+            return first!=null&&first.compareTo(until)<=0?PortraitEvidence.ActionCoverage.OBSERVED:PortraitEvidence.ActionCoverage.UNKNOWN;
         }
         List<PortraitEvidence.ActionRate> actionRates(SQLiteDatabase db,String[] range,boolean covered,List<String> limits){
             Map<String,List<Row>> tags=new HashMap<>();
@@ -300,7 +329,7 @@ final class PortraitEvidenceQuery {
                     PortraitEvidence.Group a=yes.group(i),b=no.group(i);
                     boolean eligible=adequate(a)&&adequate(b)&&a.numerator+b.numerator>=PortraitEvidence.MIN_POSITIVES&&covered;
                     result.add(new PortraitEvidence.ActionRate("action:"+topic+":"+ACTIONS[i],topic,ACTIONS[i],
-                            i==0?"保存入口":"复制成功",a,b,eligible,limits,range[0],range[1]));
+                            i==0?"保存入口":"复制成功",a,b,eligible,limits,range[0],range[1],actionCoverage(ACTIONS[i],range[0],range[1])));
                 }
             }
             return result;
@@ -355,8 +384,12 @@ final class PortraitEvidenceQuery {
         boolean enough=adequate(oldTotal.group())&&adequate(newTotal.group())&&oldTotal.saved+newTotal.saved>=PortraitEvidence.MIN_POSITIVES;
         boolean retained=retained(db,first);
         boolean loss=gaps.affectsActions(first,last);
-        boolean available=common&&!loss&&complete&&enough&&retained;
-        String limitation=!common?"两期作品类型缺少共同支持，仅显示原始计数。":loss?"此比较窗可能缺少被队列拒绝的记录，仅并列保留样本。":!complete?"无法确认比较起点采集状态或期间关闭过采集，仅并列保留样本。":!retained?"明细保留水位未知或比较窗包含已裁剪记录，仅并列样本。":!enough?"两期保留样本未达到比较门槛，仅并列计数。":"仅对保留片段作描述性分解；历史完整性未知，不代表因果归因。";
-        return new PortraitEvidence.Decomposition(first.toString(),mid.minusDays(1).toString(),mid.toString(),last.toString(),available,oldTotal.group(),newTotal.group(),available?composition:null,available?within:null,terms,limitation);
+        String previousEnd=mid.minusDays(1).toString();
+        var previousCoverage=samples.actionCoverage(ACTIONS[0],since,previousEnd);
+        var currentCoverage=samples.actionCoverage(ACTIONS[0],split,through);
+        boolean observed=previousCoverage==PortraitEvidence.ActionCoverage.OBSERVED&&currentCoverage==PortraitEvidence.ActionCoverage.OBSERVED;
+        boolean available=common&&!loss&&complete&&enough&&retained&&observed;
+        String limitation=!common?"两期作品类型缺少共同支持，仅显示原始计数。":loss?"此比较窗可能缺少被队列拒绝的记录，仅并列保留样本。":!complete?"无法确认比较起点采集状态或期间关闭过采集，仅并列保留样本。":!retained?"明细保留水位未知或比较窗包含已裁剪记录，仅并列样本。":!observed?"至少一期缺少保存入口的采集证据，仅并列保留计数。":!enough?"两期保留样本未达到比较门槛，仅并列计数。":"仅对保留片段作描述性分解；历史完整性未知，不代表因果归因。";
+        return new PortraitEvidence.Decomposition(since,previousEnd,split,through,available,oldTotal.group(),newTotal.group(),available?composition:null,available?within:null,terms,limitation,previousCoverage,currentCoverage);
     }
 }

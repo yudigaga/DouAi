@@ -27,7 +27,7 @@ public final class HostAdaptation {
             "98d04bab47391942113cd56b8d187bb2ec27b083126a3b83c349b6bf9923ae55", modernFeedResources());
     public static final Profile PROFILE_413 = new Profile("41.3.0", 410301L, 41309900L,
             "douyin-host-rules-41.3.0.tsv",
-            "742c0e6ad50318e356e3f102a17b031984ad3bd0688ed84fce771138feb579c3", Douyin413FeedResources.NAMES);
+            "16887f8407b2a4af039395dc959cf2d2798072e32450d24aa821243e641efd54", Douyin413FeedResources.NAMES);
     private static final Profile[] PROFILES = {PROFILE_406, PROFILE_408, PROFILE_410, PROFILE_413};
     private static volatile Profile currentProfile;
 
