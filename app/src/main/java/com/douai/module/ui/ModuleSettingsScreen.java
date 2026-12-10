@@ -34,6 +34,8 @@ import com.douai.module.config.FeatureSettings;
 import com.douai.module.config.ConfigurationCatalog;
 import com.douai.module.config.SettingsStore;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.config.VideoCropSettings;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.config.LiquidGlassSettings;
 import com.douai.module.config.HomeUiCustomizationSettings;
 import com.douai.module.config.CommentAiSettings;
@@ -594,7 +596,7 @@ public final class ModuleSettingsScreen {
                 addThemeSettings();
                 addLocalSwitch("悬浮条", "", "toolbar_enabled");
                 addLocalSwitch("隐藏拍摄+号图标", "", "hide_camera_plus");
-                addLocalSwitch("隐藏上下黑边", "", "hide_video_black_edges");
+                addVideoCropSettings();
                 addLocalSwitch("禁用双击点赞", "", "disable_double_tap_like");
                 addLocalSwitch("不允许系统跳过已隐藏视频", "", "prevent_skip_hidden");
                 addLocalSwitch("不允许中途插入视频", "", "prevent_insert_video");
@@ -1112,6 +1114,40 @@ public final class ModuleSettingsScreen {
     private void addLocalSwitch(String title, String summary, String key) {
         addSwitch(title, summary, repository.getBoolean(key, false), true,
                 value -> repository.putBoolean(key, value));
+    }
+
+    private void addVideoCropSettings() {
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (profile != HostAdaptation.PROFILE_410 && profile != HostAdaptation.PROFILE_413) {
+            addLocalSwitch("隐藏上下黑边", "", VideoCropSettings.ENABLED);
+            return;
+        }
+        addDependentSwitch("隐藏上下黑边", "", repository.getBoolean(VideoCropSettings.ENABLED, false),
+                value -> repository.putBoolean(VideoCropSettings.ENABLED, value),
+                () -> addOption("视频裁剪设置", "", null, true, this::showVideoCropSettings));
+    }
+
+    private void showVideoCropSettings() {
+        LinearLayout previous = content;
+        LinearLayout panel = form();
+        content = panel;
+        try {
+            content.addView(text("按原视频宽高区分方向，方形归入竖屏。百分比为单侧裁剪量，选“不裁剪”可关闭该方向的画面裁剪。", 13, MUTED, false),
+                    matchWrap());
+            addCropDirection("竖屏视频", VideoCropSettings.PORTRAIT_MODE);
+            addCropDirection("横屏视频", VideoCropSettings.LANDSCAPE_MODE);
+        } finally {
+            content = previous;
+        }
+        showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null).setTitle("视频裁剪设置")
+                .setView(scrolling(panel)).setNegativeButton("返回", null).create());
+    }
+
+    private void addCropDirection(String title, String key) {
+        String[] modes = {VideoCropSettings.Mode.OFF.id, VideoCropSettings.Mode.AUTO.id,
+                VideoCropSettings.Mode.CROP_10.id, VideoCropSettings.Mode.CROP_12_5.id};
+        addChoiceOption(title, key, new String[]{"不裁剪", "自适应", "10%", "12.5%"}, modes, VideoCropSettings.Mode.AUTO.id,
+                null, value -> VideoCropSettings.Mode.read(value).id);
     }
 
     private void addDependentSwitch(String title, String summary, boolean checked,

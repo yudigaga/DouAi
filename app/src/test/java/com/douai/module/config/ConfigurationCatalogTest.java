@@ -19,6 +19,18 @@ public final class ConfigurationCatalogTest {
         assertTrue(changed.affects(HOST_BEHAVIOR));
     }
 
+    @Test public void videoCropSettingsTransferAndRefreshHostBehaviorOnly() {
+        for (String direction : new String[]{"portrait", "landscape"}) {
+            String mode = "video_crop_" + direction + "_mode";
+            assertEquals("string", ConfigKeys.TYPES.get(mode));
+            assertEquals("auto", ConfigurationCatalog.settings().get(mode).defaultValue);
+            assertConsumers(mode, EnumSet.of(HOST_BEHAVIOR));
+            assertTrue(ConfigurationChanges.between(Map.of(mode, "off"), Map.of(mode, "12.5"))
+                    .affects(HOST_BEHAVIOR));
+            assertThrows(IllegalArgumentException.class, () -> ConfigKeys.validate(mode, "20"));
+        }
+    }
+
     @Test public void expansionAutomaticSettingsDefaultOffAndRefreshOnlyTheirOwners() {
         assertEquals(false,ConfigurationCatalog.settings().get("temporary_feed_rules_enabled").defaultValue);
         assertEquals(false,ConfigurationCatalog.settings().get("author_speed_enabled").defaultValue);

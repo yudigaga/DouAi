@@ -18,6 +18,30 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
 public final class ConfigTransferTest {
+    @Test public void cropDirectionsRoundTripAndReplacingWithOlderBackupClearsDirectionOverrides() throws Exception {
+        MemoryStore source = new MemoryStore(), target = new MemoryStore();
+        source.values.putAll(Map.of("hide_video_black_edges", true,
+                "video_crop_portrait_mode", "off", "video_crop_landscape_mode", "12.5"));
+        String encoded = ConfigTransfer.export(source, false);
+        ConfigTransfer.apply(target, ConfigTransfer.inspect(target, encoded));
+        assertEquals(source.values, target.values);
+        VideoCropSettings settings = VideoCropSettings.read(new LocalOptions(target.values));
+        assertEquals(VideoCropSettings.Mode.OFF, settings.modeFor(1080, 1920));
+        assertEquals(VideoCropSettings.Mode.OFF, settings.modeFor(1080, 1080));
+        assertEquals(VideoCropSettings.Mode.CROP_12_5, settings.modeFor(1920, 1080));
+
+        MemoryStore legacy = new MemoryStore();
+        legacy.values.put("hide_video_black_edges", true);
+        String old = ConfigTransfer.export(legacy, false);
+        ConfigTransfer.apply(target, ConfigTransfer.inspect(target, old));
+        assertEquals(source.values, target.values);
+        ConfigTransfer.apply(target, ConfigTransfer.inspect(target, old, ConfigTransfer.Mode.REPLACE));
+        assertEquals(legacy.values, target.values);
+        VideoCropSettings replaced = VideoCropSettings.read(new LocalOptions(target.values));
+        assertEquals(VideoCropSettings.Mode.AUTO, replaced.modeFor(1080, 1920));
+        assertEquals(VideoCropSettings.Mode.AUTO, replaced.modeFor(1920, 1080));
+    }
+
     @Test public void importingSeenPreferenceNeverStartsLocalRecording() {
         MemoryStore source = new MemoryStore(); source.values.put("hide_seen_works",true);
         source.values.put("seen_work_days","7");

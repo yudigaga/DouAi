@@ -12,6 +12,8 @@ import android.graphics.Insets;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.widget.FrameLayout;
+import com.douai.module.config.VideoCropSettings;
+import com.douai.module.config.VideoCropSettings.Mode;
 import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
@@ -92,6 +94,71 @@ public class FeedVideoFramingTest {
         } finally {
             HostAdaptation.setCurrentProfile(previous);
         }
+    }
+
+    @Test public void fixedPortraitCropUpdatesEvenWhenTheViewportAlreadyFitsTheVideo() throws Throwable {
+        try (FramingFixture f = new FramingFixture()) {
+            f.holder.w.layout(0, 0, 270, 480);
+            f.surface.layout(0, 0, 270, 480);
+            f.select();
+            ViewTreeObserver tree = f.holder.w.getViewTreeObserver();
+            tree.dispatchOnPreDraw();
+            assertEquals(1f, f.surface.getScaleX(), 0f);
+
+            f.framing.setCropSettings(new VideoCropSettings(true,Mode.CROP_10,Mode.AUTO));
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f, f.surface.getScaleX(), 0f);
+            assertEquals(1.25f, f.surface.getScaleY(), 0f);
+            f.framing.setCropSettings(new VideoCropSettings(true,Mode.CROP_12_5,Mode.AUTO));
+            tree.dispatchOnPreDraw();
+            assertEquals(4f/3f, f.surface.getScaleY(), 0f);
+            assertEquals(0f, f.surface.getTranslationY(), 0f);
+            f.framing.setCropSettings(new VideoCropSettings(true,Mode.OFF,Mode.AUTO));
+            tree.dispatchOnPreDraw();
+            assertEquals(1f, f.surface.getScaleX(), 0f);
+            assertEquals(1f, f.surface.getScaleY(), 0f);
+        }
+    }
+
+    @Test @Config(qualifiers="w360dp-h800dp-port")
+    public void changingOrientationModesReframesTheSelectedAndPreparedCardsAndRestoresTheirGutter() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture f = new FramingFixture(true, true)) {
+            f.selectFramed();
+            Holder next = f.nextCard();
+            next.A2.mFeedContext = f.holder.A2.mFeedContext;
+            View media = next.player.getVideoView();
+            media.setLayoutParams(new FrameLayout.LayoutParams(270,150,Gravity.CENTER));
+            next.w.measure(View.MeasureSpec.makeMeasureSpec(270,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(600,View.MeasureSpec.EXACTLY));
+            next.w.layout(0,600,270,1200);
+            f.bind(next,new Work(new Video(270,150)));
+            ViewTreeObserver tree = f.pager.getViewTreeObserver();
+            tree.dispatchOnPreDraw();
+            assertEquals(4f/3f, media.getScaleY(), 0f);
+
+            f.framing.setCropSettings(new VideoCropSettings(true,Mode.OFF,Mode.OFF));
+            tree.dispatchOnPreDraw();
+            assertEquals(1f, media.getScaleY(), 0f);
+            f.framing.setCropSettings(new VideoCropSettings(true,Mode.OFF,Mode.CROP_10));
+            tree.dispatchOnPreDraw();
+            assertEquals(1f, f.surface.getScaleY(), 0f);
+            assertEquals(View.VISIBLE, f.holder.A2.mFeedContext.j.getVisibility());
+            assertEquals(1.25f, media.getScaleX(), 0f);
+
+            next.w.layout(0,0,270,600);
+            next.A2.mFeedContext.current = next;
+            f.harness.invoke(Holder.class.getMethod("selected"), next);
+            tree.dispatchOnPreDraw();
+            assertEquals(150,media.getHeight());
+            assertEquals(1.25f, media.getScaleX(), 0f);
+            assertEquals(View.GONE, f.holder.A2.mFeedContext.j.getVisibility());
+            f.framing.setCropSettings(new VideoCropSettings(true,Mode.AUTO,Mode.OFF));
+            tree.dispatchOnPreDraw();
+            assertEquals(1f, media.getScaleX(), 0f);
+            assertEquals(View.VISIBLE, f.holder.A2.mFeedContext.j.getVisibility());
+        } finally { HostAdaptation.setCurrentProfile(previous); }
     }
 
     @Test public void host413ReleasesThePagerGutterWithinTheSharedCropLimit() throws Throwable {

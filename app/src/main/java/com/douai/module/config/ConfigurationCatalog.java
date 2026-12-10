@@ -79,6 +79,7 @@ public final class ConfigurationCatalog {
         add(keys, "boolean", LocalOptions.HASH_LONG_PRESS_VOICE);
         add(keys, "boolean", LocalOptions.MODULE_ONLY_SPEED);
         add(keys, "boolean", LocalOptions.LOCK_HIGHEST_VIDEO_QUALITY);
+        add(keys, "string", VideoCropSettings.PORTRAIT_MODE + " " + VideoCropSettings.LANDSCAPE_MODE);
         add(keys, "boolean", "hide_seen_works loaded_comment_search_enabled comment_transcript_enabled");
         add(keys, "boolean", "temporary_feed_rules_enabled author_speed_enabled");
         add(keys, "string", "resume_playback_mode");
@@ -151,7 +152,8 @@ public final class ConfigurationCatalog {
         depend(Feature.SPOOF, "spoof_version fake_version_name fake_version_code spoof_profile profile_like_count profile_following_count profile_follower_count profile_mutual_count", "");
         depend(Feature.FOLLOW_LISTS, "reply_scope_mode comment_scope_mode reply_private_chats reply_global reply_scope_relations reply_targets reply_group_targets reply_group_members comment_scope_relations comment_scope_users relation_lists_refresh_token", "");
         depend(Feature.AUTOMATION_DISPATCH, "reply_tip comment_tip reply_notice_seconds comment_notice_seconds streak_tip reply_save_history comment_save_history", "");
-        depend(Feature.HOST_BEHAVIOR, "remove_splash_ads remove_update_dialog remove_teen_dialog hide_video_black_edges hide_camera_plus disable_double_tap_like prevent_skip_hidden prevent_insert_video block_long_press_speed " + LocalOptions.MODULE_ONLY_SPEED, "");
+        depend(Feature.HOST_BEHAVIOR, "remove_splash_ads remove_update_dialog remove_teen_dialog hide_video_black_edges hide_camera_plus disable_double_tap_like prevent_skip_hidden prevent_insert_video block_long_press_speed " + LocalOptions.MODULE_ONLY_SPEED
+                + " " + VideoCropSettings.PORTRAIT_MODE + " " + VideoCropSettings.LANDSCAPE_MODE, "");
         depend(Feature.DIRECT_MESSAGE_SPEECH, LocalOptions.HASH_LONG_PRESS_VOICE, "dm_ tts_ voice_catalog_");
         depend(Feature.MEDIA_MODEL, "remove_download_limits", "");
         depend(Feature.COMMENT_ENHANCEMENTS, "comment_append_suffix comment_suffix colored_comment colored_comment_type", "");
@@ -179,6 +181,9 @@ public final class ConfigurationCatalog {
         defaults.put(LocalOptions.HASH_LONG_PRESS_VOICE, false);
         defaults.put(LocalOptions.MODULE_ONLY_SPEED, false);
         defaults.put(LocalOptions.LOCK_HIGHEST_VIDEO_QUALITY, false);
+        defaults.put(VideoCropSettings.ENABLED, false);
+        defaults.put(VideoCropSettings.PORTRAIT_MODE, VideoCropSettings.Mode.AUTO.id);
+        defaults.put(VideoCropSettings.LANDSCAPE_MODE, VideoCropSettings.Mode.AUTO.id);
         defaults.put(CommentAiSettings.TAKEOVER, false);
         defaults.put(CommentAiSettings.SEARCH, false);
         defaults.put(CommentAiSettings.MODEL_ID, "");
@@ -259,6 +264,7 @@ public final class ConfigurationCatalog {
         if (LiquidGlassSettings.STYLE.equals(key) && !LiquidGlassSettings.ORIGINAL.equals(value)
                 && !LiquidGlassSettings.LIQUID_GLASS.equals(value)) throw ConfigJson.invalid();
         if ("seen_work_days".equals(key) && !java.util.Arrays.asList("1", "3", "7").contains(value)) throw ConfigJson.invalid();
+        if (VideoCropSettings.isModeKey(key) && !VideoCropSettings.isModeId(value)) throw ConfigJson.invalid();
         String expected = TRANSFER_TYPES.get(key);
         if (expected == null || !("boolean".equals(expected) && value instanceof Boolean
                 || "string".equals(expected) && value instanceof String

@@ -10,6 +10,7 @@ import android.view.ViewTreeObserver;
 
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.ConfigurationApplyAction;
+import com.douai.module.config.VideoCropSettings;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
@@ -122,8 +123,8 @@ public final class HostBehaviorHooks implements AutoCloseable {
         if (profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413) {
             try {
                 hooks.videoFraming = FeedVideoFraming.install(framework, report, loader,
-                        options != null && options.enabled("hide_video_black_edges"), hooks.log,
-                        scopedBottomSpace ? () -> hooks.enabled("hide_video_black_edges") : null);
+                        VideoCropSettings.read(options), hooks.log,
+                        scopedBottomSpace ? () -> hooks.enabled(VideoCropSettings.ENABLED) : null);
             } catch (Exception | LinkageError unavailable) {
                 hooks.log.accept("41 video framing unavailable: " + unavailable.getClass().getSimpleName());
             }
@@ -163,7 +164,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
         if (closed) return;
         LocalOptions previous = this.options;
         this.options = options;
-        if (videoFraming != null) videoFraming.setEnabled(options != null && options.enabled("hide_video_black_edges"));
+        if (videoFraming != null) videoFraming.setCropSettings(VideoCropSettings.read(options));
         if (videoPageEntry != null) videoPageEntry.setEnabled(options != null && options.enabled("hide_video_black_edges"));
         java.util.Set<String> changedKeys = new java.util.LinkedHashSet<>();
         for (String key : new String[]{"hide_video_black_edges", "hide_camera_plus"}) {
@@ -202,7 +203,9 @@ public final class HostBehaviorHooks implements AutoCloseable {
                     accepted = true;
                 }
                 if (!framingDone) {
-                    once(attempt, () -> { if (videoFraming != null) videoFraming.setEnabled(next != null && next.enabled("hide_video_black_edges")); });
+                    once(attempt, () -> {
+                        if (videoFraming != null) videoFraming.setCropSettings(VideoCropSettings.read(next));
+                    });
                     framingDone = true;
                 }
                 if (!entryDone) {
