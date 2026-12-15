@@ -628,7 +628,6 @@ public final class CommentReplyHookTest {
         hook.requestScan();
         for (int i = 0; i < 10; i++) hook.signal();
         advanceMillis(2_000);
-        hook.requestScan();
         assertEquals(1, scanner.tasks.size());
         scanner.paused = false;
         pump();
@@ -641,6 +640,25 @@ public final class CommentReplyHookTest {
         advanceMillis(2_000);
         assertEquals(List.of("late-notice"), sender.sent);
         assertEquals(2, source.scans.size());
+    }
+
+    @Test public void pollConsumesEarlierNoticesButRetainsARequestMadeWhileBusy() {
+        open();
+        advanceMillis(59_500);
+        scanner.paused = true;
+        hook.signal();
+        advanceMillis(1_000);
+        assertEquals(1, scanner.tasks.size());
+        scanner.paused = false;
+        pump();
+        advanceMillis(1_000);
+        assertEquals(1, source.scans.size());
+        hook.requestScan();
+        hook.requestScan();
+        assertEquals(1, scanner.tasks.size());
+        pump();
+        advanceMillis(1_000);
+        assertEquals(3, source.scans.size());
     }
 
     @Test public void briefPauseRetainsBothAnIncomingNoticeAndAnInterruptedScan() {

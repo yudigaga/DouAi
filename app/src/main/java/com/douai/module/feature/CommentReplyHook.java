@@ -353,6 +353,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 sessionAccount = account;
             }
             if (scanQueued) { scanPending = true; return; }
+            // A poll that wins the debounce race already covers earlier notifications.
+            main.removeCallbacks(scanSignal);
             scanQueued = true;
             scanPending = false;
             epoch = generation.get();
