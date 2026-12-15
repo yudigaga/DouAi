@@ -9,6 +9,7 @@ import com.douai.module.config.ModuleConfigRuntime;
 import com.douai.module.diagnostics.ScanDiagnosticsChannel;
 import com.douai.module.diagnostics.HostAdaptationDiagnostics;
 import com.douai.module.diagnostics.DebugLog;
+import com.douai.module.ui.HelpContent;
 import com.douai.module.ui.ModuleStatusScreen;
 import com.douai.module.ui.ScanStatus;
 import com.douai.module.ui.ConfigurationStatus;
@@ -280,11 +281,11 @@ public final class MainActivity extends ComponentActivity {
                 }
                 if (snapshot.getBoolean("auto_comment_hook_installed", false)) {
                     detail += snapshot.getBoolean("auto_comment_enabled", false)
-                            ? "\n普通竖屏评论草稿预填已启用；发布仍需手动确认。"
-                            : "\n评论草稿 Hook 已安装，当前总开关或功能开关关闭。";
+                            ? "\n自动评论已开启。" + HelpContent.AUTO_COMMENT_SUBMISSION + HelpContent.AUTO_COMMENT_STOP
+                            : "\n自动评论 Hook 已安装，当前自动评论已关闭。";
                 } else {
                     String hookFailure = snapshot.getString("auto_comment_hook_failure");
-                    detail += "\n评论草稿预填未安装。";
+                    detail += "\n自动评论 Hook 未安装。";
                     if (hookFailure != null && !hookFailure.isEmpty()) {
                         detail += "\n" + hookFailure;
                         hasFailure = true;

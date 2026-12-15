@@ -190,6 +190,37 @@ public final class AutomationDispatcherTest {
         assertEquals("submitted", history.read("comment").get(0).status);
     }
 
+    @Test public void commentSwitchAndPreviewControlSubmissionBeforeThePublisherAcknowledgesIt() {
+        Map<String, Object> config = base(true, true);
+        config.put("native_auto_comment", false);
+        dispatcher.setOptions(new LocalOptions(config));
+        prepare("comment", "disabled-comment", () -> true);
+        advance(4);
+        worker.runAll();
+        assertEquals(0, sends.get());
+
+        config.put("native_auto_comment", true);
+        config.put("automation_enabled", false);
+        dispatcher.setOptions(new LocalOptions(config));
+        prepare("comment", "cancel-comment", () -> true);
+        assertTrue(notice("cancel-comment").performLongClick());
+        advance(4);
+        worker.runAll();
+        assertEquals(0, sends.get());
+        assertEquals("cancelled", history.read("comment").get(0).status);
+
+        config.put("comment_tip", false);
+        dispatcher.setOptions(new LocalOptions(config));
+        dispatcher.prepare("comment", "confirmed-comment", "work", "作品", "文案", "评论", "model",
+                () -> true, callback -> {
+                    sends.incrementAndGet();
+                    callback.accept("sent");
+                });
+        worker.runAll();
+        assertEquals(1, sends.get());
+        assertEquals("sent", history.read("comment").get(0).status);
+    }
+
     @Test public void missingNoticeDurationDefaultsToThreeSecondsAndExplicitEightRemainsUnchanged() {
         Map<String, Object> defaults = base(true, true);
         defaults.remove("reply_notice_seconds");

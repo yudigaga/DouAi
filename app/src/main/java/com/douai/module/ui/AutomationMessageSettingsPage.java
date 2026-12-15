@@ -55,6 +55,7 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
     private final java.util.Map<LinearLayout, Dialog> panels = new java.util.IdentityHashMap<>();
     private final BiConsumer<Dialog, Runnable> presenter;
     private final Runnable showModels;
+    private ToggleControl autoComment;
     private boolean closed;
 
     AutomationMessageSettingsPage(Context context, SettingsStore store, boolean useMiuix,
@@ -339,6 +340,7 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
             });
             addSwitch(panel, "悬浮提示", "", repository.getBoolean(kind + "_tip", false), true, value -> {
                 repository.putBoolean(kind + "_tip", value);
+                if (!reply) autoComment.setSummary(autoCommentSummary());
                 rebuildAutomationPanel(panel, build[0]);
             });
             if (repository.getBoolean(kind + "_tip", false)) {
@@ -437,9 +439,20 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
         if (!conversations && picker.isShowing()) list.bindRefreshButton(picker.getButton(AlertDialog.BUTTON_NEUTRAL));
     }
 
+    private String autoCommentSummary() {
+        if (!repository.getBoolean("native_auto_comment", false)) return "";
+        return repository.getBoolean("comment_tip", false)
+                ? "满足条件后自动提交，倒计时内可长按取消"
+                : "满足条件后自动提交，无悬浮倒计时";
+    }
+
     private void buildAutoCommentControls(LinearLayout panel) {
-        addSwitch(panel, "开启自动评论", "", repository.getBoolean("native_auto_comment", false), true,
-                value -> repository.setEnabled("comment", value));
+        autoComment = addSwitch(panel, "开启自动评论", autoCommentSummary(),
+                repository.getBoolean("native_auto_comment", false), true, value -> {
+                    repository.setEnabled("comment", value);
+                    autoComment.setSummary(autoCommentSummary());
+                    if (value) toast(HelpContent.AUTO_COMMENT_STOP);
+                });
         OptionRow[] media = new OptionRow[1];
         addChoiceOption(panel, "评论模式", "comment_mode", new String[]{"AI 模型", "固定内容"}, new String[]{"ai", "fixed"}, "ai", () -> {
             boolean ai = "ai".equals(repository.getString("comment_mode", "ai"));

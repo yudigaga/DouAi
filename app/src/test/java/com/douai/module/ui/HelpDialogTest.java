@@ -6,6 +6,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import com.douai.module.config.FeatureSettings;
@@ -167,6 +168,35 @@ public final class HelpDialogTest {
         assertFalse(text.contains("添加并启用"));
         assertFalse(text.contains("全局启用模型"));
         assertFalse(text.contains("先启用全局"));
+    }
+
+    @Test public void autoCommentSwitchAndHelpExplainWhenACommentCanStillBeCancelled() {
+        home.findViewWithTag("settings.category.AUTO_COMMENT").performClick();
+        View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+        Switch enabled = page.findViewWithTag("settings.toggle.开启自动评论");
+        LinearLayout row = (LinearLayout) enabled.getParent();
+        TextView summary = (TextView) ((LinearLayout) row.getChildAt(0)).getChildAt(1);
+        assertEquals(View.GONE, summary.getVisibility());
+        enabled.setChecked(true);
+        assertEquals(View.VISIBLE, summary.getVisibility());
+        assertTrue(summary.getText().toString().contains("自动提交，无悬浮倒计时"));
+        assertEquals(HelpContent.AUTO_COMMENT_STOP, org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+
+        page.findViewWithTag("settings.option.发送与记录").performClick();
+        Switch tip = latest().getWindow().getDecorView().findViewWithTag("settings.toggle.悬浮提示");
+        tip.setChecked(true);
+        assertTrue(summary.getText().toString().contains("倒计时内可长按取消"));
+        latest().dismiss();
+        ShadowLooper.idleMainLooper();
+        enabled.setChecked(false);
+        assertEquals(View.GONE, summary.getVisibility());
+
+        String guidance = helpPart("auto_comment", "自动提交与取消");
+        assertTrue(guidance.contains("满足条件后会自动提交评论"));
+        assertTrue(guidance.contains("关闭提示后没有这段倒计时"));
+        assertTrue(guidance.contains("关闭互动总开关仍会自动评论"));
+        assertTrue(guidance.contains("关闭自动评论或点“立即停止”"));
+        assertTrue(guidance.contains("收到成功回执"));
     }
 
     @Test public void helpRoutesRemovedBrowseActionsThroughTheSidebar() {
