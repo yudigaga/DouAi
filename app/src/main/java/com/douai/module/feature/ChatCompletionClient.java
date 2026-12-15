@@ -53,6 +53,8 @@ public final class ChatCompletionClient {
     private final Map<HistoryTurn, HistoryImageBudget.Ticket> historyImageTickets = new IdentityHashMap<>();
     private final HistoryImageBudget historyImageBudget;
     private long historyImageBytes;
+    private CommentAiAnalysisMedia.Result commentFrames;
+    private HistoryImageBudget.Ticket commentFrameTicket;
     private final Object requestLock = new Object();
     private ActiveRequest activeRequest;
     private long historyEpoch;
@@ -459,6 +461,56 @@ public final class ChatCompletionClient {
         }
     }
 
+    CommentAiAnalysisMedia.Result commentFrames() {
+        synchronized (historyImageBudget) { return commentFrames; }
+    }
+
+    /** Share sampled video input across comment turns, attaching it only to the current prompt. */
+    synchronized String replyCommentAnalysis(String conversation, String prompt, String document,
+            CommentAiAnalysisMedia.Result media, boolean reused, AiModelSettings settings, DouyinSearch search,
+            Consumer<String> partials, Runnable checkCurrent) throws Exception {
+        long epoch;
+        synchronized (requestLock) { epoch = historyEpoch; }
+        String context = document + "\n" + media.document;
+        String answer = replyWithSearch(conversation, prompt, media.images, settings, "", !media.videoFrames(),
+                context, search, partials);
+        if (media.videoFrames()) {
+            AiModelConfig config = settings.selected();
+            synchronized (requestLock) {
+                checkCurrent.run();
+                if (epoch != historyEpoch) throw cancelled();
+                if (config.contextRounds > 0) {
+                    rememberTurn(new HistoryTurn(historyKey(conversation, config), prompt, context,
+                            Collections.emptyList(), answer), config.contextRounds);
+                }
+                if (!reused) retainCommentFrames(media);
+            }
+        }
+        return answer;
+    }
+
+    private void retainCommentFrames(CommentAiAnalysisMedia.Result frames) {
+        synchronized (historyImageBudget) {
+            if (commentFrames != null) return;
+            long raw = 0;
+            for (ChatImage image : frames.images) raw += image.sizeBytes();
+            if (raw + historyImageBytes > MAX_HISTORY_IMAGE_BYTES) return;
+            commentFrameTicket = historyImageBudget.retain(this, frames, retainedBytes(frames.images));
+            if (commentFrameTicket != null) {
+                commentFrames = frames;
+                historyImageBytes += raw;
+            }
+        }
+    }
+
+    private void discardCommentFrames() {
+        if (commentFrames == null) return;
+        for (ChatImage image : commentFrames.images) historyImageBytes -= image.sizeBytes();
+        historyImageBudget.release(commentFrameTicket);
+        commentFrames = null;
+        commentFrameTicket = null;
+    }
+
     /** Cancels without waiting for the serialized reply operation. */
     public void cancelCurrentRequest() {
         HttpURLConnection connection;
@@ -566,10 +618,12 @@ public final class ChatCompletionClient {
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             if (config.streaming()) connection.setRequestProperty("Accept", "text/event-stream");
             setAuthentication(connection, config, endpoint);
-            connection.setFixedLengthStreamingMode(JsonRequestBody.byteLength(body, () -> { ensureActive(request); deadline.remainingMillis(); }));
+            long bodyBytes = JsonRequestBody.byteLength(body, () -> { ensureActive(request); deadline.remainingMillis(); });
+            connection.setFixedLengthStreamingMode(bodyBytes);
             try (java.io.OutputStream output = connection.getOutputStream()) {
                 JsonRequestBody.write(body, output, () -> { ensureActive(request); deadline.remainingMillis(); });
             }
+            request.trace.stage("model_transport_sent", "body_bytes=" + bodyBytes + ";business_success=false");
             deadline.beforeIo(request, connection);
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) throw httpFailure(status);
@@ -658,6 +712,7 @@ public final class ChatCompletionClient {
         synchronized (requestLock) {
             historyEpoch++;
             synchronized (historyImageBudget) {
+                discardCommentFrames();
                 for (HistoryImageBudget.Ticket ticket : historyImageTickets.values()) historyImageBudget.release(ticket);
                 historyImageTickets.clear();
                 history.clear();
@@ -1043,6 +1098,12 @@ public final class ChatCompletionClient {
         }
     }
 
+    private static long retainedBytes(List<ChatImage> images) {
+        long bytes = 0;
+        for (ChatImage image : images) bytes += (long) image.base64Data.length() * 2;
+        return bytes;
+    }
+
     private void rememberTurn(HistoryTurn turn, int rounds) {
         synchronized (historyImageBudget) {
             ArrayDeque<HistoryTurn> previous = history.computeIfAbsent(turn.historyKey, ignored -> new ArrayDeque<>());
@@ -1055,6 +1116,7 @@ public final class ChatCompletionClient {
                 while (!oldest.isEmpty()) discardTurn(oldest.peekFirst());
             }
             // Enforce the original per-client raw-byte limit before requesting shared retention.
+            if (historyImageBytes > MAX_HISTORY_IMAGE_BYTES) discardCommentFrames();
             while (historyImageBytes > MAX_HISTORY_IMAGE_BYTES) {
                 HistoryTurn oldestImage = null;
                 for (HistoryTurn candidate : historyOrder) {
@@ -1063,9 +1125,7 @@ public final class ChatCompletionClient {
                 discardTurn(oldestImage);
             }
             if (turn.imageBytes > 0 && historyOrder.contains(turn)) {
-                long retainedBytes = 0;
-                for (ChatImage image : turn.images) retainedBytes += (long) image.base64Data.length() * 2;
-                HistoryImageBudget.Ticket ticket = historyImageBudget.retain(this, turn, retainedBytes);
+                HistoryImageBudget.Ticket ticket = historyImageBudget.retain(this, turn, retainedBytes(turn.images));
                 if (ticket != null) historyImageTickets.put(turn, ticket);
             }
         }
@@ -1085,7 +1145,8 @@ public final class ChatCompletionClient {
     /** The shared budget owns the history monitor, not another client's transport/request lock. */
     void discardBudgetedTurn(Object turn) {
         synchronized (historyImageBudget) {
-            if (turn instanceof HistoryTurn) discardTurn((HistoryTurn) turn);
+            if (turn == commentFrames) discardCommentFrames();
+            else if (turn instanceof HistoryTurn) discardTurn((HistoryTurn) turn);
         }
     }
 

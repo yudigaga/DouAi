@@ -37,6 +37,8 @@ final class CommentAiAnalysisMedia {
         final String kind;
         final String failure;
 
+        boolean videoFrames() { return "video_frames".equals(kind) && !images.isEmpty(); }
+
         private Result(List<ChatImage> images, String document, String kind, String failure) {
             this.images = Collections.unmodifiableList(new ArrayList<>(images));
             this.document = document + "\n" + SEARCH_SCOPE;
@@ -83,6 +85,15 @@ final class CommentAiAnalysisMedia {
     }
 
     static Result load(Context context, Source source, MediaReadCancellation cancellation) throws Exception {
+        return load(context, source, cancellation, null, new Read());
+    }
+
+    static final class Read {
+        int downloads, extractions;
+        boolean reused;
+    }
+
+    static Result load(Context context, Source source, MediaReadCancellation cancellation, Result frames, Read read) throws Exception {
         try {
             cancellation.start();
             if (source == null) return unavailable("source_unavailable");
@@ -97,9 +108,15 @@ final class CommentAiAnalysisMedia {
 
             String failure = source.failure;
             if (source.videoUrl != null) {
+                if (frames != null && frames.videoFrames()) {
+                    read.reused = true;
+                    return frames;
+                }
                 File local = null;
                 try {
+                    read.downloads++;
                     local = AutomationCommentMedia.downloadVideo(context, source.videoUrl, cancellation);
+                    read.extractions++;
                     ChatMediaLoader.Document video = ChatMediaLoader.loadVideoDocumentFile(local,
                             "当前作品视频", ChatCompletionClient.MAX_IMAGES_PER_MESSAGE, cancellation);
                     cancellation.check();

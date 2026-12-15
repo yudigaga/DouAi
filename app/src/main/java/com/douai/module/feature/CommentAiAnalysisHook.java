@@ -55,6 +55,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             });
     private volatile LocalOptions options;
     private volatile boolean closed;
+    private AutoCloseable accountListener;
     private CommentAiSuggestionRows suggestionRows;
     private HostCommentAiVideos videoCards;
     private HostCommentAiPaging videoPaging;
@@ -84,6 +85,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         CommentAiAnalysisHook feature = new CommentAiAnalysisHook(context, new Bindings(loader), options,
                 modelSettings, search, log);
         try {
+            feature.accountListener = NativeFollowLists.listen(feature::forgetPreviousAccounts);
             feature.hooks.add(framework, feature.host.request, feature::request);
             feature.hooks.add(framework, feature.host.createEntry, feature::nativeEntry);
             feature.hooks.add(framework, feature.host.prefetch, chain -> {
@@ -323,6 +325,8 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         if (closed) return;
         closed = true;
         configurationActions.cancel();
+        if (accountListener != null) try { accountListener.close(); }
+        catch (Exception failure) { safeLog("comment_ai_account_listener_close_failed; error=" + failure.getClass().getSimpleName()); }
         hooks.close();
         cancelAll(true, true);
         onMain(() -> {
@@ -369,6 +373,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
     }
 
     private Object request(XposedInterface.Chain chain) throws Throwable {
+        long requestedAt = System.nanoTime();
         Object manager = chain.getThisObject();
         long requestEpoch = optionsEpoch.get();
         AiModelSettings settings = readySettings();
@@ -428,18 +433,20 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             }
             host.cancelOfficial.invoke(manager);
             if (claimedConversationId.isEmpty()) throw new IllegalStateException("Host did not initialize a conversation id");
+            NativeFollowLists.currentAccountUid();
+            FollowListSnapshot.State account = FollowListSnapshot.current();
             Conversation owner;
             synchronized (conversations) {
                 owner = conversations.get(manager);
-                if (owner == null || !source.equals(owner.source) || !selectedModel.equals(owner.modelId)) {
+                if (owner == null || !owner.matches(source, selectedModel, claimedConversationId, account)) {
                     if (owner != null) owner.client.clearHistory();
-                    owner = new Conversation(source, selectedModel);
+                    owner = new Conversation(source, selectedModel, claimedConversationId, account);
                     conversations.put(manager, owner);
                 }
             }
             session = new Session(manager, owner, owner.generation.incrementAndGet(),
                     new CommentAiNativeStream(claimedConversationId, rank, query, "douai_comment_" + UUID.randomUUID()),
-                    claimedConversationId, rank, requestEpoch);
+                    claimedConversationId, rank, requestEpoch, requestedAt);
             session.analytics = com.douai.module.analytics.LocalAnalytics.get(applicationContext).beginOperation(source, "ai");
             owner.round = session;
             host.receive.invoke(manager, host.start.newInstance(claimedConversationId, rank, parameter));
@@ -491,10 +498,14 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             CommentAiAnalysisMedia.Source source, boolean useSearch) {
         try {
             ensureGenerating(session);
-            CommentAiAnalysisMedia.Result media = CommentAiAnalysisMedia.load(applicationContext, source, session.media);
+            CommentAiAnalysisMedia.Read read = new CommentAiAnalysisMedia.Read();
+            CommentAiAnalysisMedia.Result media = CommentAiAnalysisMedia.load(applicationContext, source, session.media,
+                    session.owner.client.commentFrames(), read);
+            NativeFollowLists.currentAccountUid();
             ensureGenerating(session);
             safeLog("comment_ai_source_loaded; kind=" + media.kind + "; images=" + media.images.size()
-                    + "; failure=" + media.failure + "; audio=false; full_comments=false");
+                    + "; video_downloads=" + read.downloads + "; video_extractions=" + read.extractions
+                    + "; frames_reused=" + read.reused + "; failure=" + media.failure + "; audio=false; full_comments=false");
             Consumer<String> partials = partial -> {
                 if (partial != null && !partial.isEmpty()) session.modelTextSeen = true;
                 onMain(() -> publish(session, partial, false));
@@ -506,8 +517,8 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             synchronized (session.owner.client) {
                 ensureGenerating(session);
                 try {
-                    answer = session.owner.client.replyWithSearch(conversation, prompt, media.images, settings,
-                            "", true, document + "\n" + media.document, observedSearch, partials);
+                    answer = session.owner.client.replyCommentAnalysis(conversation, prompt, document, media,
+                            read.reused, settings, observedSearch, partials, () -> ensureGenerating(session));
                 } catch (Exception failure) {
                     ensureGenerating(session);
                     if (!canRetryTextOnly(failure, !media.images.isEmpty(), session.modelTextSeen)) throw failure;
@@ -785,7 +796,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         if (closed || session.cancelled || Thread.currentThread().isInterrupted()
                 || current == null || !current.enabled(CommentAiSettings.TAKEOVER)
                 || session.optionsEpoch != optionsEpoch.get() || session.owner.round != session
-                || session.owner.generation.get() != session.generation || session.manager.get() == null) {
+                || !session.owner.currentAccount() || session.owner.generation.get() != session.generation || session.manager.get() == null) {
             throw new CancellationException("Comment AI session is no longer active");
         }
     }
@@ -795,6 +806,11 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         Object manager = session.manager.get();
         try {
             host.frame(manager, session.conversationId, session.rank, session.stream.update(text, complete));
+            if (!session.firstTextDispatched && text != null && !text.trim().isEmpty()) {
+                session.firstTextDispatched = true;
+                safeLog("comment_ai_first_text_dispatched; elapsed_ms="
+                        + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - session.requestedAt) + "; native_render_result=unconfirmed");
+            }
             if (complete) {
                 host.receive.invoke(manager, host.finish.newInstance(session.conversationId, session.rank, null, null));
                 session.finished = true;
@@ -828,7 +844,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
     private boolean belongs(Session session) {
         if (closed || session.cancelled || options == null
                 || !options.enabled(CommentAiSettings.TAKEOVER)
-                || session.optionsEpoch != optionsEpoch.get()) return false;
+                || session.optionsEpoch != optionsEpoch.get() || !session.owner.currentAccount()) return false;
         Object manager = session.manager.get();
         if (manager == null) return false;
         synchronized (conversations) {
@@ -839,9 +855,19 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         catch (Exception failure) { return false; }
     }
 
+    private void forgetPreviousAccounts() {
+        List<Object> expired = new ArrayList<>();
+        synchronized (conversations) {
+            for (Map.Entry<Object, Conversation> entry : conversations.entrySet()) {
+                if (!entry.getValue().currentAccount()) expired.add(entry.getKey());
+            }
+        }
+        for (Object manager : expired) cancelManager(manager, true, false);
+    }
+
     private void cancelManager(Object manager, boolean clearHistory, boolean notifyHost) {
         Conversation owner;
-        synchronized (conversations) { owner = conversations.get(manager); }
+        synchronized (conversations) { owner = clearHistory ? conversations.remove(manager) : conversations.get(manager); }
         if (owner != null) {
             owner.generation.incrementAndGet();
             Session round = owner.round;
@@ -965,13 +991,27 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         throw new NoSuchFieldException(name);
     }
 
-    private static final class Conversation {
+    static final class Conversation {
         final String source;
         final String modelId;
+        final String conversationId;
+        final long accountEpoch;
         final ChatCompletionClient client = new ChatCompletionClient();
         final AtomicLong generation = new AtomicLong();
         volatile Session round;
-        Conversation(String source, String modelId) { this.source = source; this.modelId = modelId; }
+        Conversation(String source, String modelId, String conversationId, FollowListSnapshot.State account) {
+            this.source = source;
+            this.modelId = modelId;
+            this.conversationId = conversationId;
+            this.accountEpoch = account.accountEpoch;
+        }
+
+        boolean matches(String work, String model, String id, FollowListSnapshot.State account) {
+            return !account.accountUid.isEmpty() && account.accountEpoch == accountEpoch
+                    && source.equals(work) && modelId.equals(model) && conversationId.equals(id);
+        }
+
+        boolean currentAccount() { return FollowListSnapshot.current().accountEpoch == accountEpoch; }
     }
     private static void flow(Session session, String stage) {
         if (session.analytics != null) session.analytics.stage(stage);
@@ -985,6 +1025,8 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         final String conversationId;
         final int rank;
         final long optionsEpoch;
+        final long requestedAt;
+        boolean firstTextDispatched;
         final MediaReadCancellation media = new MediaReadCancellation();
         final ChatCompletionClient textFallbackClient = new ChatCompletionClient();
         final ChatCompletionClient recommendationClient = new ChatCompletionClient();
@@ -1006,7 +1048,8 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         volatile boolean finished;
         volatile boolean modelTextSeen;
         Session(Object manager, Conversation owner, long generation, CommentAiNativeStream stream,
-                String conversationId, int rank, long optionsEpoch) {
+                String conversationId, int rank, long optionsEpoch, long requestedAt) {
+            this.requestedAt = requestedAt;
             this.manager = new WeakReference<>(manager); this.owner = owner; this.generation = generation;
             this.stream = stream; this.conversationId = conversationId; this.rank = rank;
             this.optionsEpoch = optionsEpoch;

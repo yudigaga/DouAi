@@ -73,12 +73,8 @@ public final class ConfigurationReconciliationActionTest {
 
     @Test public void commentAiUnknownCancellationFailureIsPermanentAndCannotBeReplayed() throws Exception {
         CommentAiAnalysisHook hook = commentAi(new LocalOptions(Map.of()));
-        Class<?> ownerType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Conversation");
-        Object owner = construct(ownerType, new Class<?>[]{String.class, String.class}, "source", "model");
-        Class<?> sessionType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Session");
-        Object session = construct(sessionType, new Class<?>[]{Object.class, ownerType, long.class,
-                CommentAiNativeStream.class, String.class, int.class, long.class},
-                manager, owner, 0L, null, "conversation", 1, 0L);
+        CommentAiAnalysisHook.Conversation owner = commentOwner();
+        Object session = commentSession(owner, null);
         put(owner, "round", session);
         Map<Object, Object> owners = field(hook, "conversations"); owners.put(manager, owner);
         ConfigurationApplyAction action = hook.prepareOptions(new LocalOptions(Map.of(
@@ -99,12 +95,8 @@ public final class ConfigurationReconciliationActionTest {
 
     @Test public void commentAiAlreadyCancelledSessionDoesNotCancelItsWorkAgain() throws Exception {
         CommentAiAnalysisHook hook = commentAi(new LocalOptions(Map.of()));
-        Class<?> ownerType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Conversation");
-        Object owner = construct(ownerType, new Class<?>[]{String.class, String.class}, "source", "model");
-        Class<?> sessionType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Session");
-        Object session = construct(sessionType, new Class<?>[]{Object.class, ownerType, long.class,
-                CommentAiNativeStream.class, String.class, int.class, long.class},
-                manager, owner, 0L, new CommentAiNativeStream("conversation", 1, "", "card"), "conversation", 1, 0L);
+        CommentAiAnalysisHook.Conversation owner = commentOwner();
+        Object session = commentSession(owner, new CommentAiNativeStream("conversation", 1, "", "card"));
         put(session, "cancelled", true);
         java.util.concurrent.atomic.AtomicInteger cancellations = new java.util.concurrent.atomic.AtomicInteger();
         put(session, "work", new java.util.concurrent.FutureTask<Void>(() -> null) {
@@ -123,12 +115,8 @@ public final class ConfigurationReconciliationActionTest {
     @Test public void commentAiDetachedCleanupSurvivesASuccessorOrCloseWithoutRepeatingStages() throws Exception {
         for (boolean closeInsteadOfSuccessor : new boolean[]{false, true}) {
             CommentAiAnalysisHook hook = commentAi(new LocalOptions(Map.of()));
-            Class<?> ownerType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Conversation");
-            Object owner = construct(ownerType, new Class<?>[]{String.class, String.class}, "source", "model");
-            Class<?> sessionType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Session");
-            Object session = construct(sessionType, new Class<?>[]{Object.class, ownerType, long.class,
-                    CommentAiNativeStream.class, String.class, int.class, long.class}, manager, owner, 0L,
-                    new CommentAiNativeStream("conversation", 1, "", "card"), "conversation", 1, 0L);
+            CommentAiAnalysisHook.Conversation owner = commentOwner();
+            Object session = commentSession(owner, new CommentAiNativeStream("conversation", 1, "", "card"));
             java.util.concurrent.atomic.AtomicInteger cancellations = new java.util.concurrent.atomic.AtomicInteger();
             java.util.concurrent.FutureTask<Void> work = new java.util.concurrent.FutureTask<>(() -> null) {
                 @Override public boolean cancel(boolean interrupt) { cancellations.incrementAndGet(); return super.cancel(interrupt); }
@@ -163,12 +151,8 @@ public final class ConfigurationReconciliationActionTest {
 
     @Test public void commentAiSuccessorCannotReplayAnUnknownCapturedCancellation() throws Exception {
         CommentAiAnalysisHook hook = commentAi(new LocalOptions(Map.of()));
-        Class<?> ownerType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Conversation");
-        Object owner = construct(ownerType, new Class<?>[]{String.class, String.class}, "source", "model");
-        Class<?> sessionType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Session");
-        Object session = construct(sessionType, new Class<?>[]{Object.class, ownerType, long.class,
-                CommentAiNativeStream.class, String.class, int.class, long.class},
-                manager, owner, 0L, null, "conversation", 1, 0L);
+        CommentAiAnalysisHook.Conversation owner = commentOwner();
+        Object session = commentSession(owner, null);
         put(owner, "round", session);
         Map<Object, Object> owners = field(hook, "conversations"); owners.put(manager, owner);
         CompletableFuture<Void> old = hook.prepareOptions(new LocalOptions(Map.of(
@@ -189,12 +173,8 @@ public final class ConfigurationReconciliationActionTest {
 
     @Test public void commentAiCompletedFutureCancellationIsNotReplayedByASuccessor() throws Exception {
         CommentAiAnalysisHook hook = commentAi(new LocalOptions(Map.of()));
-        Class<?> ownerType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Conversation");
-        Object owner = construct(ownerType, new Class<?>[]{String.class, String.class}, "source", "model");
-        Class<?> sessionType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Session");
-        Object session = construct(sessionType, new Class<?>[]{Object.class, ownerType, long.class,
-                CommentAiNativeStream.class, String.class, int.class, long.class}, manager, owner, 0L,
-                new CommentAiNativeStream("conversation", 1, "", "card"), "conversation", 1, 0L);
+        CommentAiAnalysisHook.Conversation owner = commentOwner();
+        Object session = commentSession(owner, new CommentAiNativeStream("conversation", 1, "", "card"));
         put(owner, "round", session);
         Map<Object, Object> owners = field(hook, "conversations"); owners.put(manager, owner);
         AtomicBoolean current = new AtomicBoolean(true);
@@ -226,12 +206,8 @@ public final class ConfigurationReconciliationActionTest {
         put(hook, "modelSettings", (java.util.function.Supplier<com.douai.module.config.AiModelSettings>) () -> {
             readinessChecks.incrementAndGet(); return null;
         });
-        Class<?> ownerType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Conversation");
-        Object owner = construct(ownerType, new Class<?>[]{String.class, String.class}, "source", "model");
-        Class<?> sessionType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Session");
-        Object session = construct(sessionType, new Class<?>[]{Object.class, ownerType, long.class,
-                CommentAiNativeStream.class, String.class, int.class, long.class}, manager, owner, 0L,
-                new CommentAiNativeStream("conversation", 1, "", "card"), "conversation", 1, 0L);
+        CommentAiAnalysisHook.Conversation owner = commentOwner();
+        Object session = commentSession(owner, new CommentAiNativeStream("conversation", 1, "", "card"));
         put(owner, "round", session);
         Map<Object, Object> owners = field(hook, "conversations"); owners.put(manager, owner);
         java.util.concurrent.atomic.AtomicLong generation = field(owner, "generation");
@@ -249,6 +225,17 @@ public final class ConfigurationReconciliationActionTest {
         assertTrue(latest.isDone()); assertFalse(latest.isCompletedExceptionally());
         assertEquals(1, readinessChecks.get());
         hook.close();
+    }
+
+    private static CommentAiAnalysisHook.Conversation commentOwner() {
+        return new CommentAiAnalysisHook.Conversation("source", "model", "conversation", FollowListSnapshot.current());
+    }
+
+    private Object commentSession(CommentAiAnalysisHook.Conversation owner, CommentAiNativeStream stream) throws Exception {
+        Class<?> sessionType = Class.forName(CommentAiAnalysisHook.class.getName() + "$Session");
+        return construct(sessionType, new Class<?>[]{Object.class, CommentAiAnalysisHook.Conversation.class, long.class,
+                CommentAiNativeStream.class, String.class, int.class, long.class, long.class},
+                manager, owner, 0L, stream, "conversation", 1, 0L, 0L);
     }
 
     private static CommentAiAnalysisHook commentAi(LocalOptions options) throws Exception {

@@ -81,6 +81,7 @@ public final class CommentAiAnalysisMediaTest {
 
         assertEquals(List.of("https://v.douyinvod.com/work.mp4", "https://p.byteimg.com/cover.png"), requested);
         assertEquals("cover", result.kind);
+        assertFalse(result.videoFrames());
         assertEquals(1, result.images.size());
         assertEquals("IllegalStateException", result.failure);
         assertTrue(result.document.contains("仅提供当前作品的 1 张封面"));
@@ -115,6 +116,7 @@ public final class CommentAiAnalysisMediaTest {
         assertEquals("none", result.kind);
         assertTrue(result.images.isEmpty());
         assertEquals("TimeoutException", result.failure);
+        assertFalse(result.videoFrames());
         assertTrue(result.document.contains("未提供"));
         assertFalse(result.document.contains("private transport detail"));
     }
