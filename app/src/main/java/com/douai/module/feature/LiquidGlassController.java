@@ -138,7 +138,12 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         Monitor monitor=windows.get(dispatchRoot);if(monitor!=null)monitor.clearance.onTouchDispatched(event);
     }
     private void motionInteracting(boolean value){
-        if(closed)return;interacting=value;for(Monitor monitor:windows.values())monitor.motion.setInteracting(value);
+        if(closed)return;
+        interacting=value;
+        for(Monitor monitor:windows.values()) {
+            if(value)monitor.backdrop.invalidatePausedSample();
+            monitor.motion.setInteracting(value);
+        }
         // A seek can deliver its final video buffer after the finger has lifted.
         if(!value)sampleUntil=android.os.SystemClock.uptimeMillis()+350;
     }

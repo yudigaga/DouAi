@@ -71,6 +71,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     private Sample displayed;
     private Snapshot displayedGeometry;
     private Object displayedPause;
+    private boolean pausedCopyPending;
     private Snapshot attemptedGeometry;
     private long generation;
     private long lastAttempt = Long.MIN_VALUE;
@@ -143,6 +144,12 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         if(displayed==null || !displayed.poster)clearFrame();
     }
 
+    void invalidatePausedSample() {
+        // A seek can start and finish while PixelCopy still owns the pre-seek frame.
+        displayedPause = null;
+        if (pausedCopyPending) generation++;
+    }
+
     public void refresh() {
         refresh(null);
     }
@@ -186,9 +193,11 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         }
         Sample pending = new Sample(bitmap, memory);
         long requestGeneration = generation;
+        pausedCopyPending = pause != null;
         AtomicBoolean delivered = new AtomicBoolean();
         PixelCopy.OnPixelCopyFinishedListener complete = result -> {
             if (!delivered.compareAndSet(false, true)) return;
+            pausedCopyPending = false;
             releaseFlight(flight);
             Snapshot current = closed ? null : snapshot();
             if (closed || generation != requestGeneration || !geometry.same(current)

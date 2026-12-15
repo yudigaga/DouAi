@@ -1,6 +1,7 @@
 package com.douai.module.feature;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
@@ -8,6 +9,7 @@ import android.graphics.drawable.Drawable;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorManager;
+import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.View;
 import android.view.Gravity;
@@ -60,6 +62,46 @@ public class LiquidGlassControllerTest {
         values.put("theme_gravity_enabled",gravity);values.put(HomeUiCustomizationSettings.ICONS,icons);
         values.put(HomeUiCustomizationSettings.HIDE_LABELS,hide);return new LocalOptions(values);
     }
+    @Test public void touchInvalidatesThePausedSampleEvenWhenNoCaptureRunsDuringTheGesture() throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        TextureView media = new TextureView(activity) {
+            @Override public boolean isAvailable() { return true; }
+            @Override public Bitmap getBitmap(Bitmap bitmap) { return bitmap; }
+            @Override public android.graphics.Matrix getTransform(android.graphics.Matrix matrix) {
+                matrix.reset();
+                return matrix;
+            }
+        };
+        activity.setContentView(media);
+        View decor = activity.getWindow().getDecorView();
+        layout(decor);
+        try (LiquidGlassController controller = new LiquidGlassController(activity, options(true), null)) {
+            controller.onActivityResumed(activity);
+            LiquidGlassBackdrop backdrop = (LiquidGlassBackdrop) monitorField(monitor(controller, decor), "backdrop");
+            backdrop.setSource(media);
+            Object pause = new Object();
+            backdrop.refresh(view -> pause);
+            Bitmap held = backdrop.frame();
+            assertNotNull(held);
+            MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 10, 700, 0);
+            MotionEvent up = MotionEvent.obtain(0, 100, MotionEvent.ACTION_UP, 310, 700, 0);
+            try {
+                controller.onTouch(down);
+                controller.onTouch(up);
+            } finally { down.recycle(); up.recycle(); }
+            ShadowLooper.shadowMainLooper().idle();
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(400));
+            assertSame(held, backdrop.frame());
+            backdrop.refresh(view -> pause);
+            assertTrue(held.isRecycled());
+            Bitmap updated = backdrop.frame();
+            assertNotNull(updated);
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(400));
+            backdrop.refresh(view -> pause);
+            assertSame(updated, backdrop.frame());
+        } finally { activity.finish(); }
+    }
+
     @Test public void panelMaterialKeepsNativeGeometryAndRestoresItsBackground() {
         Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
         FrameLayout root=new FrameLayout(activity),panel=new FrameLayout(activity);

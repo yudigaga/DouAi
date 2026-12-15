@@ -94,6 +94,37 @@ public final class LiquidGlassRenderingTest {
         assertBudgetAvailable();
     }
 
+    @Test public void seekInvalidatesDelayedPausedCopyWithoutInterruptingAnOrdinaryPlayingCopy() {
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            backdrop.setSource(f.surface);
+            Object pause = new Object();
+            backdrop.refresh(view -> null);
+            backdrop.invalidatePausedSample();
+            f.copy.complete(0, PixelCopy.SUCCESS);
+            Bitmap playing = backdrop.frame();
+            assertNotNull(playing);
+
+            f.now += 80;
+            backdrop.refresh(view -> pause);
+            backdrop.invalidatePausedSample();
+            f.now += 80;
+            backdrop.refresh(view -> null);
+            assertEquals(2, f.copy.requests.size());
+            f.now += 400;
+            f.copy.complete(1, PixelCopy.SUCCESS);
+            assertTrue(f.copy.requests.get(1).bitmap.isRecycled());
+            assertSame(playing, backdrop.frame());
+
+            backdrop.refresh(view -> pause);
+            f.copy.complete(2, PixelCopy.SUCCESS);
+            assertTrue(playing.isRecycled());
+            f.now += 80;
+            backdrop.refresh(view -> pause);
+            assertEquals(3, f.copy.requests.size());
+        }
+        assertBudgetAvailable();
+    }
+
     @Test public void pausedSampleCannotOverwriteAnotherPlaybackSession() {
         try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
             backdrop.setSource(f.surface);
