@@ -622,6 +622,68 @@ public final class CommentReplyHookTest {
         internal.finish();
     }
 
+    @Test public void busyScanMergesPushAndTimerSignalsWithoutStartingASecondWorker() {
+        open();
+        scanner.paused = true;
+        hook.requestScan();
+        for (int i = 0; i < 10; i++) hook.signal();
+        advanceMillis(2_000);
+        hook.requestScan();
+        assertEquals(1, scanner.tasks.size());
+        scanner.paused = false;
+        pump();
+        assertEquals(List.of(100L), source.scans);
+        source.events.put(100L, List.of(event("late-notice", "root", "200", 1001)));
+        advanceMillis(999);
+        assertEquals(1, source.scans.size());
+        advanceMillis(1);
+        assertEquals(2, source.scans.size());
+        advanceMillis(2_000);
+        assertEquals(List.of("late-notice"), sender.sent);
+        assertEquals(2, source.scans.size());
+    }
+
+    @Test public void briefPauseRetainsBothAnIncomingNoticeAndAnInterruptedScan() {
+        open();
+        hook.onActivityPaused(activity);
+        hook.signal();
+        hook.signal();
+        advanceMillis(599);
+        hook.onActivityResumed(activity);
+        advanceMillis(1_000);
+        assertEquals(List.of(100L), source.scans);
+        source.duringScan = () -> hook.onActivityPaused(activity);
+        hook.requestScan();
+        pump();
+        advanceMillis(300);
+        hook.onActivityResumed(activity);
+        advanceMillis(1_000);
+        assertEquals(3, source.scans.size());
+        advanceMillis(1_000);
+        assertEquals(3, source.scans.size());
+    }
+
+    @Test public void pendingScanSurvivesOneFailureButStopsWhenDisabledOrRejected() {
+        open();
+        source.duringScan = hook::signal;
+        source.failScan = true;
+        hook.requestScan();
+        pump();
+        source.failScan = false;
+        advanceMillis(1_000);
+        assertEquals(2, source.scans.size());
+        scanner.stopped = true;
+        hook.requestScan();
+        scanner.stopped = false;
+        hook.requestScan();
+        hook.signal();
+        pump();
+        assertEquals(3, source.scans.size());
+        configure(LocalOptions.COMMENT_REPLY_ENABLED, false);
+        advanceMillis(60_000);
+        assertEquals(3, source.scans.size());
+    }
+
     @Test public void disabledForegroundReplyDoesNotPollTheAccountAndReenableRestartsScanning() throws Exception {
         java.util.concurrent.atomic.AtomicInteger accountReads = new java.util.concurrent.atomic.AtomicInteger();
         replaceField("ownAccount", (java.util.function.LongSupplier) () -> {
