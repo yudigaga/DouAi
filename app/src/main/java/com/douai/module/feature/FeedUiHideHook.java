@@ -99,6 +99,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
     private final AtomicInteger cardScans = new AtomicInteger();
     private final AtomicInteger preDrawRechecks = new AtomicInteger();
     private final AtomicInteger viewSearches = new AtomicInteger();
+    private final AtomicInteger cardStructureCaptures = new AtomicInteger();
     private final AtomicLong structureNodeChecks = new AtomicLong();
     private final AtomicInteger hiddenViews = new AtomicInteger();
     private final AtomicInteger hostStateResets = new AtomicInteger();
@@ -493,6 +494,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
 
     public int getPreDrawRechecks() { return preDrawRechecks.get(); }
     public int getViewSearches() { return viewSearches.get(); }
+    int getCardStructureCaptures() { return cardStructureCaptures.get(); }
     public long getStructureNodeChecks() { return structureNodeChecks.get(); }
     public int getResourceMismatchCount() { return resourceMismatches.size(); }
     public int getHostStateResets() { return hostStateResets.get(); }
@@ -677,8 +679,8 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
                     cardScans.incrementAndGet();
                     if (hasAnyEffect()) {
                         hiddenViews.addAndGet(hideMatchingViews(root));
-                        installHideMonitor(root);
                         consumePendingPlayback(root);
+                        installHideMonitor(root);
                     }
                     if (changedCard) scheduleProgressDiagnostics("selection");
                     safeLog("Feed UI card scan: callbacks=" + selectedCallbacks.get()
@@ -878,7 +880,8 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
 
     private void captureCardStructure(View root) {
         HideMonitor monitor = hideMonitors.get(root);
-        if (monitor != null) monitor.captureStructure(root);
+        // Before the observer is bound, attachObserver will capture the final targets.
+        if (monitor != null && monitor.observer != null) monitor.captureStructure(root);
     }
 
     private void trackWindow(View root) {
@@ -1491,12 +1494,12 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
 
         HideMonitor(View root) {
             this.rootReference = new java.lang.ref.WeakReference<>(root);
-            captureStructure(root);
         }
 
         void captureStructure(View root) {
             ComponentHideSettings current = components;
             structure.capture(root, current == null || !current.configured);
+            cardStructureCaptures.incrementAndGet();
         }
 
         @Override
@@ -1563,7 +1566,6 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
             consumePendingPlayback(view);
             hiddenViews.addAndGet(hideMatchingViews(view));
             attachObserver(view);
-            captureStructure(view);
         }
 
         @Override

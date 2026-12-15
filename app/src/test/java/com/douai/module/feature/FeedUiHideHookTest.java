@@ -411,6 +411,57 @@ public final class FeedUiHideHookTest {
     }
 
     @Test
+    public void cardStructureIsCapturedOncePerAttachmentAndAfterTargetChanges() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout page = new FrameLayout(activity);
+        FrameLayout card = new FrameLayout(activity);
+        page.addView(card);
+        activity.setContentView(page);
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        FeedUiHideHook hook = install(hooks, enabledSettings());
+        try {
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), holder(card));
+            idleMainLooper();
+            assertEquals(1, hook.getCardStructureCaptures());
+
+            page.removeView(card);
+            View action = new View(activity);
+            action.setId(2131374327);
+            card.addView(action);
+            int beforeAttach = hook.getCardStructureCaptures();
+            page.addView(card);
+            card.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE, action.getVisibility());
+            assertEquals(beforeAttach + 1, hook.getCardStructureCaptures());
+
+            int beforeChange = hook.getCardStructureCaptures();
+            card.removeView(action);
+            card.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE, action.getVisibility());
+            assertEquals(beforeChange + 1, hook.getCardStructureCaptures());
+            card.getViewTreeObserver().dispatchOnGlobalLayout();
+            card.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(beforeChange + 1, hook.getCardStructureCaptures());
+        } finally { hook.close(); idleMainLooper(); activity.finish(); }
+    }
+
+    @Test
+    public void detachedCardWaitsForItsFirstAttachmentToCaptureStructure() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout card = new FrameLayout(activity);
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        FeedUiHideHook hook = install(hooks, enabledSettings());
+        try {
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), holder(card));
+            idleMainLooper();
+            assertEquals(0, hook.getCardStructureCaptures());
+            activity.setContentView(card);
+            card.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(1, hook.getCardStructureCaptures());
+        } finally { hook.close(); idleMainLooper(); activity.finish(); }
+    }
+
+    @Test
     public void preDrawReappliesCachedTargetsWithoutSearchingTheViewTreeAgain() throws Throwable {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         FrameLayout root = new FrameLayout(activity);
@@ -498,6 +549,7 @@ public final class FeedUiHideHookTest {
             System.out.println("Feed stable 300 frames: structureNodeChecks=" + checks
                     + ", discoveries=" + (hook.getViewSearches() - searches));
             assertEquals(searches, hook.getViewSearches());
+            assertEquals(1, hook.getCardStructureCaptures());
             assertTrue("Stable large trees retain the 16-frame fallback with far fewer checks; actual=" + checks,
                     checks > 0 && checks <= 300L * 70);
         } finally { hook.close(); idleMainLooper(); activity.finish(); }
@@ -1931,9 +1983,11 @@ public final class FeedUiHideHookTest {
             intercept(hooks.get("DouAi.FeedUi.VideoResume"),h1);
             intercept(hooks.get("DouAi.FeedUi.PlayerPause"),new PlayerFixture(),"current");
             idleMainLooper();assertTrue(hook.areComponentsTemporarilyShown());
+            int beforeDetail = hook.getCardStructureCaptures();
             intercept(hooks.get("DouAi.FeedUi.PlayerPlaying"),new PlayerFixture(),"detail");
             intercept(hooks.get("DouAi.FeedUi.VideoResume"),h2);
             idleMainLooper(); assertFalse(hook.areComponentsTemporarilyShown());
+            assertEquals(beforeDetail + 1, hook.getCardStructureCaptures());
             assertEquals(40/255f,like.getAlpha(),0.001f);
             hook.syncBookmarkPlayback(h1,true);
             intercept(hooks.get("DouAi.FeedUi.PlayerPause"),new PlayerFixture(),"current");
