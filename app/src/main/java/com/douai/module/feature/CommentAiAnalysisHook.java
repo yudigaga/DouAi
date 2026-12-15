@@ -3,6 +3,7 @@ package com.douai.module.feature;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Choreographer;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.CommentAiSettings;
 import com.douai.module.config.LocalOptions;
@@ -289,7 +290,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             if (session.cancelled) return;
             session.cancelled = true;
         }
-        session.stream.cancel();
+        session.cancelStream();
         session.media.cancel();
         session.owner.client.cancelCurrentRequest();
         session.textFallbackClient.cancelCurrentRequest();
@@ -468,6 +469,10 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             String prompt = query;
             boolean useSearch = options != null && options.enabled(CommentAiSettings.SEARCH);
             Session activeSession = session;
+            Choreographer frames = Choreographer.getInstance();
+            activeSession.updates = new CommentAiTextUpdates(main::post,
+                    action -> frames.postFrameCallback(ignored -> action.run()),
+                    (text, complete) -> publish(activeSession, text, complete));
             try {
                 activeSession.work = worker.submit(() -> generate(activeSession, settings, prompt, document, media, useSearch));
             } catch (RuntimeException rejected) {
@@ -508,7 +513,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
                     + "; frames_reused=" + read.reused + "; failure=" + media.failure + "; audio=false; full_comments=false");
             Consumer<String> partials = partial -> {
                 if (partial != null && !partial.isEmpty()) session.modelTextSeen = true;
-                onMain(() -> publish(session, partial, false));
+                session.updates.partial(partial);
             };
             String conversation = "comment_ai:" + session.owner.source;
             DouyinSearch observedSearch = useSearch && search != null ? observeSearch(session) : null;
@@ -537,8 +542,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
                 }
             }
             ensureGenerating(session);
-            String completedAnswer = answer;
-            onMain(() -> publish(session, completedAnswer, true));
+            session.updates.finish(answer);
             generateRecommendations(session, settings, prompt, document, answer, useSearch);
         } catch (CancellationException cancelled) {
             onMain(() -> cancelSession(session, false));
@@ -805,7 +809,10 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         if (!current(session)) return;
         Object manager = session.manager.get();
         try {
-            host.frame(manager, session.conversationId, session.rank, session.stream.update(text, complete));
+            JSONObject frame = session.stream.update(text, complete);
+            if (frame == null) return;
+            host.frame(manager, session.conversationId, session.rank, frame);
+            session.textFrames++;
             if (!session.firstTextDispatched && text != null && !text.trim().isEmpty()) {
                 session.firstTextDispatched = true;
                 safeLog("comment_ai_first_text_dispatched; elapsed_ms="
@@ -814,7 +821,8 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             if (complete) {
                 host.receive.invoke(manager, host.finish.newInstance(session.conversationId, session.rank, null, null));
                 session.finished = true;
-                safeLog("comment_ai_model_completed; native_stream_dispatched=true; ui_result=unconfirmed");
+                safeLog("comment_ai_model_completed; native_stream_dispatched=true" + session.updates.counts()
+                        + "; text_frames=" + session.textFrames + "; ui_result=unconfirmed");
             }
         } catch (Exception failure) {
             cancelSession(session, true);
@@ -826,7 +834,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         if (!current(session)) return;
         safeLog("comment_ai_model_failed; error=" + failure.getClass().getSimpleName());
         try {
-            session.stream.cancel();
+            session.cancelStream();
             host.receive.invoke(session.manager.get(), host.error.newInstance(session.conversationId,
                     session.rank, new IllegalStateException("Module AI generation failed"), host.errorKind,
                     "module_ai_generation_failed", null));
@@ -882,7 +890,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             if (session.cancelled) return;
             session.cancelled = true;
         }
-        session.stream.cancel();
+        session.cancelStream();
         session.media.cancel();
         session.owner.client.cancelCurrentRequest();
         session.textFallbackClient.cancelCurrentRequest();
@@ -1027,6 +1035,8 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         final long optionsEpoch;
         final long requestedAt;
         boolean firstTextDispatched;
+        int textFrames;
+        volatile CommentAiTextUpdates updates;
         final MediaReadCancellation media = new MediaReadCancellation();
         final ChatCompletionClient textFallbackClient = new ChatCompletionClient();
         final ChatCompletionClient recommendationClient = new ChatCompletionClient();
@@ -1047,6 +1057,12 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         volatile boolean cancelled;
         volatile boolean finished;
         volatile boolean modelTextSeen;
+
+        void cancelStream() {
+            if (updates != null) updates.cancel();
+            stream.cancel();
+        }
+
         Session(Object manager, Conversation owner, long generation, CommentAiNativeStream stream,
                 String conversationId, int rank, long optionsEpoch, long requestedAt) {
             this.requestedAt = requestedAt;
