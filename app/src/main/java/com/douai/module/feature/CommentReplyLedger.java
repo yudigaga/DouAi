@@ -8,6 +8,7 @@ import org.json.JSONObject;
 
 import java.time.Clock;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,7 @@ final class CommentReplyLedger {
     static final int INBOX_MODEL_VERSION = 4;
     static final long RETRY_DELAY_MILLIS = 60_000L;
     private static final Object LOCK = new Object();
+    private static long writeRevision;
     private final SharedPreferences preferences;
     private final Clock clock;
     private final Committer committer;
@@ -233,43 +235,75 @@ final class CommentReplyLedger {
     String diagnosticStatus(long account, String incomingId) {
         if (account <= 0 || !validId(incomingId)) return "invalid";
         synchronized (LOCK) {
-            Object value = preferences.getAll().get(key(account, incomingId));
-            if (value == null) return "missing";
-            Record stored = record(value);
-            if (stored == null || stored.rootId.isEmpty() && !"ignored".equals(stored.status)) return "corrupt";
-            switch (stored.status) {
-                case "sent": case "unknown": case "pending": case "submitted":
-                case "ignored": case "failed": case "cancelled": case "deferred":
-                    return stored.status;
-                default:
-                    return "corrupt";
-            }
+            return diagnosticStatus(record(preferences.getAll().get(key(account, incomingId))));
         }
+    }
+
+    private static String diagnosticStatus(Record stored) {
+        if (stored == null) return "missing";
+        if (stored.rootId.isEmpty() && !"ignored".equals(stored.status)) return "corrupt";
+        return stored.status;
     }
 
     /** Whether another attempt remains, independently of the retry delay. */
     boolean retryable(long account, String incomingId) {
         if (account <= 0 || !validId(incomingId)) return false;
         synchronized (LOCK) {
-            Record record = record(preferences.getAll().get(key(account, incomingId)));
-            return record != null && ("deferred".equals(record.status)
-                    || retryable(record.status) && record.attempts < MAX_ATTEMPTS);
+            return retryable(record(preferences.getAll().get(key(account, incomingId))));
         }
+    }
+
+    private static boolean retryable(Record stored) {
+        return stored != null && ("deferred".equals(stored.status)
+                || retryable(stored.status) && stored.attempts < MAX_ATTEMPTS);
     }
 
     /** A durable thread cap is terminal; pending reservations may still fail and release their slot. */
     boolean threadExhausted(long account, String rootId, int limit) {
-        if (account <= 0 || !validId(rootId) || limit <= 0) return false;
-        synchronized (LOCK) {
-            int count = 0;
-            for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
-                if (!entry.getKey().startsWith(PREFIX + account + ".")) continue;
-                Record record = record(entry.getValue());
-                if (record != null && rootId.equals(record.rootId)
-                        && ("submitted".equals(record.status) || "unknown".equals(record.status)
-                        || "sent".equals(record.status)) && ++count >= limit) return true;
+        return scanIndex(account).threadExhausted(rootId, limit);
+    }
+
+    ScanIndex scanIndex(long account) { return new ScanIndex(account); }
+
+    /** One inbox pass can inspect many duplicate events. A claim still reads the latest ledger under LOCK. */
+    final class ScanIndex {
+        private final long account;
+        private final Map<String, Integer> threadCounts = new HashMap<>();
+        private Map<String, ?> entries;
+        private long revision;
+
+        private ScanIndex(long account) { this.account = account; }
+
+        private void refresh() {
+            if (entries != null && revision == writeRevision) return;
+            entries = preferences.getAll();
+            revision = writeRevision;
+            threadCounts.clear();
+            String prefix = PREFIX + account + ".";
+            for (Map.Entry<String, ?> entry : entries.entrySet()) {
+                if (!entry.getKey().startsWith(prefix)) continue;
+                Record stored = record(entry.getValue());
+                if (stored != null && !"pending".equals(stored.status) && consumesThread(stored.status)) {
+                    threadCounts.merge(stored.rootId, 1, Integer::sum);
+                }
             }
-            return false;
+        }
+
+        boolean threadExhausted(String rootId, int limit) {
+            if (account <= 0 || !validId(rootId) || limit <= 0) return false;
+            synchronized (LOCK) {
+                refresh();
+                return threadCounts.getOrDefault(rootId, 0) >= limit;
+            }
+        }
+
+        String blockingStatus(String incomingId) {
+            if (account <= 0 || !validId(incomingId)) return null;
+            synchronized (LOCK) {
+                refresh();
+                Record stored = record(entries.get(key(account, incomingId)));
+                return stored == null || retryable(stored) ? null : diagnosticStatus(stored);
+            }
         }
     }
 
@@ -339,6 +373,8 @@ final class CommentReplyLedger {
 
     private boolean commit(SharedPreferences.Editor editor) {
         if (persistenceFailed) return false;
+        // SharedPreferences can update its in-memory map even when disk persistence fails.
+        writeRevision++;
         try {
             if (committer.commit(editor)) return true;
         } catch (RuntimeException ignored) { }

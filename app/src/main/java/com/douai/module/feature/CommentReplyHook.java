@@ -394,6 +394,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                     if (!scanValid(account, epoch)) return;
                     long newest = Math.max(ledger.watermark(account), source.scannedThrough());
                     boolean deferred = false;
+                    CommentReplyLedger.ScanIndex index = ledger.scanIndex(account);
                     for (CommentReplyEvent event : events) {
                         if (!scanValid(account, epoch)) return;
                         if (event.createdAt < ledger.baseline(account)) { DouAiLog.event("auto_comment_reply", "eligibility", "before_baseline", "eligible=false"); continue; }
@@ -404,11 +405,12 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                         String identity = account + ":" + event.incomingId;
                         if (tasks.containsKey(identity)) { deferred = true; continue; }
                         int threadLimit = MAX_THREAD_REPLIES;
-                        if (ledger.threadExhausted(account, event.rootId, threadLimit)) { DouAiLog.event("auto_comment_reply", "eligibility", "thread_limit", "limit=" + threadLimit); continue; }
-                        if (ledger.contains(account, event.incomingId) && !ledger.retryable(account, event.incomingId)) {
+                        if (index.threadExhausted(event.rootId, threadLimit)) { DouAiLog.event("auto_comment_reply", "eligibility", "thread_limit", "limit=" + threadLimit); continue; }
+                        String blockingStatus = index.blockingStatus(event.incomingId);
+                        if (blockingStatus != null) {
                             DouAiLog.event("auto_comment_reply", "eligibility", "ledger_duplicate_or_not_retryable",
                                     "incoming_ref=" + DouAiLog.reference(event.incomingId)
-                                            + ";ledger_status=" + ledger.diagnosticStatus(account, event.incomingId));
+                                            + ";ledger_status=" + blockingStatus);
                             continue;
                         }
                         if (tasks.size() >= MAX_PENDING || !rateLimiter.canSend(KIND, account, event.senderUid, options)) {

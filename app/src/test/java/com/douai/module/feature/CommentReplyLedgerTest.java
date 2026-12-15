@@ -54,6 +54,58 @@ public final class CommentReplyLedgerTest {
         assertEquals(0, restarted.watermark(101));
     }
 
+    @Test public void oneSnapshotServesAnEntireDuplicatePageAtBothLedgerSizes() {
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        SharedPreferences counted = (SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(
+                SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.class},
+                (proxy, method, args) -> {
+                    if ("getAll".equals(method.getName())) reads.incrementAndGet();
+                    return method.invoke(preferences, args);
+                });
+        CommentReplyLedger reader = new CommentReplyLedger(counted, clock, SharedPreferences.Editor::commit);
+        for (int size : new int[]{1_000, 9_999}) {
+            SharedPreferences.Editor editor = preferences.edit().clear();
+            for (int i = 0; i < size; i++) {
+                editor.putString("incoming.100.old-" + i,
+                        "{\"root\":\"thread-" + (i / 2) + "\",\"status\":\"sent\",\"attempts\":1,\"at\":1000}");
+            }
+            assertTrue(editor.commit());
+            reads.set(0);
+            CommentReplyLedger.ScanIndex page = reader.scanIndex(100);
+            for (int i = 0; i < 32; i++) {
+                assertFalse(page.threadExhausted("thread-" + (i / 2), 3));
+                assertTrue(page.threadExhausted("thread-" + (i / 2), 2));
+                assertEquals("sent", page.blockingStatus("old-" + i));
+            }
+            assertNull(page.blockingStatus("new"));
+            assertEquals(1, reads.get());
+            assertFalse(reader.claim(100, "old-0", "thread-0", 3));
+            assertEquals(0L, reader.watermark(100));
+        }
+    }
+
+    @Test public void indexObservesClaimsAndLateReceiptsFromOtherWriters() {
+        CommentReplyLedger other = recreate();
+        CommentReplyLedger.ScanIndex page = ledger.scanIndex(100);
+        assertNull(page.blockingStatus("one"));
+        assertTrue(other.claim(100, "one", "thread", 1, "try1"));
+        assertEquals("pending", page.blockingStatus("one"));
+        assertFalse(page.threadExhausted("thread", 1));
+        assertFalse(ledger.claim(100, "another", "thread", 1));
+        assertTrue(other.submitted(100, "one", "try1"));
+        assertTrue(page.threadExhausted("thread", 1));
+        assertEquals("submitted", page.blockingStatus("one"));
+        other.finish(100, "one", "unknown", "try1");
+        assertEquals("unknown", page.blockingStatus("one"));
+        other.finish(100, "one", "sent", "try1");
+        assertEquals("sent", page.blockingStatus("one"));
+        assertTrue(other.claim(100, "two", "other", 1));
+        other.finish(100, "two", "failed");
+        assertNull(page.blockingStatus("two"));
+        assertFalse(page.threadExhausted("other", 1));
+        assertNull(ledger.scanIndex(101).blockingStatus("one"));
+    }
+
     @Test public void diagnosticStatusUsesOnlyKnownLabelsAndDoesNotExposeStoredValues() {
         assertTrue(ledger.initialize(100, 1000, List.of("ignored")));
         assertEquals("ignored", ledger.diagnosticStatus(100, "ignored"));
