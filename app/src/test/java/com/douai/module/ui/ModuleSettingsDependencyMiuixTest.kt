@@ -61,6 +61,23 @@ class ModuleSettingsDependencyMiuixTest {
         }
     }
 
+    @Test fun commentPreviewSummaryFollowsTheDeliverySwitchAcrossDialogs() {
+        compose.runOnUiThread { store.putBoolean("comment_tip", false) }
+        category(6)
+        touch("settings.toggle.开启自动评论")
+        compose.onNode(hasText("满足条件后自动提交，无悬浮倒计时")).assertExists()
+        touch("settings.option.发送与记录")
+        touch("settings.toggle.悬浮提示")
+        dialogButton(AlertDialog.BUTTON_NEGATIVE, "返回")
+        compose.onNode(hasText("满足条件后自动提交，倒计时内可长按取消")).assertExists()
+        touch("settings.toggle.开启自动评论")
+        compose.onNode(hasText("满足条件后自动提交，倒计时内可长按取消")).assertDoesNotExist()
+        compose.runOnIdle {
+            assertFalse(store.getBoolean("native_auto_comment", true))
+            assertTrue(store.getBoolean("comment_tip", false))
+        }
+    }
+
     @Test fun suffixDependsOnItsSwitchButSpeechDownloadsAndHistoryRemainIndependent() {
         category(7)
         assertHidden("settings.option.后缀内容")
