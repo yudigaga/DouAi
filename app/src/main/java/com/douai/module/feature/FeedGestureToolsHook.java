@@ -163,7 +163,14 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private float retiredAutomaticBaseline;
     private float retiredAutomaticTarget;
     private String speedAccount="";
-    private final Runnable authorSpeedWatch=new Runnable(){public void run(){if(closed)return;if(authorSpeedEnabled()&&!explicitManualSpeed)applyPersistentSpeed();main.postDelayed(this,500);}};
+    private boolean authorSpeedWatchPosted;
+    private boolean awaitingAuthorSpeedRoot;
+    private int authorSpeedWatchRuns;
+    private final Runnable authorSpeedWatch = () -> {
+        authorSpeedWatchPosted = false;
+        authorSpeedWatchRuns++;
+        if (!closed && !explicitManualSpeed && authorSpeedEnabled()) applyPersistentSpeed();
+    };
     private GestureSpeedOverride speedOverride;
     private boolean exclusiveSpeedSession;
     private WeakReference<Object> manualSpeedHolder = new WeakReference<>(null);
@@ -188,8 +195,11 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private ViewTreeObserver rootObserver;
     private final ViewTreeObserver.OnPreDrawListener rootMonitor = () -> {
         if (activeRoot() == null) { dismissToolbar(); dismissDialog(); dismissViewFinder(); detachSpeedTarget(); }
-        else if (toolbar == null && !finderOpening && (viewFinder == null || viewFinder.isClosed())
-                && options != null && options.enabled("toolbar_enabled")) refreshToolbar();
+        else {
+            if (awaitingAuthorSpeedRoot) applyPersistentSpeed();
+            if (toolbar == null && !finderOpening && (viewFinder == null || viewFinder.isClosed())
+                    && options != null && options.enabled("toolbar_enabled")) refreshToolbar();
+        }
         return true;
     };
     private Consumer<Boolean> componentVisibility = ignored -> { };
@@ -242,7 +252,6 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             hook.framework = framework;
             AuthorSpeedRules.initialize(app);
             AuthorSpeedRules.listen(hook::authorRulesChanged);
-            hook.main.postDelayed(hook.authorSpeedWatch,500);
             FeedGestureToolsHook installed = hook;
             BehaviorHookGroup lifecycle = hook.newGroup("toolbar_enabled");
             for (Method target : new Method[] { selected, resume }) {
@@ -2115,24 +2124,47 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
 
     private boolean authorSpeedEnabled(){return options!=null&&options.enabled("author_speed_enabled")&&HostAdaptation.currentProfile()==HostAdaptation.PROFILE_410;}
 
+    int getAuthorSpeedWatchRuns() { return authorSpeedWatchRuns; }
+
+    private void setAuthorSpeedWatching(boolean needed) {
+        if (authorSpeedWatchPosted == needed) return;
+        authorSpeedWatchPosted = needed;
+        if (needed) main.postDelayed(authorSpeedWatch, 500);
+        else main.removeCallbacks(authorSpeedWatch);
+    }
+
     private void applyPersistentSpeed() {
         syncModuleOnlySpeedMode();
-        if (closed || submittingSpeed || (!authorSpeedEnabled() && speedOverride == null) || playerAccessor == null || speedReader == null || setSpeed == null) return;
+        if (closed || submittingSpeed) return;
+        boolean automatic = authorSpeedEnabled() && !explicitManualSpeed;
+        awaitingAuthorSpeedRoot = false;
+        if (!automatic) setAuthorSpeedWatching(false);
+        if ((!automatic && speedOverride == null) || playerAccessor == null || speedReader == null || setSpeed == null) return;
         Object holder = selectedHolder.get();
         View root = activeRoot();
-        if (holder == null || root == null) return;
+        if (holder == null || root == null) {
+            awaitingAuthorSpeedRoot = automatic && holder != null;
+            setAuthorSpeedWatching(false);
+            return;
+        }
         try {
             Object currentPanel = panel(holder);
-            if (currentPanel == null || speedHolderAccessor.invoke(currentPanel) != holder) return;
-            Object player = playerAccessor.invoke(currentPanel);
-            if (player == null || !setSpeed.getDeclaringClass().isInstance(player)) return;
-            String aid = readAid(awemeAccessor.invoke(holder));
+            if (currentPanel == null || speedHolderAccessor.invoke(currentPanel) != holder) {
+                setAuthorSpeedWatching(false);
+                return;
+            }
+            Object work = awemeAccessor.invoke(holder);
+            String aid = readAid(work);
             String account=PlaybackBookmarks.account();
-            Object author=HostTargets.invoke(awemeAccessor.invoke(holder),"getAuthorUid");
+            Object author=HostTargets.invoke(work,"getAuthorUid");
             Float authorTarget=authorSpeedEnabled()?AuthorSpeedRules.findSpeed(account,author instanceof String?(String)author:""):null;
             Float target=AuthorSpeedRuleStore.choose(explicitManualSpeed?(manualSpeedEnabled?PlaybackBehaviorHooks.playbackSpeed(options):1f):null,
                     authorTarget,options!=null&&options.enabled("auto_speed")?PlaybackBehaviorHooks.playbackSpeed(options):null,
                     options!=null&&options.moduleOnlySpeedControl());
+            // The player can be replaced without a new selection event.
+            setAuthorSpeedWatching(automatic && target != null && aid != null);
+            Object player = playerAccessor.invoke(currentPanel);
+            if (player == null || !setSpeed.getDeclaringClass().isInstance(player)) return;
             if(target==null){if(!explicitManualSpeed&&speedOverride!=null)restoreOwnedSpeed();return;}
             float requested=target;
             boolean same=sameManualTarget(holder,aid,player)&&java.util.Objects.equals(speedAccount,account)&&sameSpeed(appliedSpeed,requested);
@@ -2251,6 +2283,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             if (announce) toast(root.getContext(), "倍速设置失败");
         } finally {
             submittingSpeed = false;
+            if (announce && explicitManualSpeed) setAuthorSpeedWatching(false);
         }
     }
 
@@ -2444,7 +2477,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
 
     private void detachSpeedTarget() {
-        if(!explicitManualSpeed && authorSpeedEnabled())restoreOwnedSpeed();
+        setAuthorSpeedWatching(false);
+        awaitingAuthorSpeedRoot = !closed && !explicitManualSpeed && authorSpeedEnabled();
+        if (awaitingAuthorSpeedRoot) restoreOwnedSpeed();
         cancelSpeedReadback();
         manualSpeedHolder.clear();
         manualSpeedAid = null;
@@ -2606,7 +2641,6 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             clearSettingsRestore();
             if (settingsPause != null) finishSettingsPause(settingsPause, false);
             resumed.clear(); pausedActivity.clear(); pausedHolder.clear(); clearSelected();
-            main.removeCallbacks(authorSpeedWatch);
             AuthorSpeedRules.listen(null);
             restoreOwnedSpeed();
             if (nativeSpeedGate != null) nativeSpeedGate.close();

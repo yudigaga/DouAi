@@ -1625,6 +1625,83 @@ public final class FeedGestureToolsHookTest {
         }
         public void resumePlay(){} public String play(){return "video";}
     }
+    @Test public void unsupportedOrDisabledAuthorSpeedNeverStartsPolling() throws Throwable {
+        for (HostAdaptation.Profile profile : List.of(HostAdaptation.PROFILE_406, HostAdaptation.PROFILE_408,
+                HostAdaptation.PROFILE_413, HostAdaptation.PROFILE_410)) {
+            HostAdaptation.setCurrentProfile(profile);
+            boolean supported = profile == HostAdaptation.PROFILE_410;
+            try (Fixture f = new Fixture(Map.of("author_speed_enabled", !supported, "auto_speed", true), false, supported)) {
+                f.select();
+                assertAuthorWatchIdle(f);
+            }
+        }
+    }
+
+    private static void assertAuthorWatchIdle(Fixture f) {
+        int before = f.hook.getAuthorSpeedWatchRuns();
+        ShadowLooper.getShadowMainLooper().idleFor(Duration.ofSeconds(60));
+        assertEquals(before, f.hook.getAuthorSpeedWatchRuns());
+    }
+
+    @Test public void authorSpeedWatchesOnlyAnActiveAutomaticTargetAndFollowsPlayerReplacement() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+        Map<String, Object> options = Map.of("author_speed_enabled", true, "auto_speed", true, "playback_speed", "2",
+                "long_press_bottom_right", "speed", "long_press_top_left", "author_speed");
+        try (Fixture f = new Fixture(options, false, true)) {
+            f.holder.aid = "101";
+            assertAuthorWatchIdle(f);
+            f.select();
+            assertEquals(2f, f.player.getSpeed(), 0f);
+            f.hook.onActivityPaused(f.activity);
+            assertEquals(1.25f, f.player.getSpeed(), 0f);
+            assertAuthorWatchIdle(f);
+
+            f.hook.onActivityResumed(f.activity);
+            f.hook.onActivityResumed(f.activity);
+            f.select();
+            f.select();
+            f.panel.currentPlayer = null;
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(500));
+            PlayerManager replacement = new PlayerManager(new FakeFeedWrapper(1.25f));
+            f.panel.currentPlayer = replacement;
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(500));
+            assertEquals(2, f.hook.getAuthorSpeedWatchRuns());
+            assertEquals(2f, replacement.getSpeed(), 0f);
+
+            f.harness.invoke(ModernHolder.class.getMethod("pause"), f.holder);
+            assertAuthorWatchIdle(f);
+            f.harness.invoke(ModernHolder.class.getMethod("resume"), f.holder);
+            f.root.setVisibility(View.GONE);
+            f.root.getViewTreeObserver().dispatchOnPreDraw();
+            assertAuthorWatchIdle(f);
+            f.root.setVisibility(View.VISIBLE);
+            f.root.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(2f, replacement.getSpeed(), 0f);
+
+            f.longPress(2, 2);
+            f.longPress(2, 2);
+            assertEquals(1f, replacement.getSpeed(), 0f);
+            assertAuthorWatchIdle(f);
+            f.longPress(0, 0);
+            android.app.AlertDialog rules = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(rules);
+            rules.getListView().performItemClick(null, 1, 1);
+            assertEquals(2f, replacement.getSpeed(), 0f);
+            int before = f.hook.getAuthorSpeedWatchRuns();
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofSeconds(1));
+            assertEquals(before + 2, f.hook.getAuthorSpeedWatchRuns());
+
+            f.hook.setOptions(new LocalOptions(Map.of("author_speed_enabled", true)));
+            assertAuthorWatchIdle(f);
+            f.hook.setOptions(new LocalOptions(options));
+            f.hook.setOptions(new LocalOptions(Map.of("author_speed_enabled", false)));
+            assertAuthorWatchIdle(f);
+            f.hook.setOptions(new LocalOptions(options));
+            f.hook.close();
+            assertAuthorWatchIdle(f);
+        }
+    }
+
     @Test public void authorMigrationDoesNotQueueLateRestorationOverNewSdkSpeed()throws Throwable{authorSdkTransition("work");}
     @Test public void authorRuleRefreshDoesNotQueueLateRestorationOverNewSdkSpeed()throws Throwable{authorSdkTransition("rules");}
     @Test public void authorOptionsRefreshDoesNotQueueLateRestorationOverNewSdkSpeed()throws Throwable{authorSdkTransition("options");}
