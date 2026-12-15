@@ -42,7 +42,9 @@ import com.douai.module.config.CommentAiSettings;
 import com.douai.module.config.SidebarSettings;
 import com.douai.module.config.PlaybackSpeedPresets;
 import com.douai.module.config.ThirdPartyDownloadSettings;
+import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.feature.FeedGestureToolsHook;
+import com.douai.module.feature.LiquidGlassController;
 import com.douai.module.feature.ProfileListEntry;
 import com.douai.module.feature.NativeFollowLists;
 import com.douai.module.feature.NativeMessagingHooks;
@@ -103,8 +105,11 @@ public final class ModuleSettingsScreen {
     private View.OnLayoutChangeListener searchFocusLayout;
     private long searchFocusGeneration;
     private static final SearchEntry[] FEATURE_SEARCH = {
+            new SearchEntry("glass-theme", "液态玻璃", "界面相关 > 界面主题", "主题 原版", SearchDestination.GESTURES, "settings.option.界面主题"),
+            new SearchEntry("gravity", "重力感应", "界面相关 > 重力感应", "重力感应 倾斜", SearchDestination.GESTURES, "settings.toggle.重力感应"),
+            new SearchEntry("video-crop", "视频裁剪设置", "界面相关 > 隐藏上下黑边", "裁剪 裁切 去黑边 横屏 竖屏", SearchDestination.GESTURES, "settings.option.视频裁剪设置"),
             new SearchEntry("home-icons", "首页图标", "界面相关 > 首页图标", "WebP 静态 图标 替换 导入 恢复 点赞 收藏 评论 分享 上导航 下导航", SearchDestination.GESTURES, "settings.option.首页图标"),
-            new SearchEntry("navigation-labels", "隐藏导航文字", "界面相关 > 隐藏导航文字", "上导航 下导航 文字 图标 液态玻璃 胶囊", SearchDestination.GESTURES, "settings.toggle.隐藏导航文字"),
+            new SearchEntry("navigation-labels", "隐藏导航文字", "界面相关 > 隐藏导航文字", "上导航 下导航 文字 图标 胶囊", SearchDestination.GESTURES, "settings.toggle.隐藏导航文字"),
             new SearchEntry("ai", "AI 模型与接口", "扩展功能 > AI 模型设置", "模型 API Key 密钥 提示词 OpenAI Claude Gemini DeepSeek 流式 推理", SearchDestination.AI),
             new SearchEntry("speech", "文本转语音与 MiniMax", "扩展功能 > 文本转语音设置", "TTS MiniMax 语音 音色 合成 语速 音量 音调 发音字典", SearchDestination.SPEECH),
             new SearchEntry("download-mode", "下载方式", "下载相关 > 下载方式", "下载 官方 第三方 解析 API", SearchDestination.DOWNLOAD, "settings.option.下载方式"),
@@ -119,6 +124,8 @@ public final class ModuleSettingsScreen {
             new SearchEntry("speed", "自动倍速与自动播放", "自动播放 > 倍速数值", "倍速 播放速度 自动滑动 智能滑动 暂停评论", SearchDestination.AUTOPLAY),
             new SearchEntry("module-only-speed", "仅模块控制倍速", "自动播放 > 仅模块控制倍速", "倍速 独占 模块控制 官方倍速 长按 手动优先 1x 4x", SearchDestination.AUTOPLAY,
                     "settings.toggle.仅模块控制倍速"),
+            new SearchEntry("resume-playback", "断点续播", "自动播放 > 断点续播", "继续播放 恢复进度", SearchDestination.AUTOPLAY, "settings.option.断点续播"),
+            new SearchEntry("author-speed", "作者独立倍速", "自动播放 > 作者独立倍速", "作者倍速 作者速度", SearchDestination.AUTOPLAY, "settings.toggle.作者独立倍速"),
             new SearchEntry("video-quality", "锁定最高画质", "自动播放 > 锁定最高画质", "画质 清晰度 最高画质 自动 高清 超清 分辨率 1080 2K 4K", SearchDestination.AUTOPLAY,
                     "settings.toggle.锁定最高画质"),
             new SearchEntry("interaction", "互动自动化", "自动播放 > 互动自动化", "自动点赞 自动关注 停止自动化", SearchDestination.INTERACTION),
@@ -127,7 +134,9 @@ public final class ModuleSettingsScreen {
             new SearchEntry("streak", "自动续火花", "自动续火花 > 选择用户", "续火花 好友 定时 结果未知 重试", SearchDestination.STREAK),
             new SearchEntry("message-recall", "消息防撤回", "消息管理 > 消息防撤回", "私信 防撤回 撤回背景 消息记录", SearchDestination.MESSAGE),
             new SearchEntry("gestures", "长按与双击手势", "界面相关 > 长按事件与双击事件", "手势 长按 双击 悬浮条 工具栏", SearchDestination.GESTURES),
-            new SearchEntry("comment-tools", "评论工具", "评论相关 > 长按操作", "复制评论 评论图片 复制源数据 查看评论数据 评论解析 JSON 语音摘要 彩色评论 后缀 替换语音 查评论 搜索评论 转写", SearchDestination.COMMENT),
+            new SearchEntry("comment-tools", "评论工具", "评论相关 > 长按操作", "复制评论 评论图片 复制源数据 查看评论数据 评论解析 JSON 语音摘要 彩色评论 后缀 替换语音", SearchDestination.COMMENT),
+            new SearchEntry("comment-transcript", "语音转写", "评论相关 > 查看和复制语音转写", "评论转写 语音转文字", SearchDestination.COMMENT, "settings.toggle.查看和复制语音转写"),
+            new SearchEntry("comment-search", "查找评论", "评论相关 > 在已加载评论中查找", "查评论 搜索评论", SearchDestination.COMMENT, "settings.toggle.在已加载评论中查找"),
             new SearchEntry("comment-voice-file", "评论语音文件", "评论相关 > 评论语音文件", "替换语音 音频 文件路径 选择文件", SearchDestination.COMMENT, "settings.option.评论语音文件"),
             new SearchEntry("message-voice-file", "私聊语音文件", "消息管理 > 私聊语音文件", "私信 替换语音 音频 文件路径 选择文件", SearchDestination.MESSAGE, "settings.option.私聊语音文件"),
             new SearchEntry("comment-speech", "评论转语音", "评论相关 > 评论转语音", "语音 TTS # 单击发送 评论", SearchDestination.COMMENT, "settings.option.评论转语音"),
@@ -338,7 +347,7 @@ public final class ModuleSettingsScreen {
         }
     }
 
-    /** Focus is owned by the current category dialog; it never changes the selected download source. */
+    /** Search can focus a prerequisite without changing the saved selection. */
     private void focusSearchTarget(SearchEntry entry) {
         clearSearchFocus();
         final Dialog dialog = categoryDialog;
@@ -346,6 +355,54 @@ public final class ModuleSettingsScreen {
         if (dialog == null || scroll == null || !dialog.isShowing()) return;
         View target = scroll.findViewWithTag(entry.targetTag);
         String targetId = entry.id;
+        String feature = null;
+        String hint = null;
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        switch (entry.id) {
+            case "video-crop":
+                feature = VideoCropSettings.ENABLED;
+                if (target == null || !repository.getBoolean(VideoCropSettings.ENABLED, false)) {
+                    hint = target == null ? "当前版本仅显示“隐藏上下黑边”，未适配分方向裁剪。"
+                            : "请先开启“隐藏上下黑边”，再选择视频裁剪设置。";
+                    target = scroll.findViewWithTag("settings.toggle.隐藏上下黑边");
+                    targetId = "hide-black-edges";
+                }
+                break;
+            case "glass-theme":
+            case "gravity":
+                feature = "liquid_glass";
+                boolean supportsGlass = LiquidGlassController.supports(profile);
+                if (!supportsGlass || ("gravity".equals(entry.id) && !themeSettings().enabled)) {
+                    hint = supportsGlass ? "请先在“界面主题”中选择“液态玻璃”，再开启重力感应。"
+                            : "当前版本未适配液态玻璃和重力感应。";
+                    target = scroll.findViewWithTag("settings.option.界面主题");
+                    targetId = "glass-theme";
+                }
+                break;
+            case "resume-playback":
+            case "author-speed":
+                feature = "resume-playback".equals(entry.id) ? "resume_playback" : "author_speed";
+                if (!reading41()) hint = "当前版本未适配“" + entry.title + "”。";
+                break;
+            case "comment-transcript":
+            case "comment-search":
+                feature = "comment_tools";
+                if (!reading41()) {
+                    hint = "当前版本未适配“" + entry.title + "”。其他评论工具见“长按操作”。";
+                    target = scroll.findViewWithTag("settings.option.长按操作");
+                    targetId = "comment-tools";
+                }
+                break;
+        }
+        if (feature != null) {
+            if (profile == null) toast("尚未识别抖音版本，适配状态未知。");
+            else if (hint != null) toast(hint);
+            else {
+                String state = DouAiLog.hookState(feature);
+                if ("installation_failed".equals(state)) toast("此功能的 Hook 安装失败，请查看模块应用中的扫描诊断。");
+                else if (!"installed".equals(state)) toast("此功能的 Hook 安装状态尚未确认。");
+            }
+        }
         if (target == null && entry.destination == SearchDestination.DOWNLOAD) {
             target = scroll.findViewWithTag("settings.option.下载方式");
             targetId = "download-mode";

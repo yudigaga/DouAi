@@ -30,6 +30,9 @@ import com.douai.module.config.AiModelConfig
 import com.douai.module.config.AiModelSettings
 import com.douai.module.config.ThirdPartyDownloadSettings
 import com.douai.module.config.LocalOptions
+import com.douai.module.config.LiquidGlassSettings
+import com.douai.module.config.VideoCropSettings
+import com.douai.module.scan.HostAdaptation
 import com.douai.module.analytics.LocalAnalytics
 import com.douai.module.analytics.LocalPortraitContext
 import org.json.JSONObject
@@ -297,6 +300,61 @@ class MiuixHostSettingsTest {
         compose.onNodeWithTag("settings.search").performTextReplacement("")
         compose.onNodeWithTag("settings.search.result.ai").assertDoesNotExist()
         compose.runOnIdle { assertEquals(saved, store.snapshot()) }
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun featureSearchUsesCurrentHostAndParentSettingsWithoutChangingThem() {
+        fun verify(query: String, id: String, tag: String, focus: String? = id, hint: String? = null) {
+            val before = store.snapshot()
+            compose.onNodeWithTag("settings.search").performTextReplacement(query)
+            compose.onNodeWithTag("settings.search.result.$id").performScrollTo().performClick()
+            compose.runOnIdle {
+                val row = ShadowDialog.getLatestDialog().window!!.decorView.findViewWithTag<View>(tag)
+                if (focus == null) assertNull(tag, row)
+                else {
+                    assertNotNull(tag, row)
+                    assertTrue(tag, row.isShown)
+                    assertEquals(query, "settings.target.$focus", row.getTag(com.douai.module.R.id.settings_search_target))
+                }
+                if (hint != null) assertTrue(query, org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains(hint))
+                screen.dismissChildPages()
+            }
+            compose.runOnIdle { assertEquals(query, before, store.snapshot()) }
+        }
+        val previous = HostAdaptation.currentProfile()
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413)
+            compose.runOnUiThread {
+                store.putBoolean(VideoCropSettings.ENABLED, false)
+                store.putString(LiquidGlassSettings.STYLE, LiquidGlassSettings.ORIGINAL)
+            }
+            verify("黑边", "video-crop", "settings.toggle.隐藏上下黑边", "hide-black-edges", "请先开启")
+            verify("重力感应", "gravity", "settings.option.界面主题", "glass-theme", "请先在“界面主题”")
+            compose.runOnUiThread {
+                store.putBoolean(VideoCropSettings.ENABLED, true)
+                store.putString(LiquidGlassSettings.STYLE, LiquidGlassSettings.LIQUID_GLASS)
+            }
+            verify("裁切", "video-crop", "settings.option.视频裁剪设置")
+            verify("重力感应", "gravity", "settings.toggle.重力感应")
+            verify("断点续播", "resume-playback", "settings.option.断点续播", null, "未适配“断点续播”")
+            verify("作者独立倍速", "author-speed", "settings.toggle.作者独立倍速", null, "未适配“作者独立倍速”")
+            verify("转写", "comment-transcript", "settings.option.长按操作", "comment-tools", "未适配“语音转写”")
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410)
+            verify("裁剪", "video-crop", "settings.option.视频裁剪设置")
+            verify("液态玻璃", "glass-theme", "settings.option.界面主题")
+            verify("断点续播", "resume-playback", "settings.option.断点续播")
+            verify("作者倍速", "author-speed", "settings.toggle.作者独立倍速")
+            verify("转写", "comment-transcript", "settings.toggle.查看和复制语音转写")
+            verify("查评论", "comment-search", "settings.toggle.在已加载评论中查找")
+            for (profile in listOf(HostAdaptation.PROFILE_406, HostAdaptation.PROFILE_408)) {
+                HostAdaptation.setCurrentProfile(profile)
+                verify("黑边", "video-crop", "settings.toggle.隐藏上下黑边", "hide-black-edges", "未适配分方向裁剪")
+                verify("查评论", "comment-search", "settings.option.长按操作", "comment-tools", "未适配“查找评论”")
+            }
+        } finally {
+            HostAdaptation.setCurrentProfile(previous)
+        }
     }
 
     @Test

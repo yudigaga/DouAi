@@ -178,6 +178,7 @@ public final class DouAiModule extends XposedModule {
     private volatile HomeNavigationHideController homeNavigationHideController;
     private volatile com.douai.module.feature.LiquidGlassController liquidGlassController;
     private volatile com.douai.module.feature.LiquidGlassWindowHooks liquidGlassWindowHooks;
+    private volatile String liquidGlassHookFailure;
     private volatile HostUiController hostUiController;
     private volatile HomeSidebarGestureHook homeSidebarGestureHook;
     private volatile HomeSidebarModuleHook homeSidebarModuleHook;
@@ -546,6 +547,7 @@ public final class DouAiModule extends XposedModule {
             if (activity != null) controller.onActivityResumed(activity);
             liquidGlassWindowHooks = windowHooks;
             liquidGlassController = controller;
+            liquidGlassHookFailure = null;
             refreshConfigurationBindings();
         } catch (Throwable failure) {
             if (liquidGlassController == controller) liquidGlassController = null;
@@ -558,6 +560,7 @@ public final class DouAiModule extends XposedModule {
                 try { controller.close(); }
                 catch (Throwable cleanupFailure) { if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure); }
             }
+            liquidGlassHookFailure = failure.getClass().getName();
             DouAiLog.failure("liquid_glass", "installation", failure);
             moduleLog(5, TAG, "Liquid glass installation unavailable: " + failure.getClass().getSimpleName());
         }
@@ -1701,6 +1704,8 @@ public final class DouAiModule extends XposedModule {
         snapshot.putString("feature.manual_ai_search.failure", manualAiSearchFailure);
         snapshot.putString("module_version", BuildConfig.VERSION_NAME);
         snapshot.putBoolean("additional_initialized", additionalInitialized);
+        snapshot.putBoolean("feature.liquid_glass.installed", liquidGlassController != null && liquidGlassWindowHooks != null);
+        snapshot.putString("feature.liquid_glass.failure", liquidGlassHookFailure);
         snapshot.putBoolean("feature.local_analytics.installed", localAnalyticsHook != null);
         boolean reading41 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410;
         snapshot.putBoolean("feature.playback_expansion.installed", reading41 && feedGestureToolsHook != null

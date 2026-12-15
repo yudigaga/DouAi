@@ -22,6 +22,9 @@ import com.douai.module.config.SidebarSettings;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SettingsStore;
 import com.douai.module.config.ThirdPartyDownloadSettings;
+import com.douai.module.config.VideoCropSettings;
+import com.douai.module.config.LiquidGlassSettings;
+import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.feature.FollowListPager;
 import com.douai.module.feature.FollowListSnapshot;
 import com.douai.module.feature.NativeFollowLists;
@@ -40,6 +43,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowToast;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -230,6 +234,80 @@ public final class ModuleSettingsReferenceTest {
             assertEquals(saved, store.values);
             screen.dismissChildPages();
         }
+    }
+
+    @Test public void cropAndGravitySearchFollowTheCurrentParentWithoutEnablingIt() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            for (HostAdaptation.Profile profile : new HostAdaptation.Profile[]{HostAdaptation.PROFILE_410, HostAdaptation.PROFILE_413}) {
+                HostAdaptation.setCurrentProfile(profile);
+                store.putBoolean(VideoCropSettings.ENABLED, false);
+                searchSetting("黑边", "video-crop", "settings.toggle.隐藏上下黑边", "hide-black-edges", "请先开启");
+                store.putBoolean(VideoCropSettings.ENABLED, true);
+                searchSetting("裁剪", "video-crop", "settings.option.视频裁剪设置", "video-crop", null);
+                searchSetting("裁切", "video-crop", "settings.option.视频裁剪设置", "video-crop", null);
+                store.putString(LiquidGlassSettings.STYLE, LiquidGlassSettings.ORIGINAL);
+                searchSetting("液态玻璃", "glass-theme", "settings.option.界面主题", "glass-theme", null);
+                searchSetting("重力感应", "gravity", "settings.option.界面主题", "glass-theme", "请先在“界面主题”");
+                store.putString(LiquidGlassSettings.STYLE, LiquidGlassSettings.LIQUID_GLASS);
+                searchSetting("重力感应", "gravity", "settings.toggle.重力感应", "gravity", null);
+            }
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void readingSearchDistinguishesTheSupportedVersionFromMissingHooksAndUnknownEvidence() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+            searchSetting("断点续播", "resume-playback", "settings.option.断点续播", "resume-playback", null);
+            searchSetting("作者独立倍速", "author-speed", "settings.toggle.作者独立倍速", "author-speed", null);
+            DouAiLog.featureState("comment_tools", false, "unknown", "not_installed", "");
+            searchSetting("转写", "comment-transcript", "settings.toggle.查看和复制语音转写", "comment-transcript", "安装状态尚未确认");
+            DouAiLog.featureState("comment_tools", false, "unavailable", "installation_failed", "");
+            searchSetting("查评论", "comment-search", "settings.toggle.在已加载评论中查找", "comment-search", "Hook 安装失败");
+            DouAiLog.featureState("comment_tools", false, "supported", "installed", "");
+            int before = ShadowToast.shownToastCount();
+            searchSetting("搜索评论", "comment-search", "settings.toggle.在已加载评论中查找", "comment-search", null);
+            assertEquals(before, ShadowToast.shownToastCount());
+            for (HostAdaptation.Profile profile : new HostAdaptation.Profile[]{HostAdaptation.PROFILE_406,
+                    HostAdaptation.PROFILE_408, HostAdaptation.PROFILE_413}) {
+                HostAdaptation.setCurrentProfile(profile);
+                searchSetting("转写", "comment-transcript", "settings.option.长按操作", "comment-tools", "未适配“语音转写”");
+                searchSetting("查评论", "comment-search", "settings.option.长按操作", "comment-tools", "未适配“查找评论”");
+                searchSetting("断点续播", "resume-playback", "settings.option.断点续播", null, "未适配“断点续播”");
+                searchSetting("作者倍速", "author-speed", "settings.toggle.作者独立倍速", null, "未适配“作者独立倍速”");
+                if (profile != HostAdaptation.PROFILE_413) {
+                    searchSetting("裁切", "video-crop", "settings.toggle.隐藏上下黑边", "hide-black-edges", "未适配分方向裁剪");
+                    searchSetting("液态玻璃", "glass-theme", "settings.option.界面主题", "glass-theme", "未适配液态玻璃");
+                }
+            }
+            HostAdaptation.setCurrentProfile(null);
+            searchSetting("查评论", "comment-search", "settings.option.长按操作", "comment-tools", "尚未识别抖音版本");
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    private void searchSetting(String query, String id, String tag, String target, String hint) {
+        Map<String, Object> saved = new HashMap<>(store.values);
+        FeatureSettings settings = store.load();
+        EditText search = home.findViewWithTag("settings.search");
+        search.setText(query);
+        assertTrue(home.findViewWithTag("settings.search.result." + id).performClick());
+        ShadowLooper.idleMainLooper();
+        View decor = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+        View row = decor.findViewWithTag(tag);
+        if (target == null) assertNull(tag, row);
+        else {
+            assertNotNull(tag, row);
+            if (row instanceof Switch) row = (View) row.getParent();
+            assertTrue(tag, row.isShown());
+            assertEquals(query, "settings.target." + target, row.getTag(com.douai.module.R.id.settings_search_target));
+        }
+        if (hint != null) assertTrue(query, ShadowToast.getTextOfLatestToast().contains(hint));
+        screen.dismissChildPages();
+        ShadowLooper.idleMainLooper();
+        assertEquals(query, search.getText().toString());
+        assertEquals(query, saved, store.values);
+        assertSame(query, settings, store.load());
     }
 
     @Test public void commentMainPageKeepsGlobalLongPressBesideTheExistingSpeechPage() {

@@ -246,6 +246,12 @@ public final class DouAiLog {
         event(feature, "feature_state", "configuration", "enabled=" + enabled + ";availability=" + safe(availability)
                 + ";hook_state=" + safe(hookState) + ";" + safe(evidence));
     }
+    public static String hookState(String feature) {
+        synchronized (LOCK) {
+            Map<String, Object> state = STATES.get(canonical(feature));
+            return state == null ? "not_observed" : (String) state.get("hook_state");
+        }
+    }
     public static void hook(String id, String feature, String phase, String evidence) {
         if (phase.equals("first_trigger") || phase.equals("returned") || phase.equals("threw")) observed(feature, "hook_" + phase, null);
         event(feature, "hook_" + safe(phase), "hook_observation", "hook_id=" + safe(id) + "; " + safe(evidence));
