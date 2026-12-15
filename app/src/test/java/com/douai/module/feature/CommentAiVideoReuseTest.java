@@ -88,7 +88,7 @@ public final class CommentAiVideoReuseTest {
                     String question = "question-" + round;
                     server.enqueue(reply());
                     server.enqueue(reply());
-                    client.replyCommentAnalysis("thread", question, "description", media, read.reused,
+                    client.replyCommentAnalysis("thread", question, "description", media, !read.reused,
                             settings, search, ignored -> { }, () -> { });
                     assertSame(media, client.commentFrames());
                     RecordedRequest current = request(server);
@@ -128,7 +128,7 @@ public final class CommentAiVideoReuseTest {
             ChatCompletionClient client = new ChatCompletionClient(null, null, budget);
             CommentAiAnalysisMedia.Result first = load(client, new CommentAiAnalysisMedia.Read());
             server.enqueue(reply());
-            client.replyCommentAnalysis("thread", "first", "document", first, false, settings, null, ignored -> { }, () -> { });
+            client.replyCommentAnalysis("thread", "first", "document", first, true, settings, null, ignored -> { }, () -> { });
             request(server);
             assertSame(first, client.commentFrames());
             ChatCompletionClient other = new ChatCompletionClient(null, null, budget);
@@ -138,7 +138,7 @@ public final class CommentAiVideoReuseTest {
             assertNotSame(first, next);
             assertEquals(2, downloads.get());
             server.enqueue(reply());
-            client.replyCommentAnalysis("thread", "second", "document", next, false, settings, null, ignored -> { }, () -> { });
+            client.replyCommentAnalysis("thread", "second", "document", next, true, settings, null, ignored -> { }, () -> { });
             String body = request(server).getBody().readUtf8();
             assertTrue(body.contains("first"));
             assertEquals(4, imageCount(new JSONObject(body).getJSONArray("messages")));
@@ -157,11 +157,11 @@ public final class CommentAiVideoReuseTest {
             server.enqueue(reply());
             server.enqueue(reply());
             assertThrows(CancellationException.class, () -> client.replyCommentAnalysis("thread", "cancelled", "doc",
-                    media, false, settings, null, ignored -> { }, () -> { throw new CancellationException(); }));
+                    media, true, settings, null, ignored -> { }, () -> { throw new CancellationException(); }));
             request(server);
             assertNull(client.commentFrames());
             assertThrows(CancellationException.class, () -> client.replyCommentAnalysis("thread", "cleared", "doc",
-                    media, false, settings, null, ignored -> client.clearHistory(), () -> { }));
+                    media, true, settings, null, ignored -> client.clearHistory(), () -> { }));
             assertFalse(request(server).getBody().readUtf8().contains("cancelled"));
             assertNull(client.commentFrames());
             assertEquals(0, budget.usedBytes());
@@ -184,8 +184,10 @@ public final class CommentAiVideoReuseTest {
             assertFalse(owner.currentAccount());
             assertFalse(owner.matches("work", "model", "one", FollowListSnapshot.activateAccount("100")));
             FollowListSnapshot.State guest = FollowListSnapshot.activateAccount("");
-            assertFalse(new CommentAiAnalysisHook.Conversation("work", "model", "one", guest)
-                    .matches("work", "model", "one", guest));
+            CommentAiAnalysisHook.Conversation guestOwner = new CommentAiAnalysisHook.Conversation("work", "model", "one", guest);
+            assertTrue(guestOwner.matches("work", "model", "one", guest));
+            assertFalse(guestOwner.canRetainFrames);
+            assertTrue(owner.canRetainFrames);
         } finally { FollowListSnapshot.reset(); }
     }
 

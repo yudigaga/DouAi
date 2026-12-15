@@ -512,7 +512,11 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
                     + "; video_downloads=" + read.downloads + "; video_extractions=" + read.extractions
                     + "; frames_reused=" + read.reused + "; failure=" + media.failure + "; audio=false; full_comments=false");
             Consumer<String> partials = partial -> {
-                if (partial != null && !partial.isEmpty()) session.modelTextSeen = true;
+                if (!session.modelTextSeen && partial != null && !partial.isEmpty()) {
+                    NativeFollowLists.currentAccountUid();
+                    ensureGenerating(session);
+                    session.modelTextSeen = true;
+                }
                 session.updates.partial(partial);
             };
             String conversation = "comment_ai:" + session.owner.source;
@@ -523,7 +527,10 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
                 ensureGenerating(session);
                 try {
                     answer = session.owner.client.replyCommentAnalysis(conversation, prompt, document, media,
-                            read.reused, settings, observedSearch, partials, () -> ensureGenerating(session));
+                            session.owner.canRetainFrames && !read.reused, settings, observedSearch, partials, () -> {
+                                NativeFollowLists.currentAccountUid();
+                                ensureGenerating(session);
+                            });
                 } catch (Exception failure) {
                     ensureGenerating(session);
                     if (!canRetryTextOnly(failure, !media.images.isEmpty(), session.modelTextSeen)) throw failure;
@@ -535,6 +542,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
                             + "），现仅依据当前作品文字资料独立重试，未提供作品画面或此前对话。不能声称已看过画面。"
                             + "仅当问题需要画面时，简短说明可改用支持图片输入的模型和接口。",
                             observedSearch, partials);
+                    NativeFollowLists.currentAccountUid();
                     synchronized (session) {
                         ensureGenerating(session);
                         session.owner.client.rememberReply(conversation, prompt, Collections.emptyList(), settings, "", answer);
@@ -1004,6 +1012,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         final String modelId;
         final String conversationId;
         final long accountEpoch;
+        final boolean canRetainFrames;
         final ChatCompletionClient client = new ChatCompletionClient();
         final AtomicLong generation = new AtomicLong();
         volatile Session round;
@@ -1012,10 +1021,11 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             this.modelId = modelId;
             this.conversationId = conversationId;
             this.accountEpoch = account.accountEpoch;
+            this.canRetainFrames = !account.accountUid.isEmpty();
         }
 
         boolean matches(String work, String model, String id, FollowListSnapshot.State account) {
-            return !account.accountUid.isEmpty() && account.accountEpoch == accountEpoch
+            return account.accountEpoch == accountEpoch
                     && source.equals(work) && modelId.equals(model) && conversationId.equals(id);
         }
 

@@ -467,23 +467,23 @@ public final class ChatCompletionClient {
 
     /** Share sampled video input across comment turns, attaching it only to the current prompt. */
     synchronized String replyCommentAnalysis(String conversation, String prompt, String document,
-            CommentAiAnalysisMedia.Result media, boolean reused, AiModelSettings settings, DouyinSearch search,
+            CommentAiAnalysisMedia.Result media, boolean retainFrames, AiModelSettings settings, DouyinSearch search,
             Consumer<String> partials, Runnable checkCurrent) throws Exception {
         long epoch;
         synchronized (requestLock) { epoch = historyEpoch; }
         String context = document + "\n" + media.document;
         String answer = replyWithSearch(conversation, prompt, media.images, settings, "", !media.videoFrames(),
                 context, search, partials);
+        checkCurrent.run();
         if (media.videoFrames()) {
             AiModelConfig config = settings.selected();
             synchronized (requestLock) {
-                checkCurrent.run();
                 if (epoch != historyEpoch) throw cancelled();
                 if (config.contextRounds > 0) {
                     rememberTurn(new HistoryTurn(historyKey(conversation, config), prompt, context,
                             Collections.emptyList(), answer), config.contextRounds);
                 }
-                if (!reused) retainCommentFrames(media);
+                if (retainFrames) retainCommentFrames(media);
             }
         }
         return answer;
