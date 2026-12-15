@@ -461,6 +461,8 @@ public final class FeedGestureToolsHookTest {
     private static final class FeedRoot extends FrameLayout {
         boolean focused = true;
         boolean analyticsWindowVisible;
+        int childReads;
+        @Override public View getChildAt(int index) { childReads++; return super.getChildAt(index); }
         FeedRoot(Context context) { super(context); }
         @Override public boolean hasWindowFocus() { return focused; }
         @Override public int getWindowVisibility() { return analyticsWindowVisible ? View.VISIBLE : super.getWindowVisibility(); }
@@ -1154,6 +1156,47 @@ public final class FeedGestureToolsHookTest {
             f.longPress(1, 1);
             assertEquals(1, f.componentToggles);
             assertEquals(1, f.press.nativeCalls);
+        }
+    }
+
+    @Test public void selectionAndForeignGesturesOnlyInspectChildrenForDebugLogs() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        boolean previous = DebugLog.isEnabled();
+        DebugLog.setEnabled(false);
+        try (Fixture f = new Fixture(Map.of("double_tap_bottom_left", "toggle_components"))) {
+            Method selected = Holder.class.getMethod("selected");
+            Holder other = new Holder();
+            other.w = f.root;
+            other.A2 = f.holder.A2;
+            f.root.childReads = 0;
+            for (int i = 0; i < 30; i++) {
+                Holder holder = i % 2 == 0 ? other : f.holder;
+                holder.aid = Integer.toString(i + 1);
+                f.panel.current = holder;
+                f.harness.invoke(selected, holder);
+            }
+            LongPress foreign = new LongPress(new TouchLayout(f.activity));
+            f.harness.invoke(LongPress.class.getMethod("run"), foreign);
+            assertEquals(1, foreign.nativeCalls);
+            assertEquals(0, f.root.childReads);
+
+            DebugLog.setEnabled(true);
+            f.panel.current = other;
+            f.harness.invoke(selected, other);
+            assertEquals(1, f.root.childReads);
+            f.harness.invoke(LongPress.class.getMethod("run"), foreign);
+            assertEquals(2, foreign.nativeCalls);
+            assertEquals(2, f.root.childReads);
+
+            DebugLog.setEnabled(false);
+            f.doubleTap(0, 2);
+            assertEquals(1, f.componentToggles);
+            f.root.addView(new TouchLayout(f.activity));
+            f.doubleTap(0, 2);
+            assertEquals(1, f.componentToggles);
+            assertEquals(1, f.panel.nativeDoubleTaps);
+        } finally {
+            DebugLog.setEnabled(previous);
         }
     }
 

@@ -29,6 +29,7 @@ import com.douai.module.config.ComponentHideSettings;
 import com.douai.module.config.CustomViewLocator;
 import com.douai.module.config.HostSettingsStore;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.diagnostics.DebugLog;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.config.SettingsRepository;
 import com.douai.module.scan.HostScanReport;
@@ -1574,9 +1575,11 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 expansionEpoch++;
                 if(expansion!=null){playbackSnapshot(holder,root);expansion.enter(selectedAid,holder,activity);}
                 updateCommentAuthor(holder,selectedAid);
-                safeLog("Feed gesture holder selected: foreground=" + (resumed.get() == activity)
-                        + ", attached=" + root.isAttachedToWindow()
-                        + ", touchMatches=" + touchCount(root));
+                if (DebugLog.isEnabled()) {
+                    safeLog("Feed gesture holder selected: foreground=" + (resumed.get() == activity)
+                            + ", attached=" + root.isAttachedToWindow()
+                            + ", touchMatches=" + touchCount(root));
+                }
                 ViewTreeObserver observer = root.getViewTreeObserver();
                 if (observer != rootObserver && observer.isAlive()) {
                     detachRootMonitor();
@@ -2521,7 +2524,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private void logGestureGate(String kind, int callbacks, View root, String reason) {
         DouAiLog.event("gesture", "decision", reason, "gesture_kind=" + kind
                 + ";holder=" + (selectedHolder.get() != null) + ";foreground=" + (resumed.get() != null));
-        if (callbacks <= 3) safeLog("Feed gesture " + kind + " skipped: reason=" + reason
+        if (callbacks <= 3 && DebugLog.isEnabled()) safeLog("Feed gesture " + kind + " skipped: reason=" + reason
                 + ", holder=" + (selectedHolder.get() != null) + ", foreground=" + (resumed.get() != null)
                 + ", touchMatches=" + (root == null ? 0 : touchCount(root)));
     }
