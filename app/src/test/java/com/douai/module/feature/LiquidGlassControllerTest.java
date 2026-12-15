@@ -77,6 +77,7 @@ public class LiquidGlassControllerTest {
         layout(decor);
         try (LiquidGlassController controller = new LiquidGlassController(activity, options(true), null)) {
             controller.onActivityResumed(activity);
+            ShadowLooper.shadowMainLooper().idle();
             LiquidGlassBackdrop backdrop = (LiquidGlassBackdrop) monitorField(monitor(controller, decor), "backdrop");
             backdrop.setSource(media);
             Object pause = new Object();
