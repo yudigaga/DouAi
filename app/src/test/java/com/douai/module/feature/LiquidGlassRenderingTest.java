@@ -54,6 +54,73 @@ import static org.junit.Assert.*;
 @Config(manifest = Config.NONE, sdk = 35, packageName = "com.douai.module")
 @LooperMode(LooperMode.Mode.PAUSED)
 public final class LiquidGlassRenderingTest {
+    @Test public void stablePauseKeepsOneSampleUntilSeekGeometryOrResume() {
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            backdrop.setSource(f.surface);
+            Object paused = new Object();
+            for (int i = 0; i < 375; i++) {
+                f.now += 80;
+                backdrop.refresh(view -> null);
+                f.copy.complete(i, PixelCopy.SUCCESS);
+            }
+            assertEquals(375, f.copy.requests.size());
+            f.now += 80;
+            backdrop.refresh(view -> paused);
+            f.copy.complete(375, PixelCopy.SUCCESS);
+            Bitmap held = backdrop.frame();
+            for (int i = 0; i < 375; i++) {
+                f.now += 80;
+                backdrop.prepareForDraw();
+                backdrop.refresh(view -> paused);
+            }
+            assertEquals(376, f.copy.requests.size());
+            assertSame(held, backdrop.frame());
+            backdrop.refresh(view -> null);
+            f.copy.complete(376, PixelCopy.SUCCESS);
+            assertTrue(held.isRecycled());
+            f.now += 80;
+            backdrop.refresh(view -> paused);
+            f.copy.complete(377, PixelCopy.SUCCESS);
+            f.surface.setTranslationY(10);
+            backdrop.prepareForDraw();
+            f.now += 80;
+            backdrop.refresh(view -> paused);
+            f.copy.complete(378, PixelCopy.SUCCESS);
+            f.now += 80;
+            backdrop.refresh(view -> null);
+            assertEquals(380, f.copy.requests.size());
+            f.copy.complete(379, PixelCopy.SUCCESS);
+        }
+        assertBudgetAvailable();
+    }
+
+    @Test public void pausedSampleCannotOverwriteAnotherPlaybackSession() {
+        try (Fixture f = new Fixture(); LiquidGlassBackdrop backdrop = f.backdrop()) {
+            backdrop.setSource(f.surface);
+            Object[] pause = {new Object()};
+            backdrop.refresh(view -> pause[0]);
+            pause[0] = new Object();
+            f.copy.complete(0, PixelCopy.SUCCESS);
+            assertNull(backdrop.frame());
+            assertTrue(f.copy.requests.get(0).bitmap.isRecycled());
+            f.now += 80;
+            backdrop.refresh(view -> pause[0]);
+            f.copy.complete(1, PixelCopy.SUCCESS);
+            assertNotNull(backdrop.frame());
+            ValidSurface replacement = new ValidSurface();
+            try {
+                f.surface.currentSurface = replacement;
+                f.now += 80;
+                backdrop.refresh(view -> pause[0]);
+                assertSame(replacement, f.copy.requests.get(2).source);
+                f.copy.complete(2, PixelCopy.SUCCESS);
+            } finally {
+                replacement.release();
+            }
+        }
+        assertBudgetAvailable();
+    }
+
     @Test public void theSameNativeViewCanBeReboundAfterTemporaryDetach() {
         try(Fixture f=new Fixture();LiquidGlassBackdrop backdrop=f.backdrop()){
             backdrop.setSource(f.surface);

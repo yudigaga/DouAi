@@ -59,6 +59,9 @@ public final class AutoPlayHookTest {
 
     public static class Holder {
         public FrameLayout w;
+        public View renderer;
+        public Holder getFeedPlayerView() { return this; }
+        public View getVideoView() { return renderer; }
         public ItemParams A2;
         public String aid;
         public Aweme getAweme() { return new Aweme(aid); }
@@ -419,6 +422,32 @@ public final class AutoPlayHookTest {
             f.root.focused = true;
             f.completed("one");
             assertEquals(1, f.panel.B3.nextCalls);
+        }
+    }
+
+    @Test public void onlyTheCurrentPausedRendererSharesOneFrameAcrossSamples() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+        try (Fixture f = new Fixture(Collections.emptyMap(), false, true)) {
+            View renderer = new View(f.activity);
+            f.selected.renderer = renderer;
+            assertNull(f.hook.pausedFrameFor(renderer));
+            f.harness.invoke(TestRenderDispatcher.class.getMethod("paused", String.class), f.dispatcher, "one");
+            idle();
+            Object pause = f.hook.pausedFrameFor(renderer);
+            assertNotNull(pause);
+            assertNull(f.hook.pausedFrameFor(new View(f.activity)));
+            f.select(f.selected);
+            assertSame(pause, f.hook.pausedFrameFor(renderer));
+            f.selected.aid = "two";
+            assertNull(f.hook.pausedFrameFor(renderer));
+            f.selected.aid = "one";
+            f.harness.invoke(TestRenderDispatcher.class.getMethod("playing", String.class), f.dispatcher, "one");
+            idle();
+            assertNull(f.hook.pausedFrameFor(renderer));
+            f.harness.invoke(TestRenderDispatcher.class.getMethod("paused", String.class), f.dispatcher, "one");
+            idle();
+            assertNotNull(f.hook.pausedFrameFor(renderer));
+            assertNotSame(pause, f.hook.pausedFrameFor(renderer));
         }
     }
 

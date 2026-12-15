@@ -538,6 +538,7 @@ public final class DouAiModule extends XposedModule {
             }
             controller = new com.douai.module.feature.LiquidGlassController(context, localOptions,
                     message -> DouAiLog.event("liquid_glass", "runtime", "observation", message));
+            controller.setPlaybackProvider(() -> autoPlayHook);
             windowHooks = new com.douai.module.feature.LiquidGlassWindowHooks(hookFramework(), controller,
                     hostClassLoader,message -> DouAiLog.event("liquid_glass", "window_hook", "observation", message));
             HostUiController ui = hostUiController;

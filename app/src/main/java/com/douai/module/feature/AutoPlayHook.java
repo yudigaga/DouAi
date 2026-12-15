@@ -64,6 +64,7 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
     private boolean backwardArmed;
     private volatile String selectedAid;
     private volatile boolean paused;
+    private Object pauseToken;
     private boolean attempted;
     private boolean pendingAdvance;
     private boolean touching;
@@ -126,6 +127,19 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
 
     public Boolean pauseStateFor(String aid) {
         return aid == null || !aid.equals(selectedAid) ? null : paused;
+    }
+
+    /** A player may resume and pause again between two background samples. */
+    Object pausedFrameFor(View source) {
+        if (pauseToken == null || activeRoot() == null || source == null) return null;
+        Object holder = selectedHolder.get();
+        Object player = HostTargets.invoke(holder, "getFeedPlayerView");
+        if (HostTargets.invoke(player, "getVideoView") != source) return null;
+        try {
+            return Boolean.TRUE.equals(pauseStateFor(aid(holder))) ? pauseToken : null;
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return null;
+        }
     }
 
     public static AutoPlayHook install(XposedInterface framework, HostScanReport report,
@@ -219,6 +233,7 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
                         if (aid != null && aid.equals(installed.selectedAid)) {
                             if(!installed.ownsSelectedDispatcher(dispatcher))return;
                             if (observedFlow == installed.playbackFlow) installed.observePlayback(isPause ? "paused" : "playing");
+                            if (installed.paused != isPause) installed.pauseToken = isPause ? new Object() : null;
                             installed.paused = isPause;
                             if (isPause) {
                                 if(aid.equals(installed.transitionTargetAid))installed.dismissTransitionFrame(false);
@@ -382,6 +397,7 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
             selectedAid = aid;
             if (!sameSelection) {
                 paused = false;
+                pauseToken = null;
                 playbackFlow = com.douai.module.analytics.LocalAnalytics.get(application).beginOperation(aid,"playback");
                 playbackState = null; playbackSequence = 0;
                 Object gesturePager = backwardPager.get();
@@ -739,6 +755,7 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
         selectedRoot.clear();
         selectedAid = null;
         paused = true;
+        pauseToken = null;
     }
 
     private void fail(Throwable failure) {

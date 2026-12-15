@@ -70,6 +70,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     private SurfaceHolder watchedHolder;
     private Sample displayed;
     private Snapshot displayedGeometry;
+    private Object displayedPause;
     private Snapshot attemptedGeometry;
     private long generation;
     private long lastAttempt = Long.MIN_VALUE;
@@ -143,6 +144,10 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     }
 
     public void refresh() {
+        refresh(null);
+    }
+
+    void refresh(java.util.function.Function<View,Object> pausedFrame) {
         if (closed) return;
         if (Build.VERSION.SDK_INT < 33) { clearFrame(); report("compat_api"); return; }
         if (!windowRoot.isAttachedToWindow() || !windowRoot.isShown()) {
@@ -150,6 +155,9 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         }
         Snapshot geometry = snapshot();
         if (geometry == null) { clearFrame(); return; }
+        Object pause = geometry.profile == null && pausedFrame != null ? pausedFrame.apply(source) : null;
+        if (pause != null && pause == displayedPause && displayedGeometry.same(geometry)) return;
+        displayedPause = null;
         syncDisplayedGeometry(geometry);
         if(attemptedGeometry!=null && !attemptedGeometry.sameCaptureSource(geometry)){
             failures=0;
@@ -183,7 +191,8 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
             if (!delivered.compareAndSet(false, true)) return;
             releaseFlight(flight);
             Snapshot current = closed ? null : snapshot();
-            if (closed || generation != requestGeneration || !geometry.same(current)) {
+            if (closed || generation != requestGeneration || !geometry.same(current)
+                    || geometry.profile == null && pausedFrame != null && pause != pausedFrame.apply(source)) {
                 pending.close(); return;
             }
             if(result!=PixelCopy.SUCCESS){
@@ -207,6 +216,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
             }
             displayed = pending;
             displayedGeometry = geometry;
+            displayedPause = pending.poster ? null : pause;
             failures = 0;
             report(pending.poster?"feed_poster_sample":geometry.profile==null
                     ?(geometry.surface!=geometry.outerSurface?"media_sample_child":"media_sample")
@@ -512,6 +522,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
             }
             clearFrame();
         }else if(!displayedGeometry.same(current)){
+            displayedPause=null;
             if(recentFrame())displayedGeometry=current;
             else clearFrame();
         }else if(failures>0 && !recentFrame()){
@@ -535,6 +546,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
 
     private void clearFrame() {
         Sample old = displayed;
+        displayedPause = null;
         displayed = null; displayedGeometry = null;
         if (old != null) { changed(); old.close(); }
     }

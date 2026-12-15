@@ -43,6 +43,9 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     private LocalOptions options;
     private volatile boolean closed;
     private boolean interacting;
+    private long sampleUntil;
+    private java.util.function.Supplier<AutoPlayHook> playback;
+    private final java.util.function.Function<View,Object> pausedFrame = this::pausedFrameFor;
     private final Runnable releaseTouch=()->motionInteracting(false);
 
     public static boolean supports(HostAdaptation.Profile profile) {
@@ -53,6 +56,16 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         app=(Application)context.getApplicationContext();this.log=log==null?ignored->{}:log;
         this.options=options;settings=LiquidGlassSettings.read(options);
         app.registerActivityLifecycleCallbacks(this);
+    }
+
+    public void setPlaybackProvider(java.util.function.Supplier<AutoPlayHook> provider) {
+        playback = provider;
+    }
+
+    private Object pausedFrameFor(View source) {
+        if (interacting || android.os.SystemClock.uptimeMillis() < sampleUntil) return null;
+        AutoPlayHook player = playback == null ? null : playback.get();
+        return player == null ? null : player.pausedFrameFor(source);
     }
 
     public void setOptions(LocalOptions options) {
@@ -126,6 +139,8 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     }
     private void motionInteracting(boolean value){
         if(closed)return;interacting=value;for(Monitor monitor:windows.values())monitor.motion.setInteracting(value);
+        // A seek can deliver its final video buffer after the finger has lifted.
+        if(!value)sampleUntil=android.os.SystemClock.uptimeMillis()+350;
     }
 
     private void attach(View root,Activity owner) {
@@ -238,7 +253,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             }
             if(root.isShown() && foregroundWindow(Monitor.this)){
                 if(followSelectedFeed)syncSelectedFeedSource();
-                if(source!=null)backdrop.refresh();
+                if(source!=null)backdrop.refresh(pausedFrame);
             }
             main.postDelayed(this,80);
         }};
