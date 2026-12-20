@@ -50,12 +50,16 @@ public final class DownloadTasks {
         public final String id, name, phase, status;
         public final long bytes, totalBytes;
         public final int completedFiles, totalFiles;
-        public final boolean cancellable;
+        public final boolean cancellable, retryable;
         public Snapshot(String id, String name, String phase, String status, long bytes, long totalBytes,
                         int completedFiles, int totalFiles, boolean cancellable) {
+            this(id, name, phase, status, bytes, totalBytes, completedFiles, totalFiles, cancellable, false);
+        }
+        Snapshot(String id, String name, String phase, String status, long bytes, long totalBytes,
+                 int completedFiles, int totalFiles, boolean cancellable, boolean retryable) {
             this.id = id; this.name = name; this.phase = phase; this.status = status;
             this.bytes = bytes; this.totalBytes = totalBytes; this.completedFiles = completedFiles;
-            this.totalFiles = totalFiles; this.cancellable = cancellable;
+            this.totalFiles = totalFiles; this.cancellable = cancellable; this.retryable = retryable;
         }
     }
 
@@ -74,23 +78,79 @@ public final class DownloadTasks {
         synchronized (TASKS) { task = TASKS.get(id); }
         if (task != null) task.cancel();
     }
+    public static void retry(String id) {
+        Task task;
+        synchronized (TASKS) { task = TASKS.get(id); }
+        if (task == null) return;
+        Work work;
+        String key;
+        synchronized (task) {
+            work = task.retryWork;
+            if (!task.terminal || work == null) return;
+            key = task.retryKey;
+            task.retryWork = null;
+        }
+        changed();
+        Task retried = submit(task.context, key, task.label, work, task.log, null, 0, work);
+        if (retried == null) {
+            synchronized (task) { if (key.equals(task.retryKey)) task.retryWork = work; }
+            changed();
+        }
+    }
     static Task submit(Context source, String key, String name, Work work, Consumer<String> log) {
         return submit(source,key,name,work,log,null,0);
     }
     static Task submit(Context source, String key, String name, Work work, Consumer<String> log,
             com.douai.module.analytics.LocalAnalytics.FlowOperation flow, int taskIndex) {
+        return submit(source, key, name, work, log, flow, taskIndex, false);
+    }
+    static Task submit(Context source, String key, String name, Work work, Consumer<String> log,
+            com.douai.module.analytics.LocalAnalytics.FlowOperation flow, int taskIndex, boolean canRetry) {
+        return submit(source, key, name, work, log, flow, taskIndex, canRetry ? work : null);
+    }
+
+    static Task submit(Context source, String key, String name, Work work, Consumer<String> log,
+            com.douai.module.analytics.LocalAnalytics.FlowOperation flow, int taskIndex, Work retry) {
         Context application = source.getApplicationContext();
         Task task = new Task(application == null ? source : application, key, name, log,
                 key.startsWith("third-party\n") ? "第三方下载失败，请重试" : "媒体保存失败，请重试");
+        if (retry != null) task.retryKey = key;
         synchronized (TASKS) { TASKS.put(task.id, task); }
         task.transfer.analytics = flow; task.transfer.analyticsTask = taskIndex;
         task.operation.stage("queue_requested", "business_result=pending");
-        BoundedMediaQueue.Handle handle = QUEUE.submit(key, task.operation.wrap(() -> task.run(work)),
-                task.operation.wrap(task::released));
+        BoundedMediaQueue.Rejection[] rejection = new BoundedMediaQueue.Rejection[1];
+        BoundedMediaQueue.Handle handle = QUEUE.submit(key, task.operation.wrap(() -> task.run(work, retry)),
+                task.operation.wrap(task::released), reason -> rejection[0] = reason);
         if (handle == null) {
-            task.operation.finish(DouAiLog.Outcome.SKIPPED, "deduplicated_or_queue_full", "queue_did_not_accept");
-            synchronized (TASKS) { TASKS.remove(task.id); }
+            boolean duplicate = rejection[0] == BoundedMediaQueue.Rejection.DUPLICATE;
+            String reason = duplicate ? "duplicate" : "queue_full";
+            task.operation.finish(DouAiLog.Outcome.SKIPPED, reason, "queue_did_not_accept");
+            if (retry == null) {
+                synchronized (TASKS) { TASKS.remove(task.id); }
+            } else {
+                String message = duplicate ? "素材已在下载队列中" : "下载队列已满，请稍后再试";
+                synchronized (task) {
+                    task.status = "not_queued";
+                    task.transfer.phase = message;
+                    task.retryKey = null;
+                    task.terminal = true;
+                }
+                trim();
+                changed();
+                MAIN.post(() -> Toast.makeText(task.context, message, Toast.LENGTH_SHORT).show());
+            }
             return null;
+        }
+        synchronized (TASKS) {
+            if (TASKS.containsKey(task.id)) for (Task older : TASKS.values()) {
+                if (older == task) break;
+                synchronized (older) {
+                    if (older.terminal && key.equals(older.retryKey)) {
+                        older.retryKey = null;
+                        older.retryWork = null;
+                    }
+                }
+            }
         }
         if (flow != null) flow.stage("accepted", taskIndex);
         synchronized (task) { if (!task.terminal) task.handle = handle; }
@@ -119,6 +179,7 @@ public final class DownloadTasks {
     static final class Task {
         final String id = UUID.randomUUID().toString();
         final Context context;
+        final String label;
         final Consumer<String> log;
         final String failureMessage;
         private final AnalyticsActionCapture analytics;
@@ -130,9 +191,12 @@ public final class DownloadTasks {
         volatile String result = "failed";
         volatile String successMessage = "下载已完成";
         volatile boolean terminal;
+        volatile Work retryWork;
+        String retryKey;
+        DownloadFailure failureReason = DownloadFailure.UNKNOWN;
         final AtomicBoolean disconnectQueued = new AtomicBoolean();
         Task(Context context, String key, String name, Consumer<String> log, String failureMessage) {
-            this.context = context; this.log = log; this.failureMessage = failureMessage;
+            this.context = context; this.label = name; this.log = log; this.failureMessage = failureMessage;
             parser = key.startsWith("third-party\nparse\n");
             String feature = parser ? "third_party_parse" : key.startsWith("third-party\n")
                     ? "third_party_download" : key.startsWith("official-live-photo\n") ? "live_photo_download" : "media_download";
@@ -146,9 +210,12 @@ public final class DownloadTasks {
         }
         Snapshot snapshot() {
             return new Snapshot(id, transfer.name, transfer.phase, status, transfer.bytes, transfer.totalBytes,
-                    transfer.completedFiles, transfer.totalFiles, !terminal && !"cancelling".equals(status));
+                    transfer.completedFiles, transfer.totalFiles, !terminal && !"cancelling".equals(status),
+                    terminal && retryWork != null);
         }
-        void run(Work work) {
+        void run(Work work) { run(work, null); }
+
+        void run(Work work, Work retry) {
             java.util.concurrent.ScheduledFuture<?> watchdog = null;
             try {
                 operation.stage("queue_admitted", "accepted=true; business_result=pending");
@@ -165,9 +232,13 @@ public final class DownloadTasks {
                 transfer.complete();
                 result = "completed";
             } catch (Exception failure) {
-                transfer.transportTimedOut |= failure instanceof java.net.SocketTimeoutException || failure instanceof java.util.concurrent.TimeoutException;
+                failureReason = transfer.cleanupUnconfirmed ? DownloadFailure.RESIDUE : DownloadFailure.classify(failure);
+                transfer.transportTimedOut |= failureReason == DownloadFailure.TIMEOUT;
                 result = transfer.isTimedOut() ? "timed_out" : transfer.isCancelled()
                         || failure instanceof java.util.concurrent.CancellationException ? "cancelled" : "failed";
+                if ("failed".equals(result) && failureReason.retryable && transfer.savedEvidenceCount == 0) {
+                    retryWork = retry;
+                }
                 operation.error("download_work", failure);
                 if ("failed".equals(result) && log != null) try {
                     log.accept("Download failed: " + failure.getClass().getSimpleName());
@@ -212,10 +283,15 @@ public final class DownloadTasks {
             synchronized (this) {
                 if (terminal) { operation.stage("duplicate_release", "ignored=true"); return; }
                 status = transfer.isTimedOut() ? "timed_out" : transfer.isCancelled() ? "cancelled" : result;
-                terminal = true;
+                if (!"failed".equals(status)) retryWork = null;
+                if (retryWork == null) retryKey = null;
                 handle = null;
-                transfer.phase = "completed".equals(status) ? "已完成" : "cancelled".equals(status) ? "已取消"
-                        : "timed_out".equals(status) ? "超过 30 分钟，已停止" : "下载失败，请重试";
+                transfer.phase = failureReason == DownloadFailure.RESIDUE ? failureReason.message
+                        : "completed".equals(status) ? "已完成" : "cancelled".equals(status) ? "已取消"
+                        : "timed_out".equals(status) ? "超过 30 分钟，已停止"
+                        : failureReason == DownloadFailure.UNKNOWN ? failureReason.message + "（编号 " + DouAiLog.reference(id) + "）"
+                        : failureReason.message;
+                terminal = true;
             }
             DouAiLog.Outcome outcome = "timed_out".equals(status) || "failed".equals(status) && transfer.transportTimedOut ? DouAiLog.Outcome.TIMED_OUT
                     : "cancelled".equals(status) ? DouAiLog.Outcome.CANCELLED
@@ -233,7 +309,8 @@ public final class DownloadTasks {
             trim(); changed();
             MAIN.post(() -> {
                 try { Toast.makeText(context, "completed".equals(status) ? successMessage
-                        : "failed".equals(status) ? failureMessage : transfer.phase, Toast.LENGTH_SHORT).show(); }
+                        : "failed".equals(status) && failureReason == DownloadFailure.UNKNOWN ? failureMessage
+                        : transfer.phase, Toast.LENGTH_SHORT).show(); }
                 catch (RuntimeException ignored) { }
             });
         }

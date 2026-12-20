@@ -64,6 +64,35 @@ public final class AutomationRateLimiterTest {
         assertNotNull(restarted.tryReserve("comment_reply", 100, "202", shared));
     }
 
+    @Test public void rulePreviewSharesFirstKeywordAndQuotaWithoutWritingReservations() {
+        Map<String, Object> values = new HashMap<>();
+        values.put("native_auto_reply", true);
+        values.put("reply_scope_mode", "whitelist");
+        values.put("reply_scope_relations", "following");
+        values.put("reply_mode", "keyword");
+        values.put("reply_keywords", "[{\"keyword\":\"hello\",\"reply\":\"first\"},{\"keyword\":\"hello world\",\"reply\":\"second\"}]");
+        values.put("reply_daily_limit", 1);
+        values.put("reply_user_cooldown_minutes", 60);
+        LocalOptions options = new LocalOptions(values);
+        AutomationRulePreview.Channel privateChat = AutomationRulePreview.Channel.PRIVATE;
+        String unknown = AutomationRulePreview.evaluate(options, limiter, 100, privateChat, "201", "对方",
+                "Hello World", "", "", false, AutomationRulePreview.Relationship.UNKNOWN);
+        assertTrue(unknown.startsWith("待核实"));
+        String matched = AutomationRulePreview.evaluate(options, limiter, 100, privateChat, "201", "对方",
+                "Hello World", "", "", false, AutomationRulePreview.Relationship.FOLLOWING);
+        assertTrue(matched.contains("首条回复规则「hello」"));
+        assertEquals("first", ReplyPolicy.reply("Hello World", options, new java.util.Random(1)));
+        assertTrue(preferences.getAll().isEmpty());
+        assertNotNull(limiter.tryReserve("comment_reply", 100, "201", options));
+        Map<String, ?> before = preferences.getAll();
+        String limited = AutomationRulePreview.evaluate(options, limiter, 100, privateChat, "201", "对方",
+                "Hello World", "", "", false, AutomationRulePreview.Relationship.FOLLOWING);
+        assertTrue(limited.contains("额度"));
+        assertEquals(before, preferences.getAll());
+        assertEquals(new AutomationRateLimiter.Usage(0, 1), limiter.today(100));
+        assertEquals(new AutomationRateLimiter.Usage(0, 0), limiter.today(101));
+    }
+
     @Test public void commentReplyDefaultsAndLegacyIndependentSettingsFollowParentReplyConfiguration() {
         Map<String, Object> ignoredLegacySettings = new HashMap<>();
         ignoredLegacySettings.put("comment_reply_daily_limit", 1);

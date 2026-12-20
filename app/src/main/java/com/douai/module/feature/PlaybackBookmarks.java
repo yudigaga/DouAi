@@ -30,7 +30,10 @@ public final class PlaybackBookmarks {
         Thread t=new Thread(r,"DouAi-bookmarks");t.setDaemon(true);return t;});
     static void attach(Navigator value){navigation=value;}
     static void detach(Navigator value){if(navigation==value)navigation=null;}
-    static boolean enabled(){return HostAdaptation.currentProfile()==HostAdaptation.PROFILE_410;}
+    static boolean supports(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+    static boolean enabled(){return supports(HostAdaptation.currentProfile());}
     static String account(){return NativeFollowLists.currentAccountUid();}
     private static boolean alive(Activity owner){return owner!=null&&!owner.isFinishing()&&!owner.isDestroyed();}
     private static void notice(Context owner,String text){Toast.makeText(owner,text,Toast.LENGTH_SHORT).show();}

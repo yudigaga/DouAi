@@ -80,6 +80,11 @@ public final class MediaStoreDownloader {
     }
     static boolean downloadImage(Context sourceContext,String url,String fileName,String tree,Consumer<String> log,
             com.douai.module.analytics.LocalAnalytics.FlowOperation flow,int taskIndex) {
+        return downloadImage(sourceContext, url, fileName, tree, log, flow, taskIndex, null, 0);
+    }
+
+    static boolean downloadImage(Context sourceContext, String url, String fileName, String tree, Consumer<String> log,
+            com.douai.module.analytics.LocalAnalytics.FlowOperation flow, int taskIndex, String workId, int sourceIndex) {
         String mimeType = fileName != null && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".png")
                 ? "image/png" : fileName != null
                 && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".webp")
@@ -88,13 +93,20 @@ public final class MediaStoreDownloader {
                 ? "image/gif" : fileName != null
                 && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".heic")
                 ? "image/heic" : "image/jpeg";
+        String assetKey = workId == null ? null : "official-image\n" + workId + '\n' + sourceIndex;
         return download(sourceContext, url, fileName, mimeType, Environment.DIRECTORY_PICTURES,
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, tree, log, flow, taskIndex);
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, tree, log, flow, taskIndex, assetKey);
     }
 
     private static boolean download(Context sourceContext, String url, String fileName,
                                     String mimeType, String directory, Uri collection,
                                     String tree, Consumer<String> log, com.douai.module.analytics.LocalAnalytics.FlowOperation flow, int taskIndex) {
+        return download(sourceContext, url, fileName, mimeType, directory, collection, tree, log, flow, taskIndex, null);
+    }
+
+    private static boolean download(Context sourceContext, String url, String fileName,
+                                    String mimeType, String directory, Uri collection, String tree, Consumer<String> log,
+                                    com.douai.module.analytics.LocalAnalytics.FlowOperation flow, int taskIndex, String assetKey) {
         if (sourceContext == null || fileName == null || fileName.isEmpty()
                 || fileName.contains("/") || fileName.contains("\\") || !isHttpUrl(url)) {
             DouAiLog.begin("media_download", "user_download").finish(DouAiLog.Outcome.SKIPPED,
@@ -104,15 +116,14 @@ public final class MediaStoreDownloader {
         Context context = sourceContext.getApplicationContext();
         if (context == null) context = sourceContext;
         Context targetContext = context;
-        String key = url + '\n' + fileName + '\n' + collection + '\n' + tree;
+        String key = (assetKey == null ? url : assetKey) + '\n' + fileName + '\n' + collection + '\n' + tree;
         if (DownloadTasks.submit(targetContext, key, fileName, transfer -> {
             transfer.file(fileName, 1);
             return tree == null || tree.isEmpty()
                     ? save(targetContext, url, fileName, mimeType, directory, collection, transfer)
                     : saveDocument(targetContext, url, fileName, mimeType, tree, transfer);
-        }, log, flow, taskIndex) == null) {
+        }, log, flow, taskIndex, true) == null) {
             safeLog(log, "Media save request was deduplicated or the queue is full");
-            toast(sourceContext, "媒体正在保存或下载队列已满");
             return false;
         }
         toast(sourceContext, "已加入下载任务，可从侧边栏查看进度或取消");
@@ -153,11 +164,7 @@ public final class MediaStoreDownloader {
                 return "媒体已保存到 " + directory + "/DouAi";
         } catch (Exception failure) {
             if (target != null) {
-                try {
-                    context.getContentResolver().delete(target, null, null);
-                } catch (RuntimeException ignored) {
-                    // Best-effort cleanup of an incomplete MediaStore row.
-                }
+                deleteRow(context.getContentResolver(), target, transfer);
             }
             transfer.check();
             throw failure;
@@ -343,10 +350,7 @@ public final class MediaStoreDownloader {
             transfer.complete();
             for (Uri output : created) transfer.saved("mediastore_bundle", output.toString(), -1);
         } catch (Exception failure) {
-            for (Uri target : created) {
-                try { resolver.delete(target, null, null); }
-                catch (RuntimeException ignored) { }
-            }
+            for (Uri target : created) deleteRow(resolver, target, transfer);
             transfer.check(); throw failure;
         }
     }
@@ -367,7 +371,7 @@ public final class MediaStoreDownloader {
             target = null;
             return "媒体已保存到所选目录";
         } catch (Exception failure) {
-            DownloadDocumentTree.delete(context.getContentResolver(), target);
+            if (!DownloadDocumentTree.delete(context.getContentResolver(), target)) transfer.cleanupUnconfirmed();
             transfer.check(); throw failure;
         } finally {
             close(connection, transfer);
@@ -404,7 +408,7 @@ public final class MediaStoreDownloader {
             for (Uri output : created) transfer.saved("document_bundle", output.toString(), -1);
         } catch (Exception failure) {
             for (Uri target : created) DownloadDocumentTree.delete(resolver, target);
-            DownloadDocumentTree.delete(resolver, directory);
+            if (!DownloadDocumentTree.delete(resolver, directory)) transfer.cleanupUnconfirmed();
             transfer.check(); throw failure;
         }
     }
@@ -459,7 +463,7 @@ public final class MediaStoreDownloader {
             for (File output : created) transfer.saved("legacy_bundle", output.getAbsolutePath(), output.length());
         } catch (Exception failure) {
             for (File file : created) file.delete();
-            directory.delete();
+            if (!directory.delete() && directory.exists()) transfer.cleanupUnconfirmed();
             transfer.check(); throw failure;
         }
         String[] paths = new String[created.size()];
@@ -468,9 +472,21 @@ public final class MediaStoreDownloader {
         catch (RuntimeException ignored) { /* Completed files remain saved if gallery indexing is unavailable. */ }
     }
 
+    private static void deleteRow(ContentResolver resolver, Uri target, DownloadTransfer transfer) {
+        try {
+            if (resolver.delete(target, null, null) > 0) return;
+            try (Cursor cursor = resolver.query(target, new String[]{MediaStore.MediaColumns._ID}, null, null, null)) {
+                if (cursor != null && !cursor.moveToFirst()) return;
+            }
+        } catch (RuntimeException ignored) {
+            // Retry requires evidence that the previous output is gone.
+        }
+        transfer.cleanupUnconfirmed();
+    }
+
     private static HttpURLConnection openBundleMedia(String url, DownloadTransfer transfer) throws Exception {
         transfer.check();
-        if (!isHttpUrl(url)) throw new IllegalArgumentException("下载地址无效");
+        if (!isHttpUrl(url)) throw DownloadFailure.SOURCE.error();
         HttpURLConnection connection = connections.open(URI.create(url));
         try {
             transfer.attach(connection);
@@ -480,13 +496,13 @@ public final class MediaStoreDownloader {
             connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) DouAi");
             int status = connection.getResponseCode();
             transfer.evidence("http_response", "status=" + status + "; result=transport_only; source_ref=" + DouAiLog.reference(url));
-            if (status < 200 || status >= 300) throw new IllegalStateException("媒体请求失败：HTTP " + status);
+            if (status < 200 || status >= 300) throw DownloadFailure.fromHttp(status);
             String type = connection.getContentType();
             if (type != null) {
                 type = type.toLowerCase(java.util.Locale.ROOT);
                 if (type.startsWith("text/") || type.contains("json") || type.contains("xml")
                         || type.contains("mpegurl") || type.contains("dash+xml")) {
-                    throw new IllegalStateException("下载字段返回了非媒体内容");
+                    throw DownloadFailure.SOURCE.error();
                 }
             }
             if (connection.getContentLengthLong() > MAX_DOWNLOAD_BYTES) throw new IllegalStateException("媒体文件过大");
@@ -512,8 +528,7 @@ public final class MediaStoreDownloader {
             transfer.advance(count);
         }
         transfer.check();
-        if (copied == 0) throw new IllegalStateException("下载内容为空");
-        if (expected >= 0 && copied != expected) throw new IllegalStateException("媒体文件未下载完整");
+        if (copied == 0 || expected >= 0 && copied != expected) throw DownloadFailure.INCOMPLETE.error();
     }
 
     private static void writeMetadata(OutputStream output, String text, DownloadTransfer transfer) throws Exception {
@@ -558,13 +573,25 @@ public final class MediaStoreDownloader {
                         transfer.saved("download_manager_status_successful", Long.toString(id), bytes);
                         return "媒体已保存到 " + directory + "/DouAi";
                     }
-                    if (status == DownloadManager.STATUS_FAILED) throw new IllegalStateException("系统下载失败");
+                    if (status == DownloadManager.STATUS_FAILED) {
+                        int reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                        if (reason == DownloadManager.ERROR_INSUFFICIENT_SPACE) throw DownloadFailure.SPACE.error();
+                        if (reason == DownloadManager.ERROR_DEVICE_NOT_FOUND) throw DownloadFailure.DIRECTORY.error();
+                        if (reason >= 400 && reason < 600) throw DownloadFailure.fromHttp(reason);
+                        throw DownloadFailure.UNKNOWN.error();
+                    }
                 }
                 Thread.sleep(250);
             }
         } finally {
             transfer.onStop(null);
-            if (!completed) manager.remove(id);
+            if (!completed) {
+                try {
+                    if (manager.remove(id) <= 0 && !transfer.isCancelled()) transfer.cleanupUnconfirmed();
+                } catch (RuntimeException unavailable) {
+                    transfer.cleanupUnconfirmed();
+                }
+            }
         }
     }
 

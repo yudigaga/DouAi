@@ -166,7 +166,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         return options != null && options.enabled(CommentAiSettings.TAKEOVER) && modelReady && SCENE.equals(scene);
     }
 
-    static boolean supportsHost(String packageName, HostAdaptation.Profile profile) {
+    public static boolean supportsHost(String packageName, HostAdaptation.Profile profile) {
         return HostAdaptation.TARGET_PACKAGE.equals(packageName) && profile == HostAdaptation.PROFILE_410
                 && profile.updateVersionCode == 41009900L;
     }
@@ -599,25 +599,29 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         try {
             ensureRecommending(session);
             CommentAiRecommendationPlan plan = CommentAiRecommendationPlan.fallback(prompt, document);
-            try {
-                String proposed = session.recommendationClient.replyStructuredAnalysisBounded(
-                        "comment_ai_recommendations:" + session.owner.source,
-                        CommentAiRecommendationPlan.request(prompt, document, answer), settings, "", "", 15);
-                ensureRecommending(session);
-                plan = CommentAiRecommendationPlan.parse(proposed, prompt, document);
-            } catch (CancellationException cancelled) { throw cancelled; }
-            catch (Exception unavailable) {
-                ensureRecommending(session);
-                safeLog("comment_ai_followup_plan_fallback; error=" + unavailable.getClass().getSimpleName());
+            List<Object> existingVideos;
+            synchronized (session) { existingVideos = new ArrayList<>(session.recommendationWorks.values()); }
+            boolean eligibleForSearch = useSearch && search != null && videoCards != null;
+            boolean needsSearch = shouldPlanRecommendationSearch(eligibleForSearch, !existingVideos.isEmpty());
+            if (!existingVideos.isEmpty()) onMain(() -> publishVideoRecommendations(session, existingVideos));
+            if (needsSearch) {
+                try {
+                    String proposed = session.recommendationClient.replyStructuredAnalysisBounded(
+                            "comment_ai_recommendations:" + session.owner.source,
+                            CommentAiRecommendationPlan.request(prompt, document, answer), settings, "", "", 15);
+                    ensureRecommending(session);
+                    plan = CommentAiRecommendationPlan.parse(proposed, prompt, document);
+                } catch (CancellationException cancelled) { throw cancelled; }
+                catch (Exception unavailable) {
+                    ensureRecommending(session);
+                    safeLog("comment_ai_followup_plan_fallback; error=" + unavailable.getClass().getSimpleName());
+                }
             }
             ensureRecommending(session);
             flow(session, "generated");
             CommentAiRecommendationPlan completedPlan = plan;
             onMain(() -> publishRecommendations(session, completedPlan));
-            // Reuse results already fetched by the answer; only an empty set needs one extra search.
-            boolean needsSearch;
-            synchronized (session) { needsSearch = session.recommendationWorks.isEmpty(); }
-            if (needsSearch && useSearch && search != null && videoCards != null) {
+            if (needsSearch) {
                 DouyinSearch.Request operation = null;
                 try {
                     operation = search.preparePage(plan.searchQuery, 5, 0, "");
@@ -634,16 +638,20 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
                     synchronized (session) { session.recommendationSearch = null; }
                     if (operation != null) try { operation.cancel(); } catch (RuntimeException ignored) { }
                 }
+                ensureRecommending(session);
+                List<Object> videos;
+                synchronized (session) { videos = new ArrayList<>(session.recommendationWorks.values()); }
+                onMain(() -> publishVideoRecommendations(session, videos));
             }
-            ensureRecommending(session);
-            List<Object> videos;
-            synchronized (session) { videos = new ArrayList<>(session.recommendationWorks.values()); }
-            onMain(() -> publishVideoRecommendations(session, videos));
         } catch (CancellationException cancelled) {
             onMain(() -> cancelSession(session, false));
         } catch (Exception failure) {
             safeLog("comment_ai_recommendations_failed; error=" + failure.getClass().getSimpleName());
         }
+    }
+
+    static boolean shouldPlanRecommendationSearch(boolean eligibleForSearch, boolean hasVideos) {
+        return eligibleForSearch && !hasVideos;
     }
 
     private void publishRecommendations(Session session, CommentAiRecommendationPlan plan) {

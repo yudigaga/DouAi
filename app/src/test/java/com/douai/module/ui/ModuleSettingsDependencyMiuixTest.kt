@@ -110,6 +110,25 @@ class ModuleSettingsDependencyMiuixTest {
         compose.runOnIdle { assertFalse(store.getBoolean("native_auto_reply", true)) }
     }
 
+    @Test fun searchLocatesHiddenAudioSelectorsWithoutEnablingReplacement() {
+        for ((query, result, parent) in listOf(
+            Triple("评论语音文件", "comment-voice-file", "comment-voice-replace"),
+            Triple("私聊语音文件", "message-voice-file", "message-voice-replace"),
+        )) {
+            compose.onNodeWithTag("settings.search").performTextReplacement(query)
+            compose.onNodeWithTag("settings.search.result.$result").performScrollTo().performClick()
+            val parentTitle = if (parent == "comment-voice-replace") "替换语音文件" else "替换私聊语音"
+            compose.runOnIdle {
+                val row = requireNotNull(root().findViewWithTag<View>("settings.toggle.$parentTitle"))
+                assertTrue(row.isShown)
+                assertEquals("settings.target.$parent", row.getTag(com.douai.module.R.id.settings_search_target))
+                assertFalse(store.getBoolean("comment_voice_replace", false))
+                assertFalse(store.getBoolean("dm_voice_replace", false))
+            }
+            closeChildren()
+        }
+    }
+
     @Test fun streakApiUsesExplicitTextSaveAndHidesOnlyTheUnusedFixedSource() {
         category(8)
         assertHidden("settings.option.选择用户")

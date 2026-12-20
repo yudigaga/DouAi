@@ -86,9 +86,12 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
 
     /** The verified current feed renderer, independent of optional framing and comment-panel geometry. */
     static View glassMedia(View windowRoot) {
-        if(windowRoot==null)return null;
-        GlassFeed feed=glassFeed(windowRoot,null);
+        GlassFeed feed=glassFeed(windowRoot);
         return feed==null?null:feed.render;
+    }
+
+    static GlassFeed glassFeed(View windowRoot) {
+        return windowRoot==null?null:glassFeed(windowRoot,null);
     }
 
     static Object glassWork(View render) {
@@ -145,7 +148,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     }
 
     private final FeedPlaybackSurface glassSurfaces;
-    private record GlassFeed(FeedVideoFraming owner,View card,View render,Object item,Object work) { }
+    record GlassFeed(FeedVideoFraming owner,View card,View render,Object item,Object work) { }
     private FeedVideoFraming(XposedInterface api,HostScanReport report,ClassLoader loader,VideoCropSettings settings,
                              Consumer<String> log,BooleanSupplier bottomSpaceEnabled) throws Exception {
         cropSettings=settings;

@@ -81,10 +81,11 @@ public class PlaybackReadingHostContractTest {
         File apk = new File(path);
         assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
         String eligibility = "LX/0ufE;";
-        Set<String> wanted = new HashSet<>(List.of(INFO, MAN, PANEL, SIM, VH, eligibility));
+        Set<String> wanted = new HashSet<>(List.of(INFO, MAN, PANEL, SIM, VH, eligibility, WORK, CH, CL, SUB));
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile zip = new ZipFile(apk)) {
-            for (String dex : List.of("classes24.dex", "classes30.dex", "classes39.dex", "classes42.dex")) {
+            for (String dex : List.of("classes13.dex", "classes16.dex", "classes19.dex", "classes24.dex",
+                    "classes30.dex", "classes39.dex", "classes42.dex")) {
                 try (var in = new BufferedInputStream(zip.getInputStream(zip.getEntry(dex)))) {
                     for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), in).getClasses()) {
                         if (wanted.remove(type.getType())) types.put(type.getType(), type);
@@ -102,6 +103,16 @@ public class PlaybackReadingHostContractTest {
         method(types, INFO, "getDuration", "J");
         method(types, MAN, "seek", "V", "F");
         method(types, eligibility, "LIZIZ", "Z", WORK);
+        method(types, WORK, "getMoreChapterList", LIST);
+        encoded(field(types, WORK, "claInfo", CL), "cla_info");
+        encoded(field(types, CL, "list", LIST), "list");
+        for (String name : List.of("format", "url", "language")) {
+            encoded(field(types, SUB, name, STR), name);
+        }
+        encoded(field(types, SUB, "expire", "J"), "expire");
+        encoded(field(types, CH, "timestamp", "I"), "timestamp");
+        encoded(field(types, CH, "desc", STR), "desc");
+        encoded(field(types, CH, "keyWord", STR), "key_word");
 
         boolean hundred = false;
         List<String> ops = new ArrayList<>();

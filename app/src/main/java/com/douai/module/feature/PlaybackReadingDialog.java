@@ -36,8 +36,11 @@ public final class PlaybackReadingDialog {
     public static void show(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek){open(owner,aweme,current,stableOwner,seek,"");}
     public static void showExport(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek){open(owner,aweme,current,stableOwner,seek,"export");}
     public static void showAsk(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek){open(owner,aweme,current,stableOwner,seek,"ask");}
+    public static boolean supports(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
     private static void open(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek,String action){
-        if(!HostAdaptation.PROFILE_410.equals(HostAdaptation.currentProfile()))return;
+        if(!supports(HostAdaptation.currentProfile()))return;
         Session previous=active.get();if(previous!=null)previous.close();
         if(owner==null||owner.isFinishing()||owner.isDestroyed())return;
         Session session=new Session(owner,aweme,current,stableOwner,seek);active=new java.lang.ref.WeakReference<>(session);session.show();
@@ -99,7 +102,7 @@ public final class PlaybackReadingDialog {
             for(PlaybackReadingText.Line line:rows)display.add(new MiuixPlaybackReading.Row((++at)+" · "+PlaybackSubtitleDocument.clock(line.millis),line.text));
             List<MiuixPlaybackReading.Row> refs=new ArrayList<>();
             for(PlaybackSubtitleDocument.Cue cue:verified)refs.add(new MiuixPlaybackReading.Row("点击跳到 "+PlaybackSubtitleDocument.clock(cue.startMs),cue.text));
-            body.render(status.isEmpty()?"共 "+rows.size()+" 条；选择字幕后才能导出和提问":status,display,document!=null,busy,modelCaption(),coverage,answer,refs,generation);
+            body.render(status.isEmpty()?"共 "+rows.size()+" 条；选择字幕后才能导出和提问":status,display,document!=null,busy,modelCaption(),coverage,answer,refs,generation,document);
         }
         public void chapters(){cancel();generation++;document=null;rows=chapters;status="章节；不会作为字幕证据发送";render();}
         public void track(){selectTrack("");}
@@ -121,11 +124,30 @@ public final class PlaybackReadingDialog {
             }catch(Exception failure){failed(token,failure,"字幕读取失败，请重新选择轨道重试");}});
         }
         public void row(int index){
-            if(!valid()||!foreground()||index<0||index>=rows.size())return;PlaybackReadingText.Line row=rows.get(index);
+            if(!valid()||!foreground()||index<0||index>=rows.size())return;
+            PlaybackReadingText.Line row=rows.get(index);
+            PlaybackSubtitleDocument track=document;
+            List<String> actions=new ArrayList<>();
+            if(row.millis>=0)actions.add("跳到这一段");
+            actions.add("复制原文");
+            if(track!=null&&!busy)actions.add("围绕这句提问");
             child=new MiuixDialogBuilder(owner,true).setTitle("字幕 / 章节原句").setMessage(row.text)
-                .setItems(row.millis<0?new String[]{"复制原文"}:new String[]{"跳到这一段","复制原文"},(d,which)->{
-                    if(!valid()||!foreground()){close();return;}if(which==0&&row.millis>=0){if(!seek.test(row.millis))toast("当前播放器不匹配，无法定位");}
-                    else{ClipboardManager clipboard=(ClipboardManager)owner.getSystemService(Activity.CLIPBOARD_SERVICE);if(clipboard!=null)clipboard.setPrimaryClip(ClipData.newPlainText("字幕原文",row.text));}
+                .setItems(actions.toArray(new String[0]),(d,which)->{
+                    if(!valid()||!foreground()){close();return;}
+                    if(track!=document||index>=rows.size()||rows.get(index)!=row)return;
+                    switch(actions.get(which)){
+                        case "跳到这一段":
+                            if(!seek.test(row.millis))toast("当前播放器不匹配，无法定位");
+                            break;
+                        case "围绕这句提问":
+                            if(!busy&&body!=null)try{body.focusQuestion(PlaybackSubtitleAiSource.around(track,index));}
+                            catch(IllegalArgumentException invalid){toast(invalid.getMessage());}
+                            break;
+                        case "复制原文":
+                            ClipboardManager clipboard=(ClipboardManager)owner.getSystemService(Activity.CLIPBOARD_SERVICE);
+                            if(clipboard!=null)clipboard.setPrimaryClip(ClipData.newPlainText("字幕原文",row.text));
+                            break;
+                    }
                 }).setNegativeButton("取消",null).show();
         }
         public void model(){

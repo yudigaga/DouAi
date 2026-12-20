@@ -9,6 +9,8 @@ import java.util.Map;
 /** An editing session for reply/comment settings; closing it invalidates late control callbacks. */
 public final class AutomationMessageSettings implements SettingsStore {
     public static final int DEFAULT_NOTICE_SECONDS = 3;
+    public static final String REPLY_CONFIRM = "reply_confirm_send";
+    public static final String COMMENT_CONFIRM = "comment_confirm_send";
     private final SettingsStore store;
     private final Runnable changed;
     private boolean closed;

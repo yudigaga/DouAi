@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -132,7 +134,9 @@ object MiuixSettingsViews {
         private var categorySearchTerms by mutableStateOf(titles.copyOf())
         private var categoryOrder by mutableStateOf(titles.indices.toList())
         private var featureSearch by mutableStateOf<List<FeatureSearch>>(emptyList())
+        private var favoriteIds by mutableStateOf<List<String>>(emptyList())
         private var onFeature: IntConsumer? = null
+        private var onFavorite: Consumer<String>? = null
         val view = ComposeView(environment.context())
 
         init {
@@ -156,6 +160,10 @@ object MiuixSettingsViews {
             require(ids.size == labels.size && ids.size == paths.size && ids.size == terms.size)
             onFeature = action
             featureSearch = ids.indices.map { FeatureSearch(ids[it], labels[it], paths[it], terms[it]) }
+        }
+        fun setFeatureFavorites(ids: Array<String>, toggle: Consumer<String>) {
+            onFavorite = toggle
+            favoriteIds = ids.toList()
         }
         fun bindBackNavigation(dialog: Dialog) = environment.bindBackNavigation(dialog)
         override fun close() {
@@ -208,20 +216,42 @@ object MiuixSettingsViews {
                 }
                 if (matching.isEmpty() && features.isEmpty()) BasicComponent(title = "没有匹配的设置分类")
                 if (query.isBlank()) {
+                    if (favoriteIds.isNotEmpty()) SmallTitle("常用设置")
+                    favoriteIds.forEach { id ->
+                        FeatureRow(id, featureSearch.indexOfFirst { it.id == id }, true)
+                    }
                     categoryOrder.forEach { index -> CategoryRow(index) }
                 } else {
                     matching.forEach { index -> CategoryRow(index) }
                 }
                 features.forEach { index ->
-                    val entry = featureSearch[index]
-                    BasicComponent(
-                        title = entry.title,
-                        summary = entry.path,
-                        modifier = Modifier.testTag("settings.search.result.${entry.id}"),
-                        onClick = { onFeature?.accept(index) },
-                    )
+                    FeatureRow(featureSearch[index].id, index, false)
                 }
             }
+        }
+
+        @Composable
+        private fun FeatureRow(id: String, index: Int, pinned: Boolean) {
+            val entry = featureSearch.getOrNull(index)
+            val favorite = id in favoriteIds
+            val title = entry?.title ?: "设置已移除"
+            val action: (() -> Unit)? = if (index < 0) null else ({ onFeature?.accept(index) })
+            BasicComponent(
+                title = title,
+                summary = entry?.path ?: id,
+                modifier = Modifier.testTag(if (pinned) "settings.favorite.result.$id" else "settings.search.result.$id"),
+                endActions = {
+                    IconButton(
+                        onClick = { onFavorite?.accept(id) },
+                        modifier = Modifier.testTag("settings.favorite.toggle.$id").semantics {
+                            contentDescription = (if (favorite) "取消收藏" else "收藏") + title
+                        },
+                    ) {
+                        Text(if (favorite) "★" else "☆", fontSize = 21.sp)
+                    }
+                },
+                onClick = action,
+            )
         }
 
         @Composable

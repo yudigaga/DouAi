@@ -33,6 +33,7 @@ import com.douai.module.config.AiProviderPresets;
 import com.douai.module.config.FeatureSettings;
 import com.douai.module.config.ConfigurationCatalog;
 import com.douai.module.config.SettingsStore;
+import com.douai.module.config.SettingsScenes;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.VideoCropSettings;
 import com.douai.module.scan.HostAdaptation;
@@ -43,7 +44,15 @@ import com.douai.module.config.SidebarSettings;
 import com.douai.module.config.PlaybackSpeedPresets;
 import com.douai.module.config.ThirdPartyDownloadSettings;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.feature.AuthorSpeedRules;
+import com.douai.module.feature.CommentAiAnalysisHook;
+import com.douai.module.feature.FeedFilterPolicy;
+import com.douai.module.feature.FeedFilterPreview;
 import com.douai.module.feature.FeedGestureToolsHook;
+import com.douai.module.feature.FollowListSnapshot;
+import com.douai.module.feature.HomeSidebarGestureHook;
+import com.douai.module.feature.HomeSidebarModuleHook;
+import com.douai.module.feature.HostDouyinSearch;
 import com.douai.module.feature.LiquidGlassController;
 import com.douai.module.feature.ProfileListEntry;
 import com.douai.module.feature.NativeFollowLists;
@@ -63,6 +72,7 @@ import java.util.function.Consumer;
 
 /** Shared settings behavior with Miuix host UI and a native recovery UI. */
 public final class ModuleSettingsScreen {
+    private static final String FAVORITES_KEY = "settings_favorites";
     private static final int TEXT = Color.rgb(31, 39, 45);
     private static final int MUTED = Color.rgb(105, 115, 122);
     private static final int ACCENT = Color.rgb(0, 151, 136);
@@ -120,6 +130,7 @@ public final class ModuleSettingsScreen {
             new SearchEntry("auto-reply", "私信自动回复", "自动回复 > 私聊与群聊", "私信 私聊 群聊 自动回复 回复提示词 接收范围 每日限制", SearchDestination.AUTO_REPLY),
             new SearchEntry("comment-reply", "评论回复", "自动回复 > 接收评论回复", "评论回复 楼中楼 回复评论 接收评论", SearchDestination.AUTO_REPLY),
             new SearchEntry("backup", "配置备份与恢复", "扩展功能 > 配置备份", "数据备份 导出配置 导入配置 恢复 迁移 密钥", SearchDestination.BACKUP),
+            new SearchEntry("settings-scenes", "配置方案", "扩展功能 > 配置方案", "日常 沉浸 轻量 临时停用 暂停 恢复 设置撤回", SearchDestination.EXTENSION, "settings.option.配置方案"),
             new SearchEntry("debug-logs", "调试与日志", "关于 > 调试与日志", "调试 debug 日志 log LSPosed 详细 简要 JSON 刷新 清空 复制 导出", SearchDestination.DEBUG_LOGS),
             new SearchEntry("speed", "自动倍速与自动播放", "自动播放 > 倍速数值", "倍速 播放速度 自动滑动 智能滑动 暂停评论", SearchDestination.AUTOPLAY),
             new SearchEntry("module-only-speed", "仅模块控制倍速", "自动播放 > 仅模块控制倍速", "倍速 独占 模块控制 官方倍速 长按 手动优先 1x 4x", SearchDestination.AUTOPLAY,
@@ -130,10 +141,14 @@ public final class ModuleSettingsScreen {
                     "settings.toggle.锁定最高画质"),
             new SearchEntry("interaction", "互动自动化", "自动播放 > 互动自动化", "自动点赞 自动关注 停止自动化", SearchDestination.INTERACTION),
             new SearchEntry("feed-filter", "视频筛选", "视频筛选 > 过滤总开关", "过滤 广告 直播 图集 关键词 时长 低赞 推荐商家 商品卡 购物卡 热点榜单 已看 去重 重复", SearchDestination.FILTER),
+            new SearchEntry("feed-filter-preview", "筛选预览", "视频筛选 > 筛选预览", "筛选记录 过滤原因 命中规则 整页筛空", SearchDestination.FILTER, "settings.option.筛选预览"),
             new SearchEntry("component-hide", "组件隐藏", "组件隐藏 > 隐藏与透明度", "界面 隐藏 透明度 自定义控件 暂停显示", SearchDestination.COMPONENT_HIDE),
             new SearchEntry("streak", "自动续火花", "自动续火花 > 选择用户", "续火花 好友 定时 结果未知 重试", SearchDestination.STREAK),
             new SearchEntry("message-recall", "消息防撤回", "消息管理 > 消息防撤回", "私信 防撤回 撤回背景 消息记录", SearchDestination.MESSAGE),
             new SearchEntry("gestures", "长按与双击手势", "界面相关 > 长按事件与双击事件", "手势 长按 双击 悬浮条 工具栏", SearchDestination.GESTURES),
+            new SearchEntry("immersive", "沉浸式全屏", "界面相关 > 沉浸式全屏", "隐藏 状态栏 导航栏 系统栏 沉浸 全屏", SearchDestination.GESTURES, "settings.option.沉浸式全屏"),
+            new SearchEntry("refresh-confirm", "首页刷新确认", "界面相关 > 首页刷新确认", "刷新 双击首页 防误触", SearchDestination.GESTURES, "settings.toggle.首页刷新确认"),
+            new SearchEntry("update-dialog", "去除更新弹窗", "基本功能 > 去除更新弹窗", "更新 升级 弹窗 提醒", SearchDestination.BASIC, "settings.toggle.去除更新弹窗"),
             new SearchEntry("comment-tools", "评论工具", "评论相关 > 长按操作", "复制评论 评论图片 复制源数据 查看评论数据 评论解析 JSON 语音摘要 彩色评论 后缀 替换语音", SearchDestination.COMMENT),
             new SearchEntry("comment-transcript", "语音转写", "评论相关 > 查看和复制语音转写", "评论转写 语音转文字", SearchDestination.COMMENT, "settings.toggle.查看和复制语音转写"),
             new SearchEntry("comment-search", "查找评论", "评论相关 > 在已加载评论中查找", "查评论 搜索评论", SearchDestination.COMMENT, "settings.toggle.在已加载评论中查找"),
@@ -269,6 +284,7 @@ public final class ModuleSettingsScreen {
             terms[index] = entry.searchText();
         }
         miuixHome.setFeatureSearch(ids, featureTitles, paths, terms, this::openFeatureSearch);
+        miuixHome.setFeatureFavorites(favoriteIds().toArray(new String[0]), this::toggleFavorite);
         View home = miuixHome.getView();
         home.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) { }
@@ -301,6 +317,7 @@ public final class ModuleSettingsScreen {
         featureSearchResults.setTag("settings.search.results");
         featureSearchResults.setVisibility(View.GONE);
         content.addView(featureSearchResults, matchWrap());
+        showFeatureSearch("");
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -314,20 +331,74 @@ public final class ModuleSettingsScreen {
 
     private void showFeatureSearch(String query) {
         featureSearchResults.removeAllViews();
-        featureSearchResults.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
-        if (query.isEmpty()) return;
+        java.util.Set<String> favorites = favoriteIds();
+        boolean showingFavorites = query.isEmpty();
+        featureSearchResults.setVisibility(showingFavorites && favorites.isEmpty() ? View.GONE : View.VISIBLE);
+        if (showingFavorites) {
+            if (favorites.isEmpty()) return;
+            TextView title = text("常用设置", 13, MUTED, true);
+            title.setPadding(dp(16), dp(12), dp(16), dp(3));
+            featureSearchResults.addView(title, matchWrap());
+            for (String id : favorites) addSearchRow(query, id, featureIndex(id), true);
+            return;
+        }
         for (int index = 0; index < FEATURE_SEARCH.length; index++) {
             SearchEntry entry = FEATURE_SEARCH[index];
             if (!entry.searchText().toLowerCase(java.util.Locale.ROOT).contains(query)) continue;
-            TextView row = text(entry.title + "\n" + entry.path, 15, TEXT, false);
-            row.setTag("settings.search.result." + entry.id);
-            row.setContentDescription(entry.title + "，" + entry.path);
-            row.setPadding(dp(16), dp(12), dp(16), dp(12));
-            row.setFocusable(true);
-            final int selected = index;
-            row.setOnClickListener(ignored -> openFeatureSearch(selected));
-            featureSearchResults.addView(row, matchWrap());
+            addSearchRow(query, entry.id, index, favorites.contains(entry.id));
         }
+    }
+
+    private void addSearchRow(String query, String id, int index, boolean favorite) {
+        SearchEntry entry = index < 0 ? null : FEATURE_SEARCH[index];
+        String title = entry == null ? "设置已移除" : entry.title;
+        String path = entry == null ? id : entry.path;
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setTag(query.isEmpty() ? "settings.favorite.result." + id : "settings.search.result." + id);
+        row.setContentDescription(title + "，" + path);
+        row.setPadding(dp(16), 0, dp(5), 0);
+        if (entry != null) {
+            row.setFocusable(true);
+            row.setOnClickListener(ignored -> openFeatureSearch(index));
+        }
+        TextView labels = text(title + "\n" + path, 15, TEXT, false);
+        labels.setPadding(0, dp(12), 0, dp(12));
+        row.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView star = text(favorite ? "★" : "☆", 23, ACCENT, false);
+        star.setGravity(Gravity.CENTER);
+        star.setTag("settings.favorite.toggle." + id);
+        star.setContentDescription((favorite ? "取消收藏" : "收藏") + title);
+        star.setFocusable(true);
+        star.setOnClickListener(ignored -> {
+            toggleFavorite(id);
+            showFeatureSearch(query);
+        });
+        row.addView(star, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        featureSearchResults.addView(row, matchWrap());
+    }
+
+    private static int featureIndex(String id) {
+        for (int index = 0; index < FEATURE_SEARCH.length; index++) {
+            if (FEATURE_SEARCH[index].id.equals(id)) return index;
+        }
+        return -1;
+    }
+
+    private java.util.LinkedHashSet<String> favoriteIds() {
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        String saved = repository.getString(FAVORITES_KEY, "");
+        for (String id : saved.split(",")) {
+            if (id.matches("[a-z0-9-]{1,48}")) ids.add(id);
+        }
+        return ids;
+    }
+
+    private void toggleFavorite(String id) {
+        java.util.LinkedHashSet<String> ids = favoriteIds();
+        if (!ids.remove(id) && featureIndex(id) >= 0) ids.add(id);
+        repository.putString(FAVORITES_KEY, String.join(",", ids));
+        if (miuixHome != null) miuixHome.setFeatureFavorites(ids.toArray(new String[0]), this::toggleFavorite);
     }
 
     private void openFeatureSearch(int index) {
@@ -357,6 +428,7 @@ public final class ModuleSettingsScreen {
         String targetId = entry.id;
         String feature = null;
         String hint = null;
+        String prerequisite = null;
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         switch (entry.id) {
             case "video-crop":
@@ -380,19 +452,47 @@ public final class ModuleSettingsScreen {
                 }
                 break;
             case "resume-playback":
+                feature = "resume_playback";
+                if (!FeedGestureToolsHook.supportsResumePlayback(profile))
+                    hint = "当前版本未适配“" + entry.title + "”。";
+                break;
             case "author-speed":
-                feature = "resume-playback".equals(entry.id) ? "resume_playback" : "author_speed";
-                if (!reading41()) hint = "当前版本未适配“" + entry.title + "”。";
+                feature = "author_speed";
+                if (!AuthorSpeedRules.supports(profile)) hint = "当前版本未适配“" + entry.title + "”。";
                 break;
             case "comment-transcript":
             case "comment-search":
                 feature = "comment_tools";
-                if (!reading41()) {
+                boolean available = "comment-search".equals(entry.id)
+                        ? com.douai.module.feature.LoadedCommentSearchHook.supportsLoadedSearch(profile) : reading41();
+                if (!available) {
                     hint = "当前版本未适配“" + entry.title + "”。其他评论工具见“长按操作”。";
                     target = scroll.findViewWithTag("settings.option.长按操作");
                     targetId = "comment-tools";
                 }
                 break;
+            case "download-name":
+                if (target != null && !repository.getBoolean("download_custom_name", false)) {
+                    prerequisite = "自定义文件名";
+                    targetId = "download-custom-name";
+                }
+                break;
+            case "comment-voice-file":
+                if (!repository.getBoolean("comment_voice_replace", false)) {
+                    prerequisite = "替换语音文件";
+                    targetId = "comment-voice-replace";
+                }
+                break;
+            case "message-voice-file":
+                if (!repository.getBoolean("dm_voice_replace", false)) {
+                    prerequisite = "替换私聊语音";
+                    targetId = "message-voice-replace";
+                }
+                break;
+        }
+        if (prerequisite != null) {
+            target = scroll.findViewWithTag("settings.toggle." + prerequisite);
+            toast("请先开启“" + prerequisite + "”，再设置" + entry.title + "。");
         }
         if (feature != null) {
             if (profile == null) toast("尚未识别抖音版本，适配状态未知。");
@@ -665,20 +765,7 @@ public final class ModuleSettingsScreen {
                 addSwitch("首页刷新确认", "",
                         repository.getBoolean("confirm_refresh", false), true,
                         value -> repository.putBoolean("confirm_refresh", value));
-                addDependentSwitch("首页右滑打开侧边栏", "",
-                        repository.getBoolean(SidebarSettings.ENABLED, false),
-                        value -> repository.putBoolean(SidebarSettings.ENABLED, value), () -> {
-                            addDependentSwitch("侧边栏显示项", "",repository.getBoolean(SidebarSettings.ITEMS_ENABLED,true),
-                                    value->repository.putBoolean(SidebarSettings.ITEMS_ENABLED,value),()->{
-                                        OptionRow[] sidebarItems = new OptionRow[1];
-                                        sidebarItems[0] = addOption("选择模块显示项", "", sidebarSelectionPreview(), true,
-                                                () -> showSidebarSelection(sidebarItems[0]));
-                                        addDependentSwitch("保留常用功能", "",repository.getBoolean(SidebarSettings.KEEP_COMMON,false),
-                                                value->repository.putBoolean(SidebarSettings.KEEP_COMMON,value),()->{
-                                                    addOption("常用功能显示项", "",null,true,this::showSidebarCommonSelection);
-                                                });
-                                    });
-                        });
+                addSidebarSettings();
                 break;
             case FILTER:
                 buildFeedFilters();
@@ -696,10 +783,17 @@ public final class ModuleSettingsScreen {
                                     value -> repository.putBoolean("smart_swipe", value));
                         });
                 buildPlaybackSpeedControls();
-                if (reading41()) {
+                if (FeedGestureToolsHook.supportsResumePlayback(HostAdaptation.currentProfile())) {
+                    addSectionLabel("断点续播 · " + hookSummary("resume_playback"));
                     addChoiceOption("断点续播", "resume_playback_mode", new String[]{"关闭", "提示恢复", "自动恢复"},
                             new String[]{"off", "prompt", "auto"}, "off");
-                    addLocalSwitch("作者独立倍速", "", "author_speed_enabled");
+                } else {
+                    addSectionLabel("断点续播 · " + featureSummary("resume_playback", false, "抖音 41.0.0 / 41.3.0"));
+                }
+                if (AuthorSpeedRules.supports(HostAdaptation.currentProfile())) {
+                    addLocalSwitch("作者独立倍速", hookSummary("author_speed"), "author_speed_enabled");
+                } else {
+                    addSectionLabel("作者独立倍速 · " + featureSummary("author_speed", false, "抖音 41.0.0 / 41.3.0"));
                 }
                 addLocalSwitch("锁定最高画质", "", LocalOptions.LOCK_HIGHEST_VIDEO_QUALITY);
                 addOption("互动自动化", "", null, true, this::showAutomationSettings);
@@ -788,6 +882,7 @@ public final class ModuleSettingsScreen {
                 addOption("子代理", "", null, true, this::showAiSubAgentSettings);
                 addOption("文本转语音设置", "", null, true, this::showSpeechSettings);
                 addOption("配置备份", "", null, true, this::showConfigBackup);
+                addOption("配置方案", "", null, true, this::showConfigScenes);
                 break;
             case ABOUT:
             case COMPONENT_HIDE:
@@ -846,6 +941,71 @@ public final class ModuleSettingsScreen {
         ConfigTransferDialog page = new ConfigTransferDialog(context, repository, miuixHome != null,
                 () -> settings = repository.load());
         showOptionDialog(page.dialog(), page::close);
+    }
+
+    private void showConfigScenes() {
+        LinearLayout previous = content;
+        LinearLayout panel = form();
+        content = panel;
+        OptionRow[] undo = new OptionRow[1];
+        for (SettingsScenes.Preset preset : SettingsScenes.Preset.values()) {
+            addOption(preset.title, "", null, true, () -> showScenePreview("应用" + preset.title + "方案",
+                    () -> SettingsScenes.previewPreset(repository, preset), () -> undo[0].setEnabled(true)));
+        }
+        undo[0] = addOption("撤回上次方案", "", null, SettingsScenes.canUndo(repository),
+                () -> showScenePreview("撤回上次方案", () -> SettingsScenes.previewUndo(repository),
+                        () -> undo[0].setEnabled(false)));
+        addSectionLabel("临时停用");
+        for (SettingsScenes.Scope scope : SettingsScenes.Scope.values()) {
+            OptionRow[] row = new OptionRow[1];
+            row[0] = addOption(scope.title, "", sceneScopeValue(scope), true, () -> {
+                boolean paused = SettingsScenes.isPaused(repository, scope);
+                showScenePreview((paused ? "恢复" : "临时停用") + scope.title,
+                        () -> SettingsScenes.previewPauseOrResume(repository, scope),
+                        () -> row[0].setValue(sceneScopeValue(scope)));
+            });
+        }
+        content = previous;
+        showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null).setTitle("配置方案")
+                .setView(scrolling(panel)).setNegativeButton("返回", null).create());
+    }
+
+    private String sceneScopeValue(SettingsScenes.Scope scope) {
+        return SettingsScenes.isPaused(repository, scope) ? "已停用 · 点击恢复" : "点击查看可暂停的设置";
+    }
+
+    private void showScenePreview(String title, java.util.function.Supplier<SettingsScenes.Preview> prepare,
+                                  Runnable applied) {
+        SettingsScenes.Preview preview;
+        try {
+            preview = prepare.get();
+        } catch (RuntimeException failure) {
+            toast(safeError(failure));
+            return;
+        }
+        String detail = preview.changes.isEmpty() ? "没有需要修改的设置。" : preview.changes;
+        if (preview.preserved > 0) detail += "\n已保留后来修改的 " + preview.preserved + " 项设置。";
+        if (preview.hasChanges()) detail += "\n设置保存后由当前抖音进程应用。";
+        AlertDialog.Builder builder = new MiuixDialogBuilder(context, miuixHome != null)
+                .setTitle(title).setMessage(detail).setNegativeButton("返回", null);
+        if (preview.hasChanges()) builder.setPositiveButton("确认", (dialog, which) ->
+                java.util.concurrent.CompletableFuture.runAsync(() -> preview.apply(repository))
+                        .whenComplete((ignored, failure) -> {
+                            Activity owner = findOwnerActivity(context);
+                            if (owner == null) return;
+                            owner.runOnUiThread(() -> {
+                                if (closed || owner.isDestroyed()) return;
+                                if (failure != null) {
+                                    Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                                    toast(safeError(cause));
+                                } else {
+                                    settings = repository.load();
+                                    applied.run();
+                                    toast("设置已保存");
+                                }
+                            });
+                        }));
+        showOptionDialog(builder.create());
     }
 
     private void showDebugLogs() {
@@ -1086,12 +1246,66 @@ public final class ModuleSettingsScreen {
                             value -> update(s -> withDuration(s, parseNonNegative(value)))));
         });
         setFeedFilterControlsEnabled(settings.feedFilterEnabled);
+        addOption("筛选预览", "查看本次打开抖音后主推荐列表命中的过滤规则。", null, true,
+                this::showFeedFilterPreview);
         if (reading41()) addOption("清空已看记录", "", null, true, () ->
                 new MiuixDialogBuilder(context, true).setTitle("清空当前账号已看记录？")
                         .setMessage("书签和本地分析数据会保留。")
                         .setNegativeButton("取消", null).setPositiveButton("清空", (dialog, which) ->
                                 com.douai.module.feature.SeenWorkHook.clearCurrentAccount(context,
                                         ok -> android.widget.Toast.makeText(context, ok ? "已清空" : "未能清空，请确认账号并重试", android.widget.Toast.LENGTH_SHORT).show())).show());
+    }
+
+    private void showFeedFilterPreview() {
+        NativeFollowLists.currentAccountUid();
+        long accountEpoch = FollowListSnapshot.current().accountEpoch;
+        List<FeedFilterPreview.Batch> batches = FeedFilterPreview.recentBatches();
+        LinearLayout panel = form();
+        TextView note = text("仅显示主推荐响应最近命中的规则和条目数。", 13, MUTED, false);
+        panel.addView(note, matchWrap());
+        if (batches.isEmpty()) {
+            panel.addView(text("暂无命中记录", 15, TEXT, false), matchWrap());
+        }
+        for (FeedFilterPreview.Batch batch : batches) {
+            String result = batch.retainedByEmptyGuard ? "整页筛空后保留" : "已从推荐列表过滤";
+            TextView title = text(result, 15, TEXT, true);
+            title.setPadding(0, dp(14), 0, dp(4));
+            panel.addView(title, matchWrap());
+            for (java.util.Map.Entry<FeedFilterPolicy.Reason, Integer> match : batch.ruleMatches.entrySet()) {
+                panel.addView(text(feedFilterReasonLabel(match.getKey()) + " · " + match.getValue() + " 条",
+                        14, MUTED, false), matchWrap());
+            }
+        }
+        AlertDialog dialog = new MiuixDialogBuilder(context, miuixHome != null).setTitle("筛选预览")
+                .setView(scrolling(panel)).setNegativeButton("返回", null).create();
+        AutoCloseable accountListener = NativeFollowLists.listen(() -> {
+            if (FollowListSnapshot.current().accountEpoch != accountEpoch) dialog.dismiss();
+        });
+        showOptionDialog(dialog, () -> {
+            try {
+                accountListener.close();
+            } catch (Exception failure) {
+                DouAiLog.failure("feed_filter", "preview_close", failure);
+            }
+        });
+    }
+
+    private static String feedFilterReasonLabel(FeedFilterPolicy.Reason reason) {
+        switch (reason) {
+            case ADVERTISEMENT: return "广告";
+            case LIVE: return "直播";
+            case IMAGE_POST: return "图集";
+            case RECOMMENDATION_CARD: return "推荐卡片";
+            case RECOMMENDATION_MERCHANT: return "推荐商家";
+            case KEYWORD: return "屏蔽关键词";
+            case MINIMUM_DURATION: return "过短视频";
+            case MINIMUM_LIKES: return "低于最低点赞数";
+            case PRODUCT_CARD: return "商品或购物卡片";
+            case HOTSPOT_RANK_CARD: return "热点榜单";
+            case MINI_GAME: return "小游戏";
+            case LONG_VIDEO: return "长视频";
+            default: return "其他过滤规则";
+        }
     }
 
     private void showProfileSelection(String title, java.util.Map<String, ProfileListEntry> available,
@@ -1121,17 +1335,59 @@ public final class ModuleSettingsScreen {
         addSwitch(title, summary, false, false, value -> { });
     }
 
+    private String hookSummary(String feature) {
+        switch (DouAiLog.hookState(feature)) {
+            case "installed": return "已接入，使用效果待验证。";
+            case "installation_failed": return "接入失败，请查看模块应用中的扫描诊断。";
+            default: return "接入状态尚未确认。";
+        }
+    }
+
+    private String featureSummary(String feature, boolean supported, String supportedVersions) {
+        if (HostAdaptation.currentProfile() == null) return "等待识别抖音版本。";
+        return supported ? hookSummary(feature) : "当前版本未适配。支持" + supportedVersions + "。";
+    }
+
+    private void addSidebarSettings() {
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        boolean supported = HomeSidebarGestureHook.supports(profile) && HomeSidebarModuleHook.supports(profile);
+        String summary = featureSummary("home_sidebar", supported, "抖音 41.0.0 和 41.3.0");
+        boolean enabled = repository.getBoolean(SidebarSettings.ENABLED, false);
+        if (profile != null && !supported) {
+            addSwitch("首页右滑打开侧边栏", summary, enabled, false, value -> { });
+            return;
+        }
+        addDependentSwitch("首页右滑打开侧边栏", profile == null ? "" : summary, enabled,
+                value -> repository.putBoolean(SidebarSettings.ENABLED, value), () -> {
+                    addDependentSwitch("侧边栏显示项", "", repository.getBoolean(SidebarSettings.ITEMS_ENABLED, true),
+                            value -> repository.putBoolean(SidebarSettings.ITEMS_ENABLED, value), () -> {
+                                OptionRow[] sidebarItems = new OptionRow[1];
+                                sidebarItems[0] = addOption("选择模块显示项", "", sidebarSelectionPreview(), true,
+                                        () -> showSidebarSelection(sidebarItems[0]));
+                                addDependentSwitch("保留常用功能", "", repository.getBoolean(SidebarSettings.KEEP_COMMON, false),
+                                        value -> repository.putBoolean(SidebarSettings.KEEP_COMMON, value),
+                                        () -> addOption("常用功能显示项", "", null, true, this::showSidebarCommonSelection));
+                            });
+                });
+    }
+
     private void addThemeSettings() {
         LiquidGlassSettings theme = themeSettings();
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        boolean supported = LiquidGlassController.supports(profile);
+        boolean themeCanApply = profile == null || supported;
         String[] labels = {"原版", "液态玻璃"};
         String[] values = {LiquidGlassSettings.ORIGINAL, LiquidGlassSettings.LIQUID_GLASS};
         ToggleControl[] gravity = new ToggleControl[1];
         ToggleControl[] hideLabels = new ToggleControl[1];
         OptionRow[] icons = new OptionRow[1];
         OptionRow[] choice = new OptionRow[1];
-        choice[0] = addOption("界面主题", "", labels[theme.enabled ? 1 : 0], true, () ->
+        choice[0] = addOption("界面主题", featureSummary("liquid_glass", supported, "抖音 41.0.0 和 41.3.0"),
+                labels[theme.enabled ? 1 : 0], true, () ->
                 showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null).setTitle("界面主题")
-                        .setSingleChoiceItems(labels, themeSettings().enabled ? 1 : 0, (dialog, which) -> {
+                        .setSingleChoiceItems(themeCanApply ? labels : new String[]{labels[0]},
+                                themeCanApply && themeSettings().enabled ? 1 : themeSettings().enabled ? -1 : 0,
+                                (dialog, which) -> {
                             repository.putString(LiquidGlassSettings.STYLE, values[which]);
                             choice[0].setValue(labels[which]);
                             gravity[0].setEnabled(which == 1);
@@ -1139,22 +1395,23 @@ public final class ModuleSettingsScreen {
                             icons[0].setEnabled(which == 1);
                             dialog.dismiss();
                         }).setNegativeButton("取消", null).create()));
-        gravity[0] = addSwitch("重力感应", "", theme.gravity, theme.enabled, false, value -> {
-            if (themeSettings().enabled) repository.putBoolean(LiquidGlassSettings.GRAVITY, value);
+        gravity[0] = addSwitch("重力感应", "", theme.gravity, theme.enabled && themeCanApply, false, value -> {
+            if (themeCanApply && themeSettings().enabled) repository.putBoolean(LiquidGlassSettings.GRAVITY, value);
         });
         boolean hidden;
         try { hidden=repository.getBoolean(HomeUiCustomizationSettings.HIDE_LABELS,false); }
         catch (ClassCastException ignored) { hidden=false; }
-        hideLabels[0]=addSwitch("隐藏导航文字", "无图标的位置保留文字", hidden,theme.enabled,false,value->{
-            if(themeSettings().enabled)repository.putBoolean(HomeUiCustomizationSettings.HIDE_LABELS,value);
+        hideLabels[0]=addSwitch("隐藏导航文字", "无图标的位置保留文字", hidden, theme.enabled && themeCanApply, false, value -> {
+            if (themeCanApply && themeSettings().enabled) repository.putBoolean(HomeUiCustomizationSettings.HIDE_LABELS, value);
         });
         icons[0]=addOption("首页图标", "", "SVG / WebP · 单项导入与恢复",theme.enabled,()->{
-            if(!themeSettings().enabled)return;
+            if(!themeCanApply || !themeSettings().enabled)return;
             if(homeIconSettingsPage!=null)homeIconSettingsPage.close();
             HomeIconSettingsDialog page=new HomeIconSettingsDialog(context,repository,miuixHome!=null,this::showOptionDialog);
             homeIconSettingsPage=page;
             showOptionDialog(page.dialog(),()->{page.close();if(homeIconSettingsPage==page)homeIconSettingsPage=null;});
         });
+        icons[0].setEnabled(theme.enabled && themeCanApply);
     }
 
     private LiquidGlassSettings themeSettings() {
@@ -1320,7 +1577,10 @@ public final class ModuleSettingsScreen {
     private void addCommentLongPressOption() {
         if (reading41()) {
             addLocalSwitch("查看和复制语音转写", "", "comment_transcript_enabled");
-            addLocalSwitch("在已加载评论中查找", "", "loaded_comment_search_enabled");
+        }
+        if (com.douai.module.feature.LoadedCommentSearchHook.supportsLoadedSearch(HostAdaptation.currentProfile())) {
+            addLocalSwitch("在已加载评论中查找", reading41() ? "" : "适用于原生面板中已加载的评论",
+                    "loaded_comment_search_enabled");
         }
         String[] labels = {"复制评论", "保存评论图片", "复制源数据"};
         String[] keys = {"copy_comment_text", "comment_media_tools", "copy_source_data"};
@@ -1364,15 +1624,21 @@ public final class ModuleSettingsScreen {
         content = panel;
         addOption("添加模型配置", "", null, true, this::showAiPresetPicker);
         addOption("测试当前配置", "", null, true, () -> showAiChat(null));
-        addLocalSwitch("接管评论 AI 解析", "", CommentAiSettings.TAKEOVER);
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile);
+        String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0");
+        addSwitch("接管评论 AI 解析", commentSummary, repository.getBoolean(CommentAiSettings.TAKEOVER, false),
+                commentSupported, value -> {
+                    if (commentSupported) repository.putBoolean(CommentAiSettings.TAKEOVER, value);
+                });
         AiModelSettings commentModels = aiSettings();
         String commentModelId = repository.getString(CommentAiSettings.MODEL_ID, "");
         String commentModelName = commentModelId.isEmpty() ? "跟随全局模型" : "请选择模型";
         for (AiModelConfig model : commentModels.configs) if (model.id.equals(
                 commentModelId.isEmpty() ? commentModels.activeId : commentModelId)) commentModelName = model.name;
         OptionRow[] commentModelRow = new OptionRow[1];
-        commentModelRow[0] = addOption("评论解析模型", "",
-                commentModelName, true, () -> {
+        commentModelRow[0] = addOption("评论解析模型", commentSupported ? "接管评论解析需要可用的模型配置。" : commentSummary,
+                commentModelName, commentSupported, () -> {
                     AiModelSettings current = aiSettings();
                     String[] names = new String[current.configs.size() + 1];
                     names[0] = "跟随全局模型";
@@ -1389,8 +1655,13 @@ public final class ModuleSettingsScreen {
                                 }
                             }).setNegativeButton("取消", null).create());
                 });
-        addLocalSwitch("允许 AI 使用抖音搜索", "",
-                CommentAiSettings.SEARCH);
+        boolean searchSupported = HostDouyinSearch.supports(profile);
+        addSwitch("允许 AI 使用抖音搜索", featureSummary("manual_ai_search", searchSupported, "抖音 41.0.0 和 41.3.0"),
+                repository.getBoolean(CommentAiSettings.SEARCH, false), searchSupported, value -> {
+                    if (searchSupported) repository.putBoolean(CommentAiSettings.SEARCH, value);
+                });
+        addOption("模型用量", "", null, true,
+                () -> com.douai.module.ui.ModelUsageDialog.show(context, miuixHome != null));
         addSectionLabel("已配置模型");
         AiModelSettings settings = aiSettings();
         if (settings.configs.isEmpty()) addUnavailable("尚未配置");
@@ -1740,12 +2011,10 @@ public final class ModuleSettingsScreen {
 
     private void showGestureSettings(String title, String prefix) {
         List<String> allActions = java.util.Arrays.asList(FeedGestureToolsHook.ACTION_IDS);
-        List<String> availableActions = new ArrayList<>(reading41() ? allActions : allActions.subList(0, 8));
-        if ("double_tap".equals(prefix)
-                && com.douai.module.scan.HostAdaptation.currentProfile() == com.douai.module.scan.HostAdaptation.PROFILE_413) {
-            availableActions.add("seek_back_10");
-            availableActions.add("seek_forward_10");
-            availableActions.add("like");
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        List<String> availableActions = new ArrayList<>();
+        for (String action : allActions) {
+            if (FeedGestureToolsHook.supportsGestureAction(profile, prefix, action)) availableActions.add(action);
         }
         String[] actionLabels = availableActions.stream()
                 .map(action -> FeedGestureToolsHook.ACTION_LABELS[allActions.indexOf(action)]).toArray(String[]::new);
@@ -2475,9 +2744,11 @@ public final class ModuleSettingsScreen {
 
     private enum SearchDestination {
         AI(null), SPEECH(null), BACKUP(null), DEBUG_LOGS(null), INTERACTION(null),
+        BASIC(Category.BASIC),
         DOWNLOAD(Category.DOWNLOAD), AUTO_COMMENT(Category.AUTO_COMMENT), AUTO_REPLY(Category.AUTO_REPLY),
         AUTOPLAY(Category.AUTOPLAY), FILTER(Category.FILTER), COMPONENT_HIDE(Category.COMPONENT_HIDE),
-        STREAK(Category.STREAK), MESSAGE(Category.MESSAGE), GESTURES(Category.INTERFACE), COMMENT(Category.COMMENT);
+        STREAK(Category.STREAK), MESSAGE(Category.MESSAGE), GESTURES(Category.INTERFACE), COMMENT(Category.COMMENT),
+        EXTENSION(Category.EXTENSION);
         final Category category;
         SearchDestination(Category category) { this.category = category; }
     }

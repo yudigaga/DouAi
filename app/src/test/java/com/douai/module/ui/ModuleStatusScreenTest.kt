@@ -1,5 +1,6 @@
 package com.douai.module.ui
 
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.content.res.Configuration
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.WindowCompat
+import com.douai.module.BuildConfig
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -65,15 +67,38 @@ class ModuleStatusScreenTest {
             screen.setScanStatus(ScanStatus("方法查找完成", "规则已匹配", true, true))
         }
         compose.onNodeWithText("LSPosed 已连接").assertIsDisplayed()
+        compose.onNodeWithText("规则已匹配\n请完全退出并重新打开抖音后生效。").assertDoesNotExist()
+        compose.onNodeWithTag("settings.status.scan").performScrollTo().performClick()
         compose.onNodeWithText("规则已匹配\n请完全退出并重新打开抖音后生效。")
-            .assertIsDisplayed()
+            .performScrollTo().assertIsDisplayed()
         compose.runOnUiThread {
             screen.setFrameworkSyncStatus(false, "连接已断开", "服务不可用")
             screen.setScanStatus(ScanStatus("等待抖音进程", "重新启动后读取诊断", false, false))
         }
         compose.onNodeWithText("LSPosed 已连接").assertDoesNotExist()
-        compose.onNodeWithText("连接已断开\n服务不可用").assertIsDisplayed()
-        compose.onNodeWithText("等待抖音进程").assertIsDisplayed()
+        compose.onNodeWithText("连接已断开\n服务不可用").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("等待抖音进程").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun liveModuleVersionShowsTheDifferenceAndCanCopyExpandedDiagnostics() {
+        compose.onNodeWithText("等待抖音上报").assertIsDisplayed()
+        compose.runOnUiThread {
+            screen.setScanStatus(ScanStatus("方法查找完成", "规则已匹配", true, false))
+            screen.setRuntimeModuleVersion("0.1.0")
+        }
+        compose.onNodeWithText("已安装 ${BuildConfig.VERSION_NAME}，抖音仍在使用 0.1.0。请完全退出抖音后重新打开。")
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("settings.status.scan").performScrollTo().performClick()
+        compose.onNodeWithText("复制扫描诊断").performScrollTo().performClick()
+        compose.runOnIdle {
+            val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+            assertEquals("方法查找完成\n规则已匹配", clipboard?.primaryClip?.getItemAt(0)?.text)
+            screen.setRuntimeModuleVersion(BuildConfig.VERSION_NAME)
+        }
+        compose.onNodeWithText("抖音已加载 ${BuildConfig.VERSION_NAME}").performScrollTo().assertIsDisplayed()
+        compose.runOnUiThread { screen.setRuntimeModuleVersion(null) }
+        compose.onNodeWithText("等待抖音上报").assertIsDisplayed()
     }
 
     @Test

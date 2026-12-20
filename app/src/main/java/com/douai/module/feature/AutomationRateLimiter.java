@@ -59,6 +59,25 @@ public final class AutomationRateLimiter {
         this.zone = zone;
     }
 
+    public record Usage(int commentsToday, int repliesToday) { }
+
+    public Usage today(long account) {
+        if (account <= 0) return null;
+        synchronized (LOCK) {
+            List<Record> records = read();
+            if (records == null) return null;
+            LocalDate today = date(clock.millis());
+            int comments = 0;
+            int replies = 0;
+            for (Record record : records) {
+                if (account != record.account || !today.equals(date(record.timestamp))) continue;
+                if ("comment".equals(record.kind)) comments++;
+                else replies++;
+            }
+            return new Usage(comments, replies);
+        }
+    }
+
     public boolean canSend(String kind, long account, String userId, LocalOptions options) {
         if (!valid(kind, account, userId, options)) return false;
         synchronized (LOCK) {

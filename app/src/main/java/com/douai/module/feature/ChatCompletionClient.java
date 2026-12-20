@@ -389,6 +389,7 @@ public final class ChatCompletionClient {
                                      RequestDeadline deadline, AtomicBoolean cancelledBeforeStart) throws Exception {
         ActiveRequest request = new ActiveRequest(cancelledBeforeStart);
         request.onPartial = onPartial;
+        request.usageFeature = usageFeature(conversation, request.trace.featureName());
         request.asynchronous = true;
         FutureTask<String> io = new FutureTask<>(() -> {
             if (cancelledBeforeStart != null) {
@@ -441,10 +442,13 @@ public final class ChatCompletionClient {
             throw new IllegalStateException("AI 请求繁忙，请稍后重试");
         } finally {
             io.cancel(false);
+            ModelUsageStore.Attempt lastUsage;
             synchronized (requestLock) {
+                lastUsage = request.usage;
                 request.commitHistory = null;
                 if (activeRequest == request) activeRequest = null;
             }
+            if (lastUsage != null) lastUsage.finish(false);
             cancelSearch(request);
             releaseAsync(request, false);
         }
@@ -609,8 +613,12 @@ public final class ChatCompletionClient {
     private ManualAiToolProtocol.Turn sendManualRound(AiModelConfig config, JSONObject body, ActiveRequest request,
                                                      RequestDeadline deadline) throws Exception {
         String endpoint = requestEndpoint(config, config.modelName);
-        HttpURLConnection connection = (HttpURLConnection) new URL(endpoint).openConnection();
+        ModelUsageStore.Attempt usage = beginUsage(config, request);
+        HttpURLConnection connection = null;
+        boolean success = false;
         try {
+            connection = connections.open(new URL(endpoint));
+            HttpURLConnection wire = connection;
             synchronized (requestLock) { ensureActive(request); request.connection = connection; request.input = null; }
             configure(connection, config);
             connection.setConnectTimeout(deadline.remainingMillis()); deadline.beforeIo(request, connection);
@@ -630,17 +638,26 @@ public final class ChatCompletionClient {
             InputStream input = connection.getInputStream();
             synchronized (requestLock) { ensureActive(request); request.input = input; }
             InputStream guarded = new FilterInputStream(input) {
-                @Override public int read() throws IOException { deadline.beforeIo(request, connection); int value = super.read(); deadline.beforeIo(request, connection); return value; }
-                @Override public int read(byte[] b, int o, int n) throws IOException { deadline.beforeIo(request, connection); int value = super.read(b, o, n); deadline.beforeIo(request, connection); return value; }
+                @Override public int read() throws IOException { deadline.beforeIo(request, wire); int value = super.read(); deadline.beforeIo(request, wire); return value; }
+                @Override public int read(byte[] b, int o, int n) throws IOException { deadline.beforeIo(request, wire); int value = super.read(b, o, n); deadline.beforeIo(request, wire); return value; }
             };
             String type = connection.getContentType();
+            ManualAiToolProtocol.Turn turn;
             if (config.streaming() && type != null && type.toLowerCase(java.util.Locale.ROOT).contains("text/event-stream")) {
-                return ManualAiToolProtocol.stream(config.protocol, guarded, preserveReply, () -> deadline.beforeIo(request, connection),
-                        text -> publishPartial(request, deadline, text));
+                turn = ManualAiToolProtocol.stream(config.protocol, guarded, preserveReply,
+                        () -> deadline.beforeIo(request, wire), text -> publishPartial(request, deadline, text),
+                        frame -> usage.tokens.accept(config.protocol, frame));
+            } else {
+                String response = readBounded(guarded, MAX_RESPONSE_BYTES);
+                acceptJsonUsage(usage, config.protocol, response);
+                turn = ManualAiToolProtocol.json(config.protocol, response, preserveReply);
             }
-            return ManualAiToolProtocol.json(config.protocol, readBounded(guarded, MAX_RESPONSE_BYTES), preserveReply);
+            ensureActive(request);
+            success = true;
+            return turn;
         } catch (ResponsesAnalysisStream.Failure failure) { throw manualFailure(failure); }
         finally {
+            usage.finish(success);
             releaseAsync(request, true);
             synchronized (requestLock) { if (request.connection == connection) { request.connection = null; request.input = null; } }
         }
@@ -857,11 +874,14 @@ public final class ChatCompletionClient {
             activeRequest = request;
         }
         HttpURLConnection connection = null;
+        ModelUsageStore.Attempt usage = null;
+        boolean success = false;
         request.trace.stage("model_transport_prepare", "protocol=" + config.protocol + ";streaming=" + config.streaming() + ";images=" + images.size() + ";history_rounds=" + prior.size() + ";prompt_chars=" + prompt.length() + ";document_chars=" + document.length());
         try {
             ensureActive(request);
             diagnostic(config, secondaryPrompt, prior.size(), "prepare", 0);
             JSONObject body = requestBody(config, prior, withDocument(prompt, document), images, secondaryPrompt);
+            usage = beginUsage(config, request);
             connection = connections.open(new URL(url));
             synchronized (requestLock) {
                 request.connection = connection;
@@ -894,10 +914,11 @@ public final class ChatCompletionClient {
             diagnostic(config, secondaryPrompt, prior.size(), "response", status);
             if (status < 200 || status >= 300) throw httpFailure(status);
             String result;
-            if (deadline != null) result = readStreamingResponse(config, connection, request, deadline, status, maximumReplyChars);
+            if (deadline != null) result = readStreamingResponse(config, connection, request, deadline, status, maximumReplyChars, usage);
             else {
                 String response = readResponse(connection, status);
                 ensureActive(request);
+                acceptJsonUsage(usage, config.protocol, response);
                 try {
                     validateCompletedJson(config.protocol, response, status);
                     result = parseReply(config.protocol, response);
@@ -925,6 +946,7 @@ public final class ChatCompletionClient {
             }
             request.trace.stage("model_output_validated", "chars=" + result.length() + ";protocol=" + config.protocol + ";delivery_confirmed=false");
             if (request.ownsTrace && !request.asynchronous) request.trace.finish(DouAiLog.Outcome.SUCCESS, "model_output_validated", "chars=" + result.length() + ";evidence=protocol_completion_and_output_bounds");
+            success = true;
             return result;
         } catch (Exception error) {
             if (request.externalCancellation == null) request.trace.error("model_transport", error);
@@ -934,6 +956,7 @@ public final class ChatCompletionClient {
             ensureActive(request);
             throw error;
         } finally {
+            if (usage != null) usage.finish(success);
             synchronized (requestLock) {
                 if (!request.asynchronous && activeRequest == request) activeRequest = null;
             }
@@ -943,7 +966,7 @@ public final class ChatCompletionClient {
     }
 
     private String readStreamingResponse(AiModelConfig config, HttpURLConnection connection, ActiveRequest request, RequestDeadline deadline,
-                                         int status, int maximumReplyChars) throws Exception {
+                                         int status, int maximumReplyChars, ModelUsageStore.Attempt usage) throws Exception {
         deadline.beforeIo(request, connection);
         InputStream input = connection.getInputStream();
         synchronized (requestLock) { request.input = input; }
@@ -966,7 +989,8 @@ public final class ChatCompletionClient {
             try {
                 return ProtocolResponseStream.read(config.protocol, guarded, maximumReplyChars,
                         () -> deadline.beforeIo(request, connection), value -> streamDiagnostic(request, deadline, value),
-                        request.onPartial == null ? null : value -> publishPartial(request, deadline, value));
+                        request.onPartial == null ? null : value -> publishPartial(request, deadline, value),
+                        frame -> usage.tokens.accept(config.protocol, frame));
             } catch (ResponsesAnalysisStream.Failure failure) {
                 ReplyFailure.Kind kind;
                 switch (failure.kind) {
@@ -979,12 +1003,45 @@ public final class ChatCompletionClient {
             }
         }
         String response = readBounded(guarded, MAX_RESPONSE_BYTES);
+        acceptJsonUsage(usage, config.protocol, response);
         try {
             validateCompletedJson(config.protocol, response, status);
             return parseReply(config.protocol, response);
         }
         catch (ReplyFailure failure) { throw failure; }
         catch (Exception invalid) { throw new ReplyFailure(ReplyFailure.Kind.FORMAT, status, -1); }
+    }
+
+    private ModelUsageStore.Attempt beginUsage(AiModelConfig config, ActiveRequest request) throws SocketTimeoutException {
+        synchronized (requestLock) {
+            ensureActive(request);
+            ModelUsageStore.Attempt usage = ModelUsageStore.start(config, request.usageFeature);
+            request.usage = usage;
+            return usage;
+        }
+    }
+
+    private static void acceptJsonUsage(ModelUsageStore.Attempt usage, String protocol, String response) {
+        try { usage.tokens.accept(protocol, new JSONObject(response)); }
+        catch (org.json.JSONException ignored) { /* The normal response parser classifies malformed replies. */ }
+    }
+
+    private static String usageFeature(String conversation, String traceFeature) {
+        if (conversation.startsWith("comment_ai_recommendations:")) return "comment_ai_recommendations";
+        if (conversation.startsWith("comment_ai:")) return "comment_ai";
+        if (conversation.startsWith("comment_reply:")) return "comment_reply";
+        if (conversation.startsWith("reply:")) return "auto_reply";
+        switch (conversation) {
+            case "subtitle-question": return "subtitle";
+            case "loaded-comment-summary": return "loaded_comments";
+            case "local-analytics": return "local_analytics";
+            case "voice-name-translations": return "voice_names";
+            case "message-contact": return "message_contact";
+            case "model-test": return "model_test";
+            default:
+                if ("auto_comment".equals(traceFeature)) return "auto_comment";
+                return conversation.isEmpty() ? "extension" : "manual";
+        }
     }
 
     private static void publishPartial(ActiveRequest request, RequestDeadline deadline, String text)
@@ -1063,6 +1120,8 @@ public final class ChatCompletionClient {
         volatile boolean cancelled;
         volatile boolean timedOut;
         boolean asynchronous;
+        String usageFeature;
+        ModelUsageStore.Attempt usage;
         HttpURLConnection connection;
         InputStream input;
         DouyinSearch.Request search;
@@ -1193,6 +1252,10 @@ public final class ChatCompletionClient {
                 appendHistory(messages, prior, config.protocol);
                 messages.put(userMessage(config.protocol, currentPrompt, images));
                 body.put("messages", messages).put("stream", config.streaming());
+                if (config.streaming() && !body.has("stream_options")
+                        && "api.openai.com".equalsIgnoreCase(AiModelConfig.validateAddress(config.apiEndpoint, config.allowInsecureHttp).getHost())) {
+                    body.put("stream_options", new JSONObject().put("include_usage", true));
+                }
                 if (config.temperatureEnabled) body.put("temperature", config.temperature);
                 if (config.topPEnabled) body.put("top_p", config.topP);
                 if (config.maxTokensEnabled) body.put("max_tokens", config.maxTokens);

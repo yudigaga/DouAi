@@ -343,6 +343,12 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
                 if (!reply) autoComment.setSummary(autoCommentSummary());
                 rebuildAutomationPanel(panel, build[0]);
             });
+            String confirmKey = reply ? AutomationMessageSettings.REPLY_CONFIRM : AutomationMessageSettings.COMMENT_CONFIRM;
+            addSwitch(panel, "确认后发送", "只有点确认才发送。悬浮提示关闭或超时时取消。",
+                    repository.getBoolean(confirmKey, false), true, value -> {
+                        repository.putBoolean(confirmKey, value);
+                        if (!reply) autoComment.setSummary(autoCommentSummary());
+                    });
             if (repository.getBoolean(kind + "_tip", false)) {
                 addEditableOption(panel, "提示超时（秒）", "", repository.getString(kind + "_notice_seconds",
                         Integer.toString(AutomationMessageSettings.DEFAULT_NOTICE_SECONDS)), true, true, value -> {
@@ -441,9 +447,11 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
 
     private String autoCommentSummary() {
         if (!repository.getBoolean("native_auto_comment", false)) return "";
-        return repository.getBoolean("comment_tip", false)
-                ? "满足条件后自动提交，倒计时内可长按取消"
-                : "满足条件后自动提交，无悬浮倒计时";
+        boolean tip = repository.getBoolean("comment_tip", false);
+        if (repository.getBoolean(AutomationMessageSettings.COMMENT_CONFIRM, false)) {
+            return tip ? "须在超时前手动确认" : "悬浮提示关闭，确认模式下不会发送";
+        }
+        return tip ? "满足条件后自动提交，倒计时内可长按取消" : "满足条件后自动提交，无悬浮倒计时";
     }
 
     private void buildAutoCommentControls(LinearLayout panel) {

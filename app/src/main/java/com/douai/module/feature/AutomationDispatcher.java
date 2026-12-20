@@ -48,6 +48,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
     private static final int UNCONFIRMED = 4;
     private static final int FINISHED = 5;
     private static final int MAX_PENDING = 16;
+    private static volatile WeakReference<AutomationDispatcher> active = new WeakReference<>(null);
     private final Application application;
     private final AutomationHistoryStore history;
     private final Consumer<String> log;
@@ -90,6 +91,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         commentRing.avoid(replyRing);
         replyRing.avoid(commentRing);
         application.registerActivityLifecycleCallbacks(this);
+        active = new WeakReference<>(this);
     }
 
     public void setOptions(LocalOptions next) {
@@ -98,12 +100,41 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         onMain(() -> {
             if (closed) return;
             for (Pending item : new ArrayList<>(pending.values())) {
-                if (!enabled(item.kind)) cancel(item);
-                else if (!tipEnabled(item.kind) && item.state.get() == WAITING) dispatch(item);
+                if (!enabled(item.kind) || !deliveryAvailable(item)) cancel(item);
+                else if (!tipEnabled(item.kind) && item.state.get() == WAITING) dispatch(item, false);
             }
             failureNotices.removeIf(entry -> !failureEnabled(entry.kind));
             renderNotices();
         });
+    }
+
+    public record Overview(int comments, int privateReplies, int groupReplies, int commentReplies, int awaitingResult) { }
+
+    public static Overview overview(Context context, String account) {
+        AutomationDispatcher dispatcher = active.get();
+        if (dispatcher == null || dispatcher.closed || dispatcher.application != context.getApplicationContext()
+                || account.isEmpty() || Looper.myLooper() != Looper.getMainLooper()) return null;
+        int comments = 0;
+        int privateReplies = 0;
+        int groupReplies = 0;
+        int commentReplies = 0;
+        int awaitingResult = 0;
+        for (Pending item : dispatcher.pending.values()) {
+            if (!account.equals(item.entry.location.accountId)) continue;
+            int state = item.state.get();
+            if (state == SENDING || state == UNCONFIRMED) awaitingResult++;
+            else if (state != FINISHED) {
+                if (AutomationHistoryStore.COMMENT.equals(item.kind)) comments++;
+                else if (AutomationHistoryStore.COMMENT_REPLY.equals(item.kind)) commentReplies++;
+                else if (item.entry.location.conversationType == 1) groupReplies++;
+                else privateReplies++;
+            }
+        }
+        Pending head = dispatcher.currentComment();
+        if (head != null && account.equals(head.entry.location.accountId) && dispatcher.commentQueueCount >= 0) {
+            comments = Math.max(comments, dispatcher.commentQueueCount - (head.state.get() >= SENDING ? 1 : 0));
+        }
+        return new Overview(comments, privateReplies, groupReplies, commentReplies, awaitingResult);
     }
 
     public boolean isForeground(Activity activity) { return !closed && activity != null && resumed.get() == activity; }
@@ -252,14 +283,18 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
                 }
                 existing.ready = true;
                 existing.phase = "preview";
-                if (!enabled(kind) || !valid(existing)) { cancel(existing); return; }
+                if (!enabled(kind) || !deliveryAvailable(existing) || !valid(existing)) { cancel(existing); return; }
                 record(entry);
                 if (existing.state.get() == DETAILS) {
+                    if (existing.requiresConfirmation) {
+                        startConfirmationDeadline(existing);
+                        tick(existing);
+                    }
                     refreshDetails(existing);
                     renderNotices();
                 } else {
                     existing.state.set(WAITING);
-                    if (alreadyApproved || !tipEnabled(kind)) dispatch(existing);
+                    if (!existing.requiresConfirmation && (alreadyApproved || !tipEnabled(kind))) dispatch(existing, false);
                     else startPreview(existing);
                 }
                 return;
@@ -275,17 +310,21 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
             }
             Pending item = new Pending(entry, stillValid, action, outcome);
             pending.put(key(item.kind, item.entry.id), item);
-            if (!enabled(kind) || !valid(item)) { cancel(item); return; }
+            if (!enabled(kind) || !deliveryAvailable(item) || !valid(item)) { cancel(item); return; }
             record(entry);
             if (tipEnabled(kind)) {
                 startPreview(item);
-            } else dispatch(item);
+            } else dispatch(item, false);
+    }
+
+    private void startConfirmationDeadline(Pending item) {
+        item.noticeDuration = noticeSeconds(item.kind) * 1000L;
+        item.deadline = SystemClock.elapsedRealtime() + item.noticeDuration;
     }
 
     private void startPreview(Pending item) {
         item.trace.stage("preview_wait", "seconds=" + noticeSeconds(item.kind) + ";ready=" + item.ready);
-        item.noticeDuration = noticeSeconds(item.kind) * 1000L;
-        item.deadline = SystemClock.elapsedRealtime() + item.noticeDuration;
+        startConfirmationDeadline(item);
         renderNotices();
         tick(item);
     }
@@ -393,6 +432,25 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         return options.enabled(settingsKind(kind) + "_tip");
     }
 
+    private boolean confirmationEnabled(String kind) {
+        return options.enabled(AutomationHistoryStore.COMMENT.equals(kind)
+                ? AutomationMessageSettings.COMMENT_CONFIRM : AutomationMessageSettings.REPLY_CONFIRM);
+    }
+
+    private boolean deliveryAvailable(Pending item) {
+        return item.requiresConfirmation == confirmationEnabled(item.kind)
+                && (!item.requiresConfirmation || tipEnabled(item.kind));
+    }
+
+    private boolean confirmationAvailable(Pending item) {
+        Activity activity = resumed.get();
+        return activity != null && !activity.isFinishing() && !activity.isDestroyed()
+                && !item.entry.location.accountId.isEmpty() && !item.entry.targetId.isEmpty()
+                && (AutomationHistoryStore.DELIVERY_TEXT.equals(item.entry.deliveryMode)
+                    || AutomationHistoryStore.DELIVERY_VOICE.equals(item.entry.deliveryMode))
+                && SystemClock.elapsedRealtime() < item.deadline;
+    }
+
     private boolean failureEnabled(String kind) {
         return tipEnabled(kind);
     }
@@ -408,25 +466,38 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
     }
 
     private void tick(Pending item) {
-        if (closed || item.state.get() != WAITING) return;
-        if (!enabled(item.kind) || !valid(item)) { cancel(item); return; }
+        int state = item.state.get();
+        if (closed || (state != WAITING && !(state == DETAILS && item.ready && item.requiresConfirmation))) return;
+        if (!enabled(item.kind) || !deliveryAvailable(item) || !valid(item)) { cancel(item); return; }
         long remaining = item.deadline - SystemClock.elapsedRealtime();
-        if (remaining <= 0) { dispatch(item); return; }
+        if (remaining <= 0) {
+            if (item.requiresConfirmation) cancel(item);
+            else dispatch(item, false);
+            return;
+        }
         if (AutomationHistoryStore.COMMENT.equals(item.kind)) renderCommentRing();
         else if (isReply(item.kind)) renderReplyRing();
         main.postDelayed(item.timer, Math.min(1000, Math.max(0, item.deadline - SystemClock.elapsedRealtime())));
     }
 
-    private void dispatch(Pending item) {
+    private void dispatch(Pending item, boolean confirmed) {
         if (!item.ready) return;
+        if (!deliveryAvailable(item) || item.requiresConfirmation && (!confirmed || !confirmationAvailable(item))) {
+            cancel(item);
+            return;
+        }
         int state = item.state.get();
         if ((state != WAITING && state != DETAILS) || !item.state.compareAndSet(state, QUEUED)) return;
         item.queuedAt = SystemClock.elapsedRealtime();
         removeNotice(item);
-        if (closed || !enabled(item.kind) || !valid(item)) { cancel(item); return; }
+        if (closed || !enabled(item.kind) || !deliveryAvailable(item) || !valid(item)) { cancel(item); return; }
         try {
             worker.execute(item.trace.wrap(() -> {
-                if (closed || !enabled(item.kind) || !valid(item)) { onMain(() -> cancel(item)); return; }
+                if (closed || !enabled(item.kind) || !deliveryAvailable(item) || !valid(item)
+                        || item.requiresConfirmation && !confirmationAvailable(item)) {
+                    onMain(() -> cancel(item));
+                    return;
+                }
                 if (!item.state.compareAndSet(QUEUED, SENDING)) return;
                 item.sendStartedAt = SystemClock.elapsedRealtime();
                 long queuedMillis = Math.max(0, item.sendStartedAt - item.queuedAt);
@@ -772,13 +843,14 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         boolean readOnly = state >= SENDING;
         if (!readOnly && (state != WAITING && state != GENERATING && !(isReply(item.kind) && state == QUEUED)
                 || !item.state.compareAndSet(state, DETAILS))) return;
-        if (!readOnly) main.removeCallbacks(item.timer);
+        if (!readOnly && !item.requiresConfirmation) main.removeCallbacks(item.timer);
         renderNotices();
         LinearLayout body = new LinearLayout(activity);
         body.setTag("automation.details");
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(activity, 20), dp(activity, 12), dp(activity, 20), dp(activity, 12));
-        body.addView(text(activity, target(item.entry), 14, Color.rgb(105, 115, 122)));
+        item.detailTarget = text(activity, detailTarget(item), 14, Color.rgb(105, 115, 122));
+        body.addView(item.detailTarget);
         item.detailStatus = text(activity, phaseName(item) + "\n" + AutomationDiagnostics.details(item.entry), 13,
                 isReply(item.kind) ? Color.rgb(53, 122, 204) : Color.rgb(0, 121, 107));
         body.addView(item.detailStatus);
@@ -802,7 +874,8 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         scroll.addView(body);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(kindName(item.kind)).setView(scroll);
         if (readOnly) builder.setPositiveButton("关闭", null);
-        else builder.setPositiveButton(isReply(item.kind) ? "立即发送" : "立即" + verb(item.kind), (ignored, which) -> dispatch(item))
+        else builder.setPositiveButton(item.requiresConfirmation ? "确认发送" : isReply(item.kind) ? "立即发送" : "立即" + verb(item.kind),
+                        (ignored, which) -> dispatch(item, true))
                 .setNegativeButton(isReply(item.kind) ? "取消回复" : "取消" + verb(item.kind), (ignored, which) -> cancel(item));
         AlertDialog dialog = builder.create();
         dialog.setOwnerActivity(activity);
@@ -811,18 +884,34 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
             item.details = null;
             item.detailOutput = null;
             item.detailStatus = null;
+            item.detailTarget = null;
             if (item.state.get() == DETAILS) cancel(item);
         });
-        dialog.show();
+        try { dialog.show(); }
+        catch (android.view.WindowManager.BadTokenException windowGone) {
+            if (readOnly) item.details = null;
+            else cancel(item);
+            return;
+        }
         refreshDetails(item);
     }
 
     private void refreshDetails(Pending item) {
+        if (item.detailTarget != null) item.detailTarget.setText(detailTarget(item));
         if (item.detailOutput != null) item.detailOutput.setText(item.ready ? item.entry.output : "正在生成…");
         if (item.detailStatus != null) item.detailStatus.setText(phaseName(item) + "\n" + AutomationDiagnostics.details(item.entry));
         if (item.details instanceof AlertDialog && item.state.get() == DETAILS) {
-            ((AlertDialog) item.details).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(item.ready && valid(item));
+            android.widget.Button button = ((AlertDialog) item.details).getButton(AlertDialog.BUTTON_POSITIVE);
+            if (button != null) button.setEnabled(item.ready && valid(item)
+                    && (!item.requiresConfirmation || confirmationAvailable(item)));
         }
+    }
+
+    private static String detailTarget(Pending item) {
+        if (!item.requiresConfirmation) return target(item.entry);
+        String delivery = !item.ready ? "准备中" : AutomationHistoryStore.DELIVERY_VOICE.equals(item.entry.deliveryMode) ? "语音" : "文字";
+        return "当前账号 " + item.entry.location.accountId + "\n发送目标 " + target(item.entry)
+                + "（" + item.entry.targetId + "）\n发送形式 " + delivery + "\n超时后取消";
     }
 
     private static String phaseName(Pending item) {
@@ -891,8 +980,10 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         replyPresentation(null, "no_activity", "", 0);
         if (failureDetails != null) failureDetails.dismiss();
         if (submittedReply != null && submittedReply.details != null) submittedReply.details.dismiss();
-        for (Pending item : new ArrayList<>(pending.values())) if (item.details != null) {
-            if (item.state.get() >= SENDING) item.details.dismiss(); else cancel(item);
+        for (Pending item : new ArrayList<>(pending.values())) {
+            if (item.state.get() >= SENDING) {
+                if (item.details != null) item.details.dismiss();
+            } else if (item.requiresConfirmation || item.details != null) cancel(item);
         }
     }
 
@@ -916,6 +1007,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
             resumed.clear();
             replyPresentation(null, "closed", "", 0);
             application.unregisterActivityLifecycleCallbacks(this);
+            if (active.get() == this) active.clear();
             worker.shutdown();
         });
     }
@@ -923,6 +1015,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
     private final class Pending {
         Entry entry;
         final String kind;
+        final boolean requiresConfirmation;
         final DouAiLog.Operation trace;
         final BooleanSupplier stillValid;
         Action action;
@@ -940,11 +1033,13 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         String phase = "preview";
         TextView detailOutput;
         TextView detailStatus;
+        TextView detailTarget;
         Dialog details;
 
         Pending(Entry entry, BooleanSupplier stillValid, Action action, Consumer<String> outcome) {
             this.entry = entry;
             this.kind = entry.kind;
+            this.requiresConfirmation = confirmationEnabled(entry.kind);
             this.trace = AutomationTrace.operation("auto_" + entry.kind, entry.id, "preview");
             this.trace.stage("preview_admission", "history_ref=" + DouAiLog.reference(entry.id) + ";delivery=" + entry.deliveryMode);
             this.stillValid = stillValid;

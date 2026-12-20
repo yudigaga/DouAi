@@ -154,10 +154,19 @@ public final class StreakSendLedger {
     }
 
     public static int countUnknown(SharedPreferences preferences) {
+        return countUnknown(preferences, PREFIX);
+    }
+
+    int unknownCount(long account) {
+        return countUnknown(preferences, PREFIX + account + ".");
+    }
+
+    private static int countUnknown(SharedPreferences preferences, String prefix) {
         Set<String> keys = new HashSet<>();
         Map<String, ?> all = preferences.getAll();
         for (String stored : all.keySet()) {
-            if (stored.startsWith(PREFIX) && stored.endsWith(RECORD_SUFFIX)) {
+            if (!stored.startsWith(prefix)) continue;
+            if (stored.endsWith(RECORD_SUFFIX)) {
                 String key = stored.substring(0, stored.length() - RECORD_SUFFIX.length());
                 Object raw = all.get(stored);
                 if (raw instanceof String) {
@@ -166,7 +175,7 @@ public final class StreakSendLedger {
                 } else if (raw != null) {
                     keys.add(key);
                 }
-            } else if (stored.startsWith(PREFIX) && stored.endsWith(LEGACY_PENDING_SUFFIX)
+            } else if (stored.endsWith(LEGACY_PENDING_SUFFIX)
                     && Boolean.TRUE.equals(all.get(stored))) {
                 String key = stored.substring(0, stored.length() - LEGACY_PENDING_SUFFIX.length());
                 if (Boolean.TRUE.equals(all.get(key))) continue;

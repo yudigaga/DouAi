@@ -62,13 +62,17 @@ public final class ContentScopePolicy {
         return String.join(",", fields);
     }
 
-    public static boolean allows(String prefix, LocalOptions options, String uid, String author, String caption,
-                                 String title, AutomationScopePolicy.Relation relation) {
+    static LocalOptions identityOptions(String prefix, LocalOptions options) {
         Map<String, Object> identities = new LinkedHashMap<>();
         identities.put(prefix + "_scope_mode", scopeMode(prefix, options));
         identities.put(prefix + "_scope_relations", options.text(prefix + "_scope_relations", ""));
         identities.put(targetsKey(prefix), options.text(targetsKey(prefix), ""));
-        if (!AutomationScopePolicy.allows(prefix, new LocalOptions(identities), uid, author, "", "", relation)) { DouAiLog.event("auto_" + prefix, "scope_gate", "identity_scope_rejected", "scope_mode=" + identities.get(prefix + "_scope_mode") + ";relation=" + relation); return false; }
+        return new LocalOptions(identities);
+    }
+
+    public static boolean allows(String prefix, LocalOptions options, String uid, String author, String caption,
+                                 String title, AutomationScopePolicy.Relation relation) {
+        if (!AutomationScopePolicy.allows(prefix, identityOptions(prefix, options), uid, author, "", "", relation)) { DouAiLog.event("auto_" + prefix, "scope_gate", "identity_scope_rejected", "scope_mode=" + scopeMode(prefix, options) + ";relation=" + relation); return false; }
         String filter = filterMode(prefix, options);
         if (OFF.equals(filter)) return true;
         if (!INCLUDE.equals(filter) && !EXCLUDE.equals(filter)) { DouAiLog.event("auto_" + prefix, "scope_gate", "invalid_content_filter", "filter_ref=" + DouAiLog.reference(filter)); return false; }

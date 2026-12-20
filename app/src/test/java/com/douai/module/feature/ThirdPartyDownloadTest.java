@@ -115,7 +115,7 @@ public final class ThirdPartyDownloadTest {
             try {
                 MediaStoreDownloader.saveThirdPartyBundle(RuntimeEnvironment.getApplication(), plan);
                 fail("JSON returned from a media URL must fail the bundle");
-            } catch (IllegalStateException expected) { assertTrue(expected.getMessage().contains("非媒体")); }
+            } catch (java.io.IOException expected) { assertEquals(DownloadFailure.SOURCE, DownloadFailure.classify(expected)); }
             assertEquals(1, provider.deleted.size());
             assertTrue(provider.values.isEmpty());
             assertTrue(provider.published.isEmpty());
@@ -133,6 +133,80 @@ public final class ThirdPartyDownloadTest {
         assertEquals("https://www.douyin.com/note/7696151596120622001", ThirdPartyDownload.shareUrl(work));
         try { ThirdPartyDownload.shareUrl(new Object()); fail("missing share link"); }
         catch (IllegalArgumentException expected) { assertNotNull(expected.getMessage()); }
+    }
+
+    @Test public void bundleRetryParsesAgainAndKeepsOriginalSelection() throws Exception {
+        RecordingProvider provider = provider();
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            String response = "{\"video\":[\"" + server.url("/skip.mp4") + "\",\""
+                    + server.url("/first.mp4") + "\",\"" + server.url("/second.mp4") + "\"]}";
+            ThirdPartyDownloadSettings config = retrySettings(server);
+            ThirdPartyDownloadPlan original = ThirdPartyDownloadPlan.create(ThirdPartyResponse.parse(response), config, 1);
+            ThirdPartyDownload.BundleWork work = new ThirdPartyDownload.BundleWork(RuntimeEnvironment.getApplication(),
+                    config, "", "", original, original.selectAssets(new int[]{1, 2}));
+            server.enqueue(video("first-failed-bundle"));
+            server.enqueue(new MockResponse().setResponseCode(503));
+            assertEquals(DownloadFailure.NETWORK,
+                    DownloadFailure.classify(assertThrows(Exception.class, () -> work.run(new DownloadTransfer()))));
+            assertTrue(provider.values.isEmpty());
+            assertEquals(1, provider.deleted.size());
+            server.enqueue(new MockResponse().setBody(response));
+            server.enqueue(video("first"));
+            server.enqueue(video("second"));
+            work.run(new DownloadTransfer());
+            assertEquals(3, provider.published.size());
+            assertEquals("/first.mp4", server.takeRequest().getPath());
+            assertEquals("/second.mp4", server.takeRequest().getPath());
+            assertEquals("/parse", server.takeRequest().getPath());
+            assertEquals("/first.mp4", server.takeRequest().getPath());
+            assertEquals("/second.mp4", server.takeRequest().getPath());
+        }
+    }
+
+    @Test public void changedParserResultOrUnconfirmedCleanupCannotSilentlyReplaceOutputs() throws Exception {
+        RecordingProvider provider = provider();
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            String response = "{\"video\":[\"" + server.url("/old.mp4") + "\",\""
+                    + server.url("/missing.mp4") + "\"]}";
+            ThirdPartyDownloadSettings config = retrySettings(server);
+            ThirdPartyDownloadPlan original = ThirdPartyDownloadPlan.create(ThirdPartyResponse.parse(response), config, 1);
+            ThirdPartyDownload.BundleWork work = new ThirdPartyDownload.BundleWork(RuntimeEnvironment.getApplication(),
+                    config, "", "", original, original);
+            server.enqueue(video("first"));
+            server.enqueue(new MockResponse().setResponseCode(503));
+            assertThrows(Exception.class, () -> work.run(new DownloadTransfer()));
+            server.enqueue(new MockResponse().setBody(response.replace("/old.mp4", "/replaced.mp4")));
+            assertEquals(DownloadFailure.CHANGED,
+                    DownloadFailure.classify(assertThrows(Exception.class, () -> work.run(new DownloadTransfer()))));
+            assertEquals(3, server.getRequestCount());
+            assertTrue(provider.values.isEmpty());
+
+            provider.failDelete = true;
+            server.enqueue(video("first"));
+            server.enqueue(new MockResponse().setResponseCode(503));
+            ThirdPartyDownload.BundleWork attempted = new ThirdPartyDownload.BundleWork(RuntimeEnvironment.getApplication(),
+                    config, "", "", original, original);
+            DownloadTasks.Task task = new DownloadTasks.Task(RuntimeEnvironment.getApplication(), "third-party\nfixture",
+                    "作品", null, "");
+            task.run(attempted, attempted);
+            task.released();
+            assertFalse(task.snapshot().retryable);
+            assertEquals(DownloadFailure.RESIDUE.message, task.snapshot().phase);
+            assertEquals(1, provider.values.size());
+            assertTrue(provider.published.isEmpty());
+        }
+    }
+
+    private static ThirdPartyDownloadSettings retrySettings(MockWebServer server) {
+        return new ThirdPartyDownloadSettings(new LocalOptions(Map.of(
+                ThirdPartyDownloadSettings.GET_TEMPLATE, server.url("/parse").toString(),
+                ThirdPartyDownloadSettings.DOWNLOAD_FIELDS, ThirdPartyDownloadSettings.encodeFields(List.of("video")))));
+    }
+
+    private static MockResponse video(String content) {
+        return new MockResponse().addHeader("Content-Type", "video/mp4").setBody(content);
     }
 
     @Test @Config(sdk = 28)
@@ -186,6 +260,7 @@ public final class ThirdPartyDownloadTest {
         final List<Uri> published = new ArrayList<>();
         final List<Uri> deleted = new ArrayList<>();
         long nextId;
+        boolean failDelete;
         @Override public boolean onCreate() { return true; }
         @Override public Uri insert(Uri uri, ContentValues input) {
             assertEquals(MediaStore.Downloads.EXTERNAL_CONTENT_URI, uri);
@@ -207,6 +282,7 @@ public final class ThirdPartyDownloadTest {
             return 1;
         }
         @Override public int delete(Uri uri, String selection, String[] args) {
+            if (failDelete) return 0;
             values.remove(uri);
             deleted.add(uri);
             File file = files.remove(uri);

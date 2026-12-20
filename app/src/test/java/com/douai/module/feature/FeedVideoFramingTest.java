@@ -5,10 +5,13 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.graphics.Insets;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.widget.FrameLayout;
@@ -93,6 +96,83 @@ public class FeedVideoFramingTest {
             assertNull(FeedVideoFraming.glassWork(next.player.getVideoView()));
         } finally {
             HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    @Test public void pausedGlassChecksTheSelectedWorkOncePerPollAndRechecksDuringCapture() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (FramingFixture fixture = new FramingFixture(true)) {
+            fixture.framing.setEnabled(false);
+            fixture.holder.w.setId(0x7f0ad2c7);
+            TestTexture first = addTexture(fixture);
+            TestTexture next = addTexture(fixture);
+            fixture.holder.player = () -> first;
+            fixture.select();
+            View decor = fixture.activity.getWindow().getDecorView();
+            long[] time = {0};
+            Object state = new Object();
+            try (LiquidGlassBackdrop backdrop = new LiquidGlassBackdrop(decor, ignored -> { },
+                    (surface, target, listener, handler) -> fail("Textures must not request PixelCopy"), () -> time[0])) {
+                backdrop.setSource(first);
+                backdrop.refresh(view -> state, FeedVideoFraming.glassFeed(decor));
+                assertEquals(1, first.copies);
+
+                int before = fixture.holder.workReads;
+                for (int i = 0; i < 375; i++) {
+                    time[0] += 80;
+                    assertSame(first, FeedVideoFraming.glassMedia(decor));
+                    backdrop.refresh(view -> state);
+                }
+                assertEquals(750, fixture.holder.workReads - before);
+
+                before = fixture.holder.workReads;
+                for (int i = 0; i < 375; i++) {
+                    time[0] += 80;
+                    backdrop.refresh(view -> state, FeedVideoFraming.glassFeed(decor));
+                }
+                assertEquals(375, fixture.holder.workReads - before);
+                assertEquals(1, first.copies);
+
+                backdrop.invalidatePausedSample();
+                first.onCopy = () -> fixture.holder.player = () -> next;
+                time[0] += 80;
+                backdrop.setSource(null);
+                backdrop.setSource(first);
+                backdrop.refresh(view -> state, FeedVideoFraming.glassFeed(decor));
+                assertEquals(2, first.copies);
+                assertNull(backdrop.frame());
+
+                FeedVideoFraming.GlassFeed current = FeedVideoFraming.glassFeed(decor);
+                assertSame(next, current.render());
+                backdrop.setSource(next);
+                backdrop.refresh(view -> state, current);
+                assertEquals(1, next.copies);
+                assertNotNull(backdrop.frame());
+            }
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    private static TestTexture addTexture(FramingFixture fixture) {
+        TestTexture texture = new TestTexture(fixture.activity);
+        fixture.holder.w.addView(texture, new FrameLayout.LayoutParams(270, 480));
+        texture.layout(0, 60, 270, 540);
+        return texture;
+    }
+
+    private static final class TestTexture extends TextureView {
+        int copies;
+        Runnable onCopy;
+
+        TestTexture(Activity activity) { super(activity); }
+        @Override public boolean isAvailable() { return true; }
+        @Override public Bitmap getBitmap(Bitmap target) {
+            copies++;
+            if (onCopy != null) onCopy.run();
+            target.eraseColor(Color.BLUE);
+            return target;
         }
     }
 

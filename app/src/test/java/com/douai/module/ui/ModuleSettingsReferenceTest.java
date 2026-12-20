@@ -138,7 +138,7 @@ public final class ModuleSettingsReferenceTest {
                         "首页刷新确认", "首页右滑打开侧边栏", "侧边栏显示项", "选择模块显示项", "保留常用功能", "常用功能显示项"},
                 {"FILTER", "过滤总开关", "整页筛空时保留原列表", "去广告开关", "去直播开关", "去推荐卡片开关",
                         "去推荐商家开关", "去商品/购物卡片开关", "去热点榜单卡开关", "去小游戏开关", "去长视频开关", "最长时长（秒）",
-                        "最低点赞数（0不限制）", "去图集开关", "屏蔽关键词", "过滤短视频", "最短时长（秒）"},
+                        "最低点赞数（0不限制）", "去图集开关", "屏蔽关键词", "过滤短视频", "最短时长（秒）", "筛选预览"},
                 {"DOWNLOAD", "启用下载菜单", "下载方式", "保存位置", "直接保存全部媒体", "自定义文件名", "文件名模板", "去除下载限制", "无水印下载图集或者视频"},
                 {"AUTOPLAY", "自动滑动到下一个视频", "打开评论时,不滑动视频", "滑动智能判断上下",
                         "仅模块控制倍速", "自动倍速播放", "倍速数值", "锁定最高画质", "互动自动化"},
@@ -153,7 +153,7 @@ public final class ModuleSettingsReferenceTest {
                 {"MESSAGE", "消息防撤回", "自己撤回的消息", "对方撤回的消息", "撤回的背景色", "替换私聊语音",
                         "私聊语音文件", "自动文本转语音", "文本转语音设置"},
                 {"SPOOF", "个人资料数量伪装", "获赞数量", "关注数量", "粉丝数量", "互关数量", "版本信息"},
-                {"EXTENSION", "AI 模型设置", "AI Skills", "在线 MCP", "子代理", "文本转语音设置", "配置备份"}
+                {"EXTENSION", "AI 模型设置", "AI Skills", "在线 MCP", "子代理", "文本转语音设置", "配置备份", "配置方案"}
         };
         for (String[] reference : references) {
             View page = openCategory(reference[0]);
@@ -236,6 +236,49 @@ public final class ModuleSettingsReferenceTest {
         }
     }
 
+    @Test public void searchLocatesHiddenParentsAndTheNewlyIndexedSettings() {
+        searchSetting("文件名模板", "download-name", "settings.toggle.自定义文件名",
+                "download-custom-name", "请先开启“自定义文件名”");
+        searchSetting("评论语音文件", "comment-voice-file", "settings.toggle.替换语音文件",
+                "comment-voice-replace", "请先开启“替换语音文件”");
+        searchSetting("私聊语音文件", "message-voice-file", "settings.toggle.替换私聊语音",
+                "message-voice-replace", "请先开启“替换私聊语音”");
+        searchSetting("沉浸式全屏", "immersive", "settings.option.沉浸式全屏", "immersive", null);
+        searchSetting("首页刷新确认", "refresh-confirm", "settings.toggle.首页刷新确认", "refresh-confirm", null);
+        searchSetting("去除更新弹窗", "update-dialog", "settings.toggle.去除更新弹窗", "update-dialog", null);
+        store.putString(ThirdPartyDownloadSettings.METHOD, ThirdPartyDownloadSettings.THIRD_PARTY);
+        searchSetting("文件名模板", "download-name", "settings.option.下载方式", "download-mode", "当前使用第三方下载");
+    }
+
+    @Test public void searchFavoritesPersistAndOlderUnknownEntriesCanBeRemoved() {
+        store.putString("settings_favorites", "missing-setting");
+        home = screen.createView();
+        activity.setContentView(home);
+        assertNotNull(home.findViewWithTag("settings.favorite.result.missing-setting"));
+        assertTrue(home.findViewWithTag("settings.favorite.toggle.missing-setting").performClick());
+        assertEquals("", store.getString("settings_favorites", ""));
+        EditText search = home.findViewWithTag("settings.search");
+        search.setText("文件名模板");
+        assertTrue(home.findViewWithTag("settings.favorite.toggle.download-name").performClick());
+        assertEquals("download-name", store.getString("settings_favorites", ""));
+        search.setText("");
+        assertTrue(home.findViewWithTag("settings.favorite.result.download-name").performClick());
+        View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+        assertNotNull(page.findViewWithTag("settings.toggle.自定义文件名"));
+        assertFalse(store.getBoolean("download_custom_name", false));
+        screen.dismissChildPages();
+        assertTrue(home.findViewWithTag("settings.favorite.toggle.download-name").performClick());
+        assertEquals(View.GONE, home.findViewWithTag("settings.search.results").getVisibility());
+    }
+
+    @Test public void filterPreviewCanBeOpenedWithTheFilterDisabled() {
+        View filter = openCategory("FILTER");
+        assertTrue(option(filter, "筛选预览").performClick());
+        View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+        assertTrue(containsText(page, "暂无命中记录"));
+        assertFalse(store.load().feedFilterEnabled);
+    }
+
     @Test public void cropAndGravitySearchFollowTheCurrentParentWithoutEnablingIt() {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
         try {
@@ -273,9 +316,21 @@ public final class ModuleSettingsReferenceTest {
                     HostAdaptation.PROFILE_408, HostAdaptation.PROFILE_413}) {
                 HostAdaptation.setCurrentProfile(profile);
                 searchSetting("转写", "comment-transcript", "settings.option.长按操作", "comment-tools", "未适配“语音转写”");
-                searchSetting("查评论", "comment-search", "settings.option.长按操作", "comment-tools", "未适配“查找评论”");
-                searchSetting("断点续播", "resume-playback", "settings.option.断点续播", null, "未适配“断点续播”");
-                searchSetting("作者倍速", "author-speed", "settings.toggle.作者独立倍速", null, "未适配“作者独立倍速”");
+                if (profile == HostAdaptation.PROFILE_413) {
+                    searchSetting("查评论", "comment-search", "settings.toggle.在已加载评论中查找", "comment-search", null);
+                } else {
+                    searchSetting("查评论", "comment-search", "settings.option.长按操作", "comment-tools", "未适配“查找评论”");
+                }
+                if (profile == HostAdaptation.PROFILE_413) {
+                    searchSetting("断点续播", "resume-playback", "settings.option.断点续播", "resume-playback", null);
+                } else {
+                    searchSetting("断点续播", "resume-playback", "settings.option.断点续播", null, "未适配“断点续播”");
+                }
+                if (profile == HostAdaptation.PROFILE_413) {
+                    searchSetting("作者倍速", "author-speed", "settings.toggle.作者独立倍速", "author-speed", null);
+                } else {
+                    searchSetting("作者倍速", "author-speed", "settings.toggle.作者独立倍速", null, "未适配“作者独立倍速”");
+                }
                 if (profile != HostAdaptation.PROFILE_413) {
                     searchSetting("裁切", "video-crop", "settings.toggle.隐藏上下黑边", "hide-black-edges", "未适配分方向裁剪");
                     searchSetting("液态玻璃", "glass-theme", "settings.option.界面主题", "glass-theme", "未适配液态玻璃");
@@ -1594,19 +1649,30 @@ public final class ModuleSettingsReferenceTest {
         assertTrue(ai.isShowing());
         View page = ai.getWindow().getDecorView();
         assertEquals(Arrays.asList("添加模型配置", "测试当前配置", "接管评论 AI 解析",
-                        "评论解析模型", "允许 AI 使用抖音搜索"),
+                        "评论解析模型", "允许 AI 使用抖音搜索", "模型用量"),
                 settingTitles(page));
         assertNotNull(page.findViewWithTag("settings.option.添加模型配置"));
         assertNotNull(page.findViewWithTag("settings.option.测试当前配置"));
         assertTrue(containsText(page, "尚未配置"));
         assertFalse(containsText(page, "old-model"));
-        for (View row : optionRows(page)) assertTrue(row.isEnabled());
+        assertTrue(option(page, "添加模型配置").isEnabled());
+        assertTrue(option(page, "测试当前配置").isEnabled());
         category.dismiss();
         ShadowLooper.idleMainLooper();
         assertFalse(ai.isShowing());
     }
 
     @Test public void manualCommentAiAndSearchAreOptInAndModelBindingDoesNotChangeGlobalOrAutomation() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+        try {
+            verifyCommentAiConfiguration();
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
+    private void verifyCommentAiConfiguration() throws Exception {
         AiModelConfig global = testAiProfile("global", "全局模型", "global-model");
         AiModelConfig comment = testAiProfile("comment", "评论模型", "comment-model");
         new AiModelSettings(Arrays.asList(global, comment), global.id).save(store);
@@ -1643,6 +1709,29 @@ public final class ModuleSettingsReferenceTest {
         assertTrue(store.getBoolean(CommentAiSettings.TAKEOVER, false));
         assertTrue(store.getBoolean(CommentAiSettings.SEARCH, false));
         assertEquals("global", AiModelSettings.read(store).activeId);
+    }
+
+    @Test public void onDouyin413CommentTakeoverIsUnavailableButManualSearchIsEditable() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+            store.putBoolean(CommentAiSettings.TAKEOVER, true);
+            store.putString(CommentAiSettings.MODEL_ID, "previous-model");
+            option(openCategory("EXTENSION"), "AI 模型设置").performClick();
+            View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+            assertTrue(toggle(page, "接管评论 AI 解析").isChecked());
+            assertFalse(toggle(page, "接管评论 AI 解析").isEnabled());
+            assertFalse(option(page, "评论解析模型").isEnabled());
+            assertTrue(containsText(page, "支持抖音 41.0.0"));
+            Switch search = toggle(page, "允许 AI 使用抖音搜索");
+            assertTrue(search.isEnabled());
+            search.setChecked(true);
+            assertTrue(store.getBoolean(CommentAiSettings.SEARCH, false));
+            assertTrue(store.getBoolean(CommentAiSettings.TAKEOVER, false));
+            assertEquals("previous-model", store.getString(CommentAiSettings.MODEL_ID, ""));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
     }
 
     @Test

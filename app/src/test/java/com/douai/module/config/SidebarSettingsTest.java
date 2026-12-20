@@ -20,6 +20,20 @@ public final class SidebarSettingsTest {
         assertEquals("*",ConfigurationCatalog.settings().get("home_sidebar_common_items").defaultValue);
     }
 
+    @Test public void douyin413KeepsPlaybackActionsIndependentOfUnsupportedCommentAndBudgetActions() {
+        HostAdaptation.Profile original = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+            LocalOptions options = new LocalOptions(Map.of(SidebarSettings.ITEMS,
+                    "module,bookmark_add,bookmark_list,loop_a,loop_b,loop_cancel,resume_settings,author_speed,author_speed_rules,comment_search,comment_bookmarks,stop_budget"));
+            assertEquals(List.of("module", "bookmark_add", "bookmark_list", "loop_a", "loop_b", "loop_cancel",
+                    "resume_settings", "author_speed", "author_speed_rules"),
+                    SidebarSettings.selected(options).stream().map(e -> e.id).toList());
+        } finally {
+            HostAdaptation.setCurrentProfile(original);
+        }
+    }
+
     @Test public void nativeCommonSelectionsKeepUnknownIdsAndNewItemsVisibleWithoutUsingTheirTitlesAsIds() {
         SidebarSettings.rememberCommonEntries(List.of(SidebarSettings.commonEntry("history","观看历史"),SidebarSettings.commonEntry("favorite","我的收藏")));
         String selection=SidebarSettings.serializeCommonSelection("hide:unavailable",List.of("favorite"));

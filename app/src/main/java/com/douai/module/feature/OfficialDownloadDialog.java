@@ -198,14 +198,17 @@ final class OfficialDownloadDialog implements AutoCloseable {
                     MediaNaming.forAweme(aweme, options, "picture", index + 1, imageExtension(url)), true));
         }
         Context target = context;
+        String workId = DownloadActionHook.awemeId(aweme);
         String tree = options.downloadSaveTree();
         Consumer<String> logger = log;
         handoff("image", assets.size());
         close();
         analytics.manual("download_request", "下载任务请求", "request");
         int accepted = 0;
-        for (DownloadActionHook.MediaAsset asset : assets) {
-            if (MediaStoreDownloader.downloadImage(target, asset.url, asset.name, tree, logger)) accepted++;
+        for (int i = 0; i < assets.size(); i++) {
+            DownloadActionHook.MediaAsset asset = assets.get(i);
+            if (MediaStoreDownloader.downloadImage(target, asset.url, asset.name, tree, logger,
+                    null, 0, workId, indexes[i] + 1)) accepted++;
         }
         if (accepted > 0) analytics.manual("download_queued", "下载任务已加入", "accepted");
         handoffResult("image", assets.size(), accepted);

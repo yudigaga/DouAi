@@ -257,8 +257,8 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 return;
             }
             if(root.isShown() && foregroundWindow(Monitor.this)){
-                if(followSelectedFeed)syncSelectedFeedSource();
-                if(source!=null)backdrop.refresh(pausedFrame);
+                FeedVideoFraming.GlassFeed selected=followSelectedFeed?syncSelectedFeedSource():null;
+                if(source!=null)backdrop.refresh(pausedFrame,selected);
             }
             main.postDelayed(this,80);
         }};
@@ -567,16 +567,18 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             backdrop.setProfilePhoto(photo);
             return changed;
         }
-        private void syncSelectedFeedSource() {
+        private FeedVideoFraming.GlassFeed syncSelectedFeedSource() {
             // Playback can swap its renderer without a global layout or scroll callback.
-            View selected=FeedVideoFraming.glassMedia(root);
-            if(visibleBackdrop(selected,feedVisible)){
-                bindSource(selected,null);
+            FeedVideoFraming.GlassFeed selected=FeedVideoFraming.glassFeed(root);
+            if(selected!=null && visibleBackdrop(selected.render(),feedVisible)){
+                bindSource(selected.render(),null);
                 verifiedFeedSource=true;
+                return selected;
             }else if(verifiedFeedSource){
                 bindSource(null,null);
                 verifiedFeedSource=false;
             }
+            return null;
         }
         boolean syncBindings(LiquidGlassTargets.Selection selection,boolean cached) {
             boolean incomplete=selection.treeLimited || selection.targetLimited,changed=false;

@@ -16,6 +16,7 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   PlaybackPositionAccess.Snapshot snapshot(); Activity owner(); String mode();
   boolean paused(PlaybackPositionAccess.Snapshot s); boolean seek(PlaybackPositionAccess.Snapshot s,long ms);
   default boolean explicitlyPaused(PlaybackPositionAccess.Snapshot s){return paused(s);}
+  default boolean pendingBookmark(Activity owner,String account,String aid){return false;}
   void pause(PlaybackPositionAccess.Snapshot s); void stopped(); void notice(String text); void mode(String mode);
  }
  final PlaybackLoopController loop=new PlaybackLoopController();
@@ -24,7 +25,7 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  private final Host host;private final ResumeProgressStore store;
  private final Handler main=new Handler(Looper.getMainLooper());
  private final ExecutorService io=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"DouAi-resume");t.setDaemon(true);return t;});
- private String account,aid;private long epoch,lastSave=-5000;private boolean closed,loading,blocked;
+ private String account,aid;private long epoch,accountEpoch,lastSave=-5000;private boolean closed,loading,blocked;
  private ResumeProgressStore.Entry saved,lastVerified;private android.app.AlertDialog prompt;
  private final Runnable tick=new Runnable(){public void run(){if(closed)return;checkTimer();checkResume();if(budget.isActive()||resume.pending(account,aid,SystemClock.elapsedRealtime()))main.postDelayed(this,200);}};
  PlaybackExpansionRuntime(Host host,File dir){this.host=host;store=new ResumeProgressStore(dir);main.post(tick);}
@@ -40,18 +41,20 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   // Consume an elapsed background deadline before this entry becomes eligible for pause.
   if(suspended)checkTimer();
   String uid=PlaybackBookmarks.account();
-  if(java.util.Objects.equals(uid,account)&&java.util.Objects.equals(id,aid)&&entryHolder.get()==holder&&entryOwner.get()==owner){suspended=false;return;}
+  long currentAccountEpoch=FollowListSnapshot.current().accountEpoch;
+  boolean sameAccount=java.util.Objects.equals(uid,account)&&currentAccountEpoch==accountEpoch;
+  if(sameAccount&&java.util.Objects.equals(id,aid)&&entryHolder.get()==holder&&entryOwner.get()==owner){suspended=false;return;}
   leave(false);
-  if(!java.util.Objects.equals(uid,account)){
+  if(!sameAccount){
    if(PlaybackBookmarkStore.id(account))store.invalidate(account);
    budget.cancel();
   }
   entryHolder=new java.lang.ref.WeakReference<>(holder);entryOwner=new java.lang.ref.WeakReference<>(owner);suspended=false;resume.reset();
-  account=uid;aid=id;lastVerified=null;blocked=false;epoch++;resume.enter(uid,id,SystemClock.elapsedRealtime());saved=null;loading=false;main.removeCallbacks(tick);main.post(tick);
+  account=uid;accountEpoch=currentAccountEpoch;aid=id;lastVerified=null;blocked=false;epoch++;resume.enter(uid,id,SystemClock.elapsedRealtime());saved=null;loading=false;main.removeCallbacks(tick);main.post(tick);
   if(!PlaybackBookmarkStore.id(uid)||!PlaybackBookmarkStore.id(id)||"off".equals(host.mode())){resume.cancel();return;}
   long token=epoch;loading=true;
   io.execute(()->{ResumeProgressStore.Entry result=null;try{result=store.get(uid,id,System.currentTimeMillis());}catch(Exception ignored){}
-   ResumeProgressStore.Entry value=result;main.post(()->{if(!closed&&token==epoch&&uid.equals(PlaybackBookmarks.account())){saved=value;loading=false;checkResume();}});
+   ResumeProgressStore.Entry value=result;main.post(()->{if(!closed&&token==epoch&&ownsAccount()){saved=value;loading=false;checkResume();}});
   });
  }
  void explicit(String id,long ms){epoch++;resume.cancel();dismissPrompt();loop.onExplicitSeek(PlaybackBookmarks.account(),id,ms);}
@@ -61,19 +64,22 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  void configurationReplaced(){
   epoch++;loading=false;saved=null;resume.cancel();dismissPrompt();loop.cancel();budget.cancel();main.removeCallbacks(tick);
  }
- private boolean owns(PlaybackPositionAccess.Snapshot s){return s!=null&&java.util.Objects.equals(account,PlaybackBookmarks.account())&&java.util.Objects.equals(aid,s.aid);}
+ private boolean ownsAccount(){
+  return java.util.Objects.equals(account,PlaybackBookmarks.account())&&FollowListSnapshot.current().accountEpoch==accountEpoch;
+ }
+ private boolean owns(PlaybackPositionAccess.Snapshot s){return s!=null&&ownsAccount()&&java.util.Objects.equals(aid,s.aid);}
  private void dismissPrompt(){if(prompt!=null){prompt.dismiss();prompt=null;}}
  private void checkResume(){
   if(closed||suspended||loading||blocked||"off".equals(host.mode())||!resume.pending(account,aid,SystemClock.elapsedRealtime()))return;
   if(!ResumePlaybackController.eligible(saved)){resume.cancel();return;}
-  PlaybackPositionAccess.Snapshot s=host.snapshot();if(!owns(s)||host.owner()==null)return;
-  if(loop.isActiveFor(account,aid,s.player)){resume.cancel();return;}
+  PlaybackPositionAccess.Snapshot s=host.snapshot();Activity owner=host.owner();if(!owns(s)||owner==null)return;
+  if(host.pendingBookmark(owner,account,aid)||loop.isActiveFor(account,aid,s.player)){resume.cancel();return;}
   // Automatic restore waits for a playing player; the explicit prompt button may seek while paused.
   if("auto".equals(host.mode())&&host.paused(s))return;
   resume.cancel();long token=epoch;long position=saved.positionMs;String uid=account;
   java.lang.ref.WeakReference<Object> player=new java.lang.ref.WeakReference<>(s.player);
   if("auto".equals(host.mode())){host.seek(s,position);return;}
-  prompt=new MiuixDialogBuilder(host.owner(),true).setTitle("恢复上次进度？")
+  prompt=new MiuixDialogBuilder(owner,true).setTitle("恢复上次进度？")
    .setMessage("上次看到 "+PlaybackBookmarkStore.time(position)).setNegativeButton("从头观看",null)
    .setPositiveButton("恢复",(d,w)->{PlaybackPositionAccess.Snapshot current=host.snapshot();
     if(!closed&&token==epoch&&uid.equals(PlaybackBookmarks.account())&&owns(current)&&current.player==player.get()&&!blocked)host.seek(current,position);
@@ -98,12 +104,13 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   if("off".equals(host.mode())||!PlaybackBookmarkStore.id(account))return;
   long now=SystemClock.elapsedRealtime();if(lastVerified==null||(!force&&now-lastSave<5000))return;
   // A departing holder may already be rebound: flush the last verified primitive snapshot.
-  if(!java.util.Objects.equals(account,PlaybackBookmarks.account()))return;
-  lastSave=now;String uid=account;long generation=store.epoch(uid);ResumeProgressStore.Entry e=lastVerified;
-  io.execute(()->{try{store.save(uid,e,generation,System.currentTimeMillis());}catch(Exception ignored){}});
+  if(!ownsAccount())return;
+  lastSave=now;String uid=account;long generation=store.epoch(uid), expectedAccountEpoch=accountEpoch;ResumeProgressStore.Entry e=lastVerified;
+  io.execute(()->{if(FollowListSnapshot.current().accountEpoch!=expectedAccountEpoch)return;
+   try{store.save(uid,e,generation,System.currentTimeMillis());}catch(Exception ignored){}});
  }
  private void checkTimer(){
-  if(!java.util.Objects.equals(account,PlaybackBookmarks.account())){budget.cancel();resume.cancel();loop.cancel();return;}
+  if(!ownsAccount()){budget.cancel();resume.cancel();dismissPrompt();loop.cancel();return;}
   if(budget.expire(account,SystemClock.elapsedRealtime()))stop();
  }
  private void stop(){

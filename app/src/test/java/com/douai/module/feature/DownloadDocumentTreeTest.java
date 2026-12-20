@@ -93,7 +93,7 @@ public final class DownloadDocumentTreeTest {
                 MediaStoreDownloader.saveThirdPartyBundle(RuntimeEnvironment.getApplication(),
                         plan(server.url("/clip.mp4").toString()), TREE);
                 fail("HTTP failure must not use a different save location");
-            } catch (IllegalStateException expected) { assertTrue(expected.getMessage().contains("403")); }
+            } catch (java.io.IOException expected) { assertEquals(DownloadFailure.SOURCE, DownloadFailure.classify(expected)); }
             assertTrue(provider.names.isEmpty());
             assertTrue(provider.files.isEmpty());
         }

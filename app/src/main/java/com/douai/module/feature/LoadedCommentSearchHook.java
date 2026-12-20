@@ -13,20 +13,34 @@ import android.widget.Toast;
 import com.douai.module.ui.miuix.MiuixCommentSearch;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.config.ConfigurationApplyAction;
+import com.douai.module.config.AiModelSettings;
+import com.douai.module.config.HostSettingsStore;
+import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.util.*;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-/** 41.0.0 only. Reads the rows supplied to each panel's renderer, never a network response. */
+/** Reads the rows supplied to the supported panel's renderer. */
 public final class LoadedCommentSearchHook implements AutoCloseable {
     private static final String C="com.ss.android.ugc.aweme.comment.";
     private static final String K="com.douyin.kmp.comment.comment.commentpanellist.list.";
     private static volatile LoadedCommentSearchHook active;
     private static volatile String[] workAuthor={"","",""};
+    private static final ThreadPoolExecutor summaries = new ThreadPoolExecutor(0, 1, 30,
+            TimeUnit.SECONDS, new ArrayBlockingQueue<>(1), action -> {
+        Thread thread = new Thread(action, "DouAi-comment-summary");
+        thread.setDaemon(true);
+        return thread;
+    });
     public static void setWorkAuthor(String account,String aid,String authorUid){
         workAuthor=new String[]{account==null?"":account,aid==null?"":aid,authorUid==null?"":authorUid};
     }
@@ -38,6 +52,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private final RetainedConfigurationAction.Owner configurationActions=new RetainedConfigurationAction.Owner();
     interface Types { Class<?> get(String name) throws ClassNotFoundException; }
     private final Types types;
+    private final boolean native413;
     private final Method service, uid, extract;
     private final Field cid, aid, body, parent, root;
     private volatile boolean enabled,transcripts,closed;
@@ -50,6 +65,9 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private final CommentSearchRequest requests=new CommentSearchRequest();
     private Runnable awaiting;
     private AlertDialog dialog;
+    private AlertDialog summaryDialog;
+    private Future<?> summaryTask;
+    private ChatCompletionClient summaryClient;
     private Runnable redraw;
     private MiuixCommentSearch search;
     private long loadDeadline;
@@ -82,12 +100,22 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         main.postDelayed(this,400);
     }}};
 
+    public static boolean supportsLoadedSearch(HostAdaptation.Profile profile) {
+        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+    }
+
     public static LoadedCommentSearchHook install(XposedInterface framework,ClassLoader loader,Consumer<String> log) throws Exception {
-        return install(framework,name->Class.forName(name,false,loader),log);
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (!supportsLoadedSearch(profile)) throw new IllegalStateException("No compatible comment renderer profile");
+        return install(framework,name->Class.forName(name,false,loader),log, profile == HostAdaptation.PROFILE_413);
     }
     static LoadedCommentSearchHook install(XposedInterface framework,Types types,Consumer<String> log) throws Exception {
-        LoadedCommentSearchHook hook=new LoadedCommentSearchHook(types);
-        for(boolean kmp:new boolean[]{false,true}) {
+        return install(framework,types,log,false);
+    }
+    static LoadedCommentSearchHook install(XposedInterface framework,Types types,Consumer<String> log,
+                                           boolean native413) throws Exception {
+        LoadedCommentSearchHook hook=new LoadedCommentSearchHook(types,native413);
+        for(boolean kmp:native413?new boolean[]{false}:new boolean[]{false,true}) {
             int start=hook.handles.size();
             try { hook.new Panel(kmp).install(framework); }
             catch(Exception | LinkageError failure) {
@@ -98,10 +126,11 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(hook.handles.isEmpty()) throw new IllegalStateException("No compatible comment panels");
         active=hook; return hook;
     }
-    private LoadedCommentSearchHook(Types types) throws Exception {
+    private LoadedCommentSearchHook(Types types, boolean native413) throws Exception {
         this.types=types;
+        this.native413=native413;
         Class<?> comment=type(C+"model.Comment");
-        extract=method(type("X.13Tl"),"getComment",comment);
+        extract=method(type(native413?"X.0fB9":"X.13Tl"),"getComment",comment);
         cid=field(comment,"cid",String.class); aid=field(comment,"awemeId",String.class);
         parent=field(comment,"replyId",String.class); root=field(comment,"rootCommentId",String.class);
         body=field(comment,"text",String.class);
@@ -111,6 +140,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(uid.getReturnType()!=String.class) throw new NoSuchMethodException("getCurUserId");
     }
     public synchronized void setOptions(boolean searchEnabled,boolean transcriptEnabled) {
+        transcriptEnabled = transcriptEnabled && !native413;
         if(enabled && !searchEnabled){cancelRequest();clear();}
         else if(enabled && transcripts!=transcriptEnabled){
             search=null;loadDeadline=0;pageTimedOut=false;
@@ -121,7 +151,8 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         }
         enabled=searchEnabled;transcripts=transcriptEnabled;
     }
-    public ConfigurationApplyAction prepareOptions(boolean searchEnabled,boolean transcriptEnabled) {
+    public ConfigurationApplyAction prepareOptions(boolean searchEnabled,boolean transcriptRequested) {
+        boolean transcriptEnabled = transcriptRequested && !native413;
         return new RetainedConfigurationAction(main,()->!closed,configurationActions) {
             private boolean accepted,transcriptChange,drainQueued;
             private AlertDialog previousDialog;
@@ -194,6 +225,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(dialog!=null) {AlertDialog d=dialog;dialog=null;main.post(d::dismiss);}
     }
     private void clearState() {
+        closeSummary();
         search=null;loadDeadline=0;pageTimedOut=false;sampledAdapterCount=-1;renderedPage=null;
         if(requests.bound(panel.get()))cancelRequest();
         emptyRefresh=false;
@@ -249,6 +281,10 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             visible=method(fragment,"isShowing",boolean.class);
         }
         void install(XposedInterface api)throws Exception {
+            if (native413) {
+                installNative413(api);
+                return;
+            }
             if(kmp){
                 Class<?> b=type("X.0MbR"),d=type("X.0MbU"),lazy=type("kotlin.Lazy"),pvm=type(K+"KCmtListPanelViewModel"),
                         lvm=type(K+"KCmtListViewModel"),mgr=type("X.0Mff"),ctrl=type("X.0Mey"),handler=type("X.0Mh4");
@@ -335,6 +371,35 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             after(api,method(fragment,"onDestroyView",void.class),end);
             after(api,method(fragment,"onPause",void.class),end);
         }
+        private void installNative413(XposedInterface api) throws Exception {
+            Class<?> recyclerType = type("androidx.recyclerview.widget.RecyclerView");
+            Class<?> adapterType = type(C + "adapter.CommentAdapter");
+            recycler = method(fragment, "LLLIIII", recyclerType);
+            adapter = method(recyclerType, "getAdapter", type("androidx.recyclerview.widget.RecyclerView$Adapter"));
+            rows = method(adapterType, "getData", List.class);
+            scroll = method(recyclerType, "scrollToPosition", void.class, int.class);
+            Class<?> renderer = type(C + "commentlist.listcontainer.commentlist.refactor.CommentListRecyclerUiModule");
+            nativeFragment = field(renderer, "g", type("androidx.fragment.app.Fragment"));
+            afterRender(api, method(renderer, "LJJJJLL", void.class, List.class, boolean.class),
+                    incoming -> incoming instanceof List<?> && ((List<?>) incoming).isEmpty(), (owner, args) -> {
+                        if (current == this && nativeFragment.get(owner) == panel.get()) {
+                            emptyRefresh = Boolean.TRUE.equals(args.get(0));
+                            schedule(true);
+                        }
+                    });
+            afterRender(api, method(renderer, "LJJJJL", void.class, List.class, boolean.class), (owner, args) -> {
+                if (current == this && nativeFragment.get(owner) == panel.get()) schedule(false);
+            });
+            after(api, method(fragment, "onShow", void.class), (f, args) -> enter(f));
+            after(api, method(fragment, "onResume", void.class), (f, args) -> {
+                if (Boolean.TRUE.equals(visible.invoke(f))) enter(f);
+            });
+            After end = (f, args) -> { if (panel.get() == f) clear(); };
+            after(api, method(fragment, "onDismiss", void.class, String.class), end);
+            after(api, method(fragment, "onDestroyView", void.class), end);
+            after(api, method(fragment, "onPause", void.class), end);
+        }
+
         void enter(Object f)throws Exception {
             String a=owner(), w=(String)id.invoke(f);
             if(!LoadedCommentIndex.id(a)||!LoadedCommentIndex.id(w)){clear();return;}
@@ -383,21 +448,29 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         }
         List<?> displayed(Object f)throws Exception{
             if(kmp){Object m=manager(f);return m==null?null:(List<?>)vmRows.invoke(m);}
-            Object rv=recycler.invoke(f); Object ad=rv==null?null:adapter.invoke(rv);
+            Object rv=recycler.invoke(f);
+            if (native413 && !visibleNativeRows(rv)) return null;
+            Object ad=rv==null?null:adapter.invoke(rv);
             return rows.getDeclaringClass().isInstance(ad)?(List<?>)rows.invoke(ad):null;
         }
         boolean jump(Object f,int pos)throws Exception {
             Object target;
             if(kmp){Object value=listVm(f); target=value==null?null:vmState.invoke(value);}
             else target=recycler.invoke(f);
-            if(target==null)return false;
+            if(target==null || native413 && !visibleNativeRows(target))return false;
             if(kmp)scroll.invoke(target,pos,0);else scroll.invoke(target,pos);
             return true;
         }
     }
+    private static boolean visibleNativeRows(Object recycler) {
+        return recycler instanceof android.view.View
+                && ((android.view.View) recycler).isAttachedToWindow() && ((android.view.View) recycler).isShown();
+    }
+
     private boolean valid() throws Exception {
         Object f=panel.get();return reading() && f!=null && current!=null && work.equals(current.id.invoke(f))
-                && account.equals(owner()) && Boolean.TRUE.equals(current.visible.invoke(f));
+                && account.equals(owner()) && Boolean.TRUE.equals(current.visible.invoke(f))
+                && (!native413 || visibleNativeRows(current.recycler.invoke(f)));
     }
     private boolean sample(boolean replace) {
         try {
@@ -552,8 +625,9 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         AlertDialog d=new MiuixDialogBuilder(ctx,true).setTitle("查找评论").setView(view.getView()).setNegativeButton("关闭",null).create();
         d.setOnDismissListener(v->{synchronized(this){
             view.close();
-            if(dialog==d){dialog=null;search=null;redraw=null;loadDeadline=0;pageTimedOut=false;main.removeCallbacks(checkDialog);}
+            if(dialog==d){closeSummary();dialog=null;search=null;redraw=null;loadDeadline=0;pageTimedOut=false;main.removeCallbacks(checkDialog);}
         }});
+        view.setSummaryAction(() -> previewSummary(ctx, token, d));
         dialog=d;search=view;loadDeadline=0;pageTimedOut=false;
         // The host worker can replace this panel while its render callback or a Compose input callback is queued.
         redraw=()->{synchronized(this){
@@ -573,6 +647,103 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                     !capped&&!busy&&renderedPage==PageState.MORE,busy,caption);
         }};
         redraw.run();d.show();main.removeCallbacks(checkDialog);main.postDelayed(checkDialog,400);
+    }
+
+    private synchronized void previewSummary(Context ctx, long token, AlertDialog parentDialog) {
+        if (!ownsSummary(token, parentDialog) || !sample(false)) return;
+        try {
+            LoadedCommentSummary snapshot = new LoadedCommentSummary(index.find(""));
+            if (snapshot.sample.isEmpty()) { toast(ctx, "没有可总结的评论正文"); return; }
+            HostSettingsStore store = new HostSettingsStore(ctx);
+            String raw = store.getString(AiModelSettings.KEY, "");
+            AiModelSettings models = AiModelSettings.parse(raw);
+            String name = models.selected().name;
+            String coverage = "基于当前已加载的 " + snapshot.sample.size() + " 条评论。"
+                    + (snapshot.replyCount == 0 ? "未包含楼中楼回复。"
+                    : "含 " + snapshot.replyCount + " 条已展开回复。");
+            closeSummary();
+            summaryDialog = new MiuixDialogBuilder(ctx, true).setTitle("发送评论正文给模型？")
+                    .setMessage(coverage + "\n将发送正文给 " + name + "。每条评论只附临时编号。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("生成总结", (d, which) -> {
+                        synchronized (this) {
+                            if (!ownsSummary(token, parentDialog) || !raw.equals(store.getString(AiModelSettings.KEY, ""))) {
+                                toast(ctx, "评论面板或模型已变化，请重新预览");
+                                return;
+                            }
+                            requestSummary(ctx, token, parentDialog, snapshot, models, coverage);
+                        }
+                    }).show();
+        } catch (Exception unavailable) { toast(ctx, "请先配置可用的默认 AI 模型"); }
+    }
+
+    private void requestSummary(Context ctx, long token, AlertDialog parentDialog, LoadedCommentSummary snapshot,
+                                AiModelSettings models, String coverage) {
+        closeSummary();
+        ChatCompletionClient client = new ChatCompletionClient();
+        summaryClient = client;
+        AlertDialog waiting = new MiuixDialogBuilder(ctx, true).setTitle("正在总结评论")
+                .setMessage(coverage).setNegativeButton("取消", null).show();
+        summaryDialog = waiting;
+        waiting.setOnDismissListener(ignored -> {
+            synchronized (this) { if (summaryDialog == waiting) closeSummary(); }
+        });
+        try {
+            summaryTask = summaries.submit(() -> {
+                try {
+                    if (Thread.currentThread().isInterrupted()) return;
+                    var result = snapshot.parse(client.reply("loaded-comment-summary", "总结这批评论",
+                            Collections.emptyList(), models, LoadedCommentSummary.INSTRUCTION, false, snapshot.evidence));
+                    main.post(() -> {
+                        synchronized (this) {
+                            if (summaryDialog != waiting || !ownsSummary(token, parentDialog)) return;
+                            closeSummary();
+                            Map<String, String> links = snapshot.links(result.optJSONArray("references"));
+                            List<String> ids = new ArrayList<>(links.keySet());
+                            String resultText = result.optString("summary");
+                            AlertDialog.Builder builder = new MiuixDialogBuilder(ctx, true).setTitle("已加载评论总结")
+                                    .setMessage(coverage + "\n\n" + resultText).setNegativeButton("关闭", null);
+                            if (!ids.isEmpty()) builder.setItems(links.values().toArray(new String[0]), (d, which) -> {
+                                synchronized (this) {
+                                    if (ownsSummary(token, parentDialog)) locate(ctx, token, ids.get(which), parentDialog);
+                                }
+                            });
+                            summaryDialog = builder.show();
+                        }
+                    });
+                } catch (Exception failure) {
+                    main.post(() -> {
+                        synchronized (this) {
+                            if (summaryDialog == waiting) {
+                                closeSummary();
+                                if (ownsSummary(token, parentDialog)) toast(ctx, "评论总结失败，请检查模型后重试");
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (RejectedExecutionException busy) { closeSummary();toast(ctx, "已有评论总结任务，请稍后重试"); }
+    }
+
+    private boolean ownsSummary(long token, AlertDialog parentDialog) {
+        if (index.token() != token || dialog != parentDialog || !parentDialog.isShowing()) return false;
+        try { return valid(); }
+        catch (Exception | LinkageError unavailable) { return false; }
+    }
+
+    private void closeSummary() {
+        ChatCompletionClient client = summaryClient;
+        Future<?> task = summaryTask;
+        AlertDialog child = summaryDialog;
+        summaryClient = null;
+        summaryTask = null;
+        summaryDialog = null;
+        if (client != null) client.cancelCurrentRequest();
+        if (task != null) { task.cancel(true); summaries.purge(); }
+        if (child != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) child.dismiss();
+            else main.post(child::dismiss);
+        }
     }
     private synchronized void loadPage(long token){
         if(token!=index.token()||dialog==null||!dialog.isShowing()||loadDeadline!=0)return;

@@ -48,4 +48,17 @@ public class PlaybackSubtitleDocumentTest {
   PlaybackSubtitleDocument d=new PlaybackSubtitleDocument("a","v","t",1,List.of(new PlaybackReadingText.Line(0,"字".repeat(15995))));
   try{PlaybackSubtitleAiSource.select(d,0,1);fail();}catch(IllegalArgumentException expected){}
  }
+ @Test public void selectingFromASearchResultKeepsTheCueAndStaysWithinTheBudget() {
+  List<PlaybackReadingText.Line> rows = new ArrayList<>();
+  for (int i=0;i<50;i++) rows.add(new PlaybackReadingText.Line(i*1000,"字".repeat(3999)+i));
+  PlaybackSubtitleDocument d = new PlaybackSubtitleDocument("a","v","t",1,rows);
+  PlaybackSubtitleAiSource source = PlaybackSubtitleAiSource.around(d,20);
+  assertEquals(19,source.from);
+  assertEquals(22,source.to);
+  assertSame(d.cues.get(20),source.cues.get(d.cues.get(20).id));
+  assertTrue(source.evidence.length()<=PlaybackSubtitleAiSource.MAX_CHARS);
+  assertTrue(source.preview().contains("00:00:19.000 – 00:00:21.000"));
+  assertEquals(0,PlaybackSubtitleAiSource.around(d,0).from);
+  assertEquals(50,PlaybackSubtitleAiSource.around(d,49).to);
+ }
 }

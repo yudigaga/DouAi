@@ -339,6 +339,7 @@ public final class DouAiModule extends XposedModule {
                 moduleLog(5, TAG, "Local analytics storage unavailable: " + failure.getClass().getSimpleName());
             }
             hostVersionEvidence = HostAdaptationDiagnostics.readInstalledVersion(hostContext);
+            com.douai.module.feature.ModelUsageStore.initialize(hostContext);
             DouAiLog.environment(BuildConfig.VERSION_NAME, Integer.toString(BuildConfig.VERSION_CODE),
                     hostProfile == null ? "unknown" : hostProfile.versionName,
                     TARGET_PACKAGE, android.os.Process.myPid());
@@ -962,7 +963,9 @@ public final class DouAiModule extends XposedModule {
         addConfiguration(nodes, "comment_tools.settings", tools, comments, true, false, s -> tools.setSettings(s.extended));
         addConfiguration(nodes, "comment_tools.reading", tools, comments, true, false, s -> {
             boolean reading41 = HostAdaptation.PROFILE_410.equals(HostAdaptation.currentProfile());
-            tools.setReadingOptions(reading41 && s.options.enabled("comment_transcript_enabled"), reading41 && s.options.enabled("loaded_comment_search_enabled"));
+            tools.setReadingOptions(reading41 && s.options.enabled("comment_transcript_enabled"),
+                    LoadedCommentSearchHook.supportsLoadedSearch(HostAdaptation.currentProfile())
+                            && s.options.enabled("loaded_comment_search_enabled"));
         });
         LoadedCommentSearchHook search = loadedCommentSearchHook;
         nodes.add(configurationBinding("loaded_comment_search", search, comments,
@@ -1123,6 +1126,8 @@ public final class DouAiModule extends XposedModule {
                     seenWorkHook.setOptions(currentSettings.feedFilterEnabled, localOptions);
                 }
             } catch (Throwable failure) { DouAiLog.failure("feed_filter", "seen_work_installation", failure); }
+        }
+        if (LoadedCommentSearchHook.supportsLoadedSearch(HostAdaptation.currentProfile())) {
             try {
                 if (loadedCommentSearchHook == null) {
                     loadedCommentSearchHook = LoadedCommentSearchHook.install(hookFramework(), hostClassLoader,
@@ -1380,7 +1385,8 @@ public final class DouAiModule extends XposedModule {
                 boolean reading41 = HostAdaptation.PROFILE_410.equals(HostAdaptation.currentProfile());
                 if (desiredConfigurationSnapshot == null) commentToolsHook.setReadingOptions(
                         reading41 && localOptions.enabled("comment_transcript_enabled"),
-                        reading41 && localOptions.enabled("loaded_comment_search_enabled"));
+                        LoadedCommentSearchHook.supportsLoadedSearch(HostAdaptation.currentProfile())
+                                && localOptions.enabled("loaded_comment_search_enabled"));
                 commentToolsHookFailure = null;
                 moduleLog(3, TAG, "Comment long-press tools hook installed");
             } catch (Throwable failure) {
@@ -1708,10 +1714,10 @@ public final class DouAiModule extends XposedModule {
         snapshot.putString("feature.liquid_glass.failure", liquidGlassHookFailure);
         snapshot.putBoolean("feature.local_analytics.installed", localAnalyticsHook != null);
         boolean reading41 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410;
-        snapshot.putBoolean("feature.playback_expansion.installed", reading41 && feedGestureToolsHook != null
+        snapshot.putBoolean("feature.playback_expansion.installed", FeedGestureToolsHook.supportsResumePlayback(HostAdaptation.currentProfile()) && feedGestureToolsHook != null
                 && feedGestureToolsHook.supports("playback_expansion"));
-        snapshot.putBoolean("feature.author_speed.installed", reading41 && feedGestureToolsHook != null
-                && playbackBehaviorHooks != null && playbackBehaviorHooks.supports("auto_speed"));
+        snapshot.putBoolean("feature.author_speed.installed", feedGestureToolsHook != null
+                && feedGestureToolsHook.authorSpeedBindingsReady());
         snapshot.putBoolean("feature.temporary_feed_rules.installed", reading41 && seenWorkHook != null);
         snapshot.putBoolean("feature.comment_bookmarks.installed", reading41 && commentToolsHook != null);
         snapshot.putBoolean("feature.subtitle_notes.installed", reading41 && feedGestureToolsHook != null);

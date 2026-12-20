@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import com.douai.module.feature.FeedGestureToolsHook;
 import com.douai.module.scan.HostAdaptation;
 
 /** Opt-in home sidebar. Saved IDs stay portable; only supported entries are shown. */
@@ -105,7 +106,14 @@ public final class SidebarSettings {
     }
 
     public static List<Entry> availableEntries() {
-        return HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410 ? ENTRIES : SETTINGS;
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        if (profile == HostAdaptation.PROFILE_410) return ENTRIES;
+        if (profile != HostAdaptation.PROFILE_413) return SETTINGS;
+        List<Entry> entries = new ArrayList<>(SETTINGS);
+        for (Entry action : FEED_ACTIONS) {
+            if (FeedGestureToolsHook.supportsFeedAction(profile, action.id)) entries.add(action);
+        }
+        return Collections.unmodifiableList(entries);
     }
 
     public static boolean isFeedAction(String id) {

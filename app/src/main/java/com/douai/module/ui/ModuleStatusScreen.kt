@@ -1,6 +1,8 @@
 package com.douai.module.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.widget.Toast
@@ -22,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -48,6 +51,7 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 /** Used only in the module process; host dialogs retain their own UI and settings store. */
 class ModuleStatusScreen(private val activity: ComponentActivity) {
     private var currentScan by mutableStateOf(ScanStatus.pending())
+    private var reportedModuleVersion by mutableStateOf<String?>(null)
     private var currentConfiguration by mutableStateOf(ConfigurationStatus.unavailable())
     private var closed = false
     private var frameworkConnected by mutableStateOf(false)
@@ -67,6 +71,10 @@ class ModuleStatusScreen(private val activity: ComponentActivity) {
 
     fun setScanStatus(status: ScanStatus) {
         currentScan = status
+    }
+
+    fun setRuntimeModuleVersion(version: String?) {
+        if (!closed) reportedModuleVersion = version?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     fun setFrameworkSyncStatus(connected: Boolean, message: String?, error: String?) {
@@ -101,6 +109,16 @@ class ModuleStatusScreen(private val activity: ComponentActivity) {
 
     @Composable
     private fun StatusContent() {
+        var diagnosticsExpanded by remember(currentScan.title) { mutableStateOf(false) }
+        val diagnosticsDetail = currentScan.detail + if (currentScan.restartRequired) {
+            "\n" + stringResource(R.string.module_restart_required)
+        } else ""
+        val loadedVersion = reportedModuleVersion
+        val runtimeSummary = when {
+            loadedVersion == null -> "等待抖音上报"
+            loadedVersion == BuildConfig.VERSION_NAME -> "抖音已加载 $loadedVersion"
+            else -> "已安装 ${BuildConfig.VERSION_NAME}，抖音仍在使用 $loadedVersion。请完全退出抖音后重新打开。"
+        }
         Scaffold(modifier = Modifier.fillMaxSize()) { insets ->
             Column(
                 modifier = Modifier.fillMaxSize()
@@ -144,11 +162,27 @@ class ModuleStatusScreen(private val activity: ComponentActivity) {
                             ).joinToString("\n"),
                         )
                         BasicComponent(
-                            title = currentScan.title,
-                            summary = currentScan.detail + if (currentScan.restartRequired) {
-                                "\n" + stringResource(R.string.module_restart_required)
-                            } else "",
+                            title = "抖音加载的模块版本",
+                            summary = runtimeSummary,
+                            modifier = Modifier.testTag("settings.status.runtimeVersion"),
                         )
+                        BasicComponent(
+                            title = currentScan.title,
+                            summary = if (diagnosticsExpanded) diagnosticsDetail else "查看扫描诊断",
+                            modifier = Modifier.testTag("settings.status.scan"),
+                            onClick = { diagnosticsExpanded = !diagnosticsExpanded },
+                        )
+                        if (diagnosticsExpanded) {
+                            TextButton(
+                                text = "复制扫描诊断",
+                                onClick = {
+                                    val clipboard = activity.getSystemService(ClipboardManager::class.java)
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText(
+                                        "DouAi 扫描诊断", currentScan.title + "\n" + diagnosticsDetail,
+                                    ))
+                                },
+                            )
+                        }
                         BasicComponent(
                             title = currentConfiguration.title,
                             summary = currentConfiguration.detail,

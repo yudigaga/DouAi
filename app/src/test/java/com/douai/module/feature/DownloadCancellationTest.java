@@ -296,6 +296,48 @@ public final class DownloadCancellationTest {
         } finally { blocked.disconnect(); thread.join(2000); MediaStoreDownloader.connections = previous; }
     }
 
+    @Test public void galleryRetryWritesOnlyFailedImagesAndMovesTheRetryToTheLatestAttempt() throws Exception {
+        DownloadDocumentTreeTest.RecordingDocuments provider = DownloadDocumentTreeTest.register();
+        DownloadTransfer.Connections previous = MediaStoreDownloader.connections;
+        java.util.concurrent.atomic.AtomicIntegerArray requests = new java.util.concurrent.atomic.AtomicIntegerArray(10);
+        MediaStoreDownloader.connections = uri -> {
+            int index = Integer.parseInt(uri.getPath().substring(1));
+            int attempt = requests.incrementAndGet(index);
+            if (index == 1 && attempt < 3 || index == 5 && attempt == 1) {
+                throw new java.net.SocketTimeoutException("network timeout");
+            }
+            return response(null);
+        };
+        try {
+            for (int i = 0; i < 10; i++) {
+                assertTrue(MediaStoreDownloader.downloadImage(RuntimeEnvironment.getApplication(),
+                        "https://media.test/" + i, "image-" + i + ".jpg", DownloadDocumentTreeTest.TREE,
+                        null, null, 0, "work", i + 1));
+            }
+            await(() -> DownloadTasks.snapshots().stream().allMatch(task -> !task.cancellable));
+            assertEquals(8, provider.files.size());
+            java.util.Set<String> originalOutputs = new java.util.HashSet<>(provider.files.keySet());
+            java.util.List<DownloadTasks.Snapshot> failures = DownloadTasks.snapshots().stream()
+                    .filter(task -> task.retryable).toList();
+            assertEquals(2, failures.size());
+            for (DownloadTasks.Snapshot failed : failures) {
+                DownloadTasks.retry(failed.id);
+                DownloadTasks.retry(failed.id);
+            }
+            await(() -> DownloadTasks.snapshots().stream().allMatch(task -> !task.cancellable));
+            assertEquals(9, provider.files.size());
+            for (DownloadTasks.Snapshot failed : failures) assertFalse(snapshot(failed.id).retryable);
+            java.util.List<DownloadTasks.Snapshot> latest = DownloadTasks.snapshots().stream()
+                    .filter(task -> task.retryable).toList();
+            assertEquals(1, latest.size());
+            DownloadTasks.retry(latest.get(0).id);
+            await(() -> DownloadTasks.snapshots().stream().allMatch(task -> !task.cancellable));
+            assertEquals(10, provider.files.size());
+            assertTrue(provider.files.keySet().containsAll(originalOutputs));
+            for (int i = 0; i < 10; i++) assertEquals(i == 1 ? 3 : i == 5 ? 2 : 1, requests.get(i));
+        } finally { MediaStoreDownloader.connections = previous; }
+    }
+
     @Test public void finishedHistoryIsBoundedWithoutDiscardingActiveTasks() throws Exception {
         for (int index = 0; index < 52; index++) {
             DownloadTasks.Task task = DownloadTasks.submit(RuntimeEnvironment.getApplication(), "history-" + index,

@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Deduplicates media requests while delegating capacity to a bounded executor. */
 final class BoundedMediaQueue {
+    enum Rejection { INVALID, DUPLICATE, FULL }
     private final Executor executor;
     private final Set<String> activeKeys = ConcurrentHashMap.newKeySet();
 
@@ -23,13 +24,25 @@ final class BoundedMediaQueue {
     }
 
     Handle submit(String key, Runnable task, Runnable released) {
-        if (key == null || key.isEmpty() || task == null || !activeKeys.add(key)) return null;
+        return submit(key, task, released, ignored -> { });
+    }
+
+    Handle submit(String key, Runnable task, Runnable released, java.util.function.Consumer<Rejection> rejected) {
+        if (key == null || key.isEmpty() || task == null) {
+            rejected.accept(Rejection.INVALID);
+            return null;
+        }
+        if (!activeKeys.add(key)) {
+            rejected.accept(Rejection.DUPLICATE);
+            return null;
+        }
         Handle handle = new Handle(key, task, released);
         try {
             executor.execute(handle);
             return handle;
-        } catch (RejectedExecutionException rejected) {
+        } catch (RejectedExecutionException full) {
             activeKeys.remove(key);
+            rejected.accept(Rejection.FULL);
             return null;
         }
     }

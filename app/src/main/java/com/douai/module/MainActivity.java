@@ -122,7 +122,11 @@ public final class MainActivity extends ComponentActivity {
     private void clearConfigurationStatus() {
         diagnosticsRequestId.incrementAndGet();
         mainHandler.removeCallbacks(diagnosticsPoll);
-        if (settingsScreen != null) settingsScreen.setConfigurationStatus(ConfigurationStatus.unavailable());
+        if (settingsScreen != null) {
+            settingsScreen.setRuntimeModuleVersion(null);
+            settingsScreen.setScanStatus(ScanStatus.pending());
+            settingsScreen.setConfigurationStatus(ConfigurationStatus.unavailable());
+        }
     }
 
     private boolean acceptScanDiagnostics(long requestId, Bundle snapshot) {
@@ -130,7 +134,9 @@ public final class MainActivity extends ComponentActivity {
                 || requestId != diagnosticsRequestId.get() || settingsScreen == null) return false;
         ConfigurationStatus configuration = ConfigurationStatus.fromDiagnostics(snapshot);
         settingsScreen.setConfigurationStatus(configuration);
-        if (snapshot == null || configuration.pending) scheduleDiagnosticsPoll();
+        String runtimeVersion = snapshot == null ? null : snapshot.getString("module_version");
+        settingsScreen.setRuntimeModuleVersion(runtimeVersion);
+        if (configuration.pending || !BuildConfig.VERSION_NAME.equals(runtimeVersion)) scheduleDiagnosticsPoll();
         return true;
     }
 
@@ -367,7 +373,21 @@ public final class MainActivity extends ComponentActivity {
                             hasFailure = true;
                         }
                     }
-                    detail += "\n运行模块版本：" + snapshot.getString("module_version", "未知");
+                }
+                String[][] additional = {
+                        {"comment_ai", "评论 AI 解析"}, {"manual_ai_search", "手动 AI 抖音搜索"},
+                        {"liquid_glass", "液态玻璃"}, {"home_sidebar", "首页侧边栏"},
+                        {"playback_expansion", "播放增强"}
+                };
+                for (String[] feature : additional) {
+                    String key = "feature." + feature[0];
+                    String hookFailure = snapshot.getString(key + ".failure");
+                    if (snapshot.getBoolean(key + ".installed")) {
+                        detail += "\n" + feature[1] + "已接入，使用效果待验证。";
+                    } else if (hookFailure != null && !hookFailure.isEmpty()) {
+                        detail += "\n" + feature[1] + "接入失败。\n" + hookFailure;
+                        hasFailure = true;
+                    }
                 }
                 settingsScreen.setScanStatus(new ScanStatus(
                         !adaptationVerified ? "宿主适配未验证"

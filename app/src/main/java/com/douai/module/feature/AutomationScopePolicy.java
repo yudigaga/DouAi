@@ -35,30 +35,36 @@ public final class AutomationScopePolicy {
 
     public static boolean allows(String prefix, LocalOptions options, String uid, String author,
                                  String caption, String title, Relation relation) {
+        FollowListSnapshot.State lists = FollowListSnapshot.current();
+        Relation value = lists.active ? fromLists(lists, uid) : relation == null ? Relation.unknown() : relation;
+        return check(prefix, options, uid, author, caption, title, value) == Decision.ALLOW;
+    }
+
+    enum Decision { ALLOW, REJECT, UNKNOWN_RELATION }
+
+    static Decision check(String prefix, LocalOptions options, String uid, String author,
+                          String caption, String title, Relation relation) {
         String mode = options.text(prefix + "_scope_mode", "").trim();
         if (mode.isEmpty()) {
             if ("reply".equals(prefix)) mode = options.enabled("reply_global") ? ALL : WHITELIST;
             else mode = ALL;
         }
-        if (ALL.equals(mode)) return true;
-        if (!WHITELIST.equals(mode) && !BLACKLIST.equals(mode)) return false;
+        if (ALL.equals(mode)) return Decision.ALLOW;
+        if (!WHITELIST.equals(mode) && !BLACKLIST.equals(mode)) return Decision.REJECT;
 
         String usersKey = "reply".equals(prefix) ? "reply_targets" : prefix + "_scope_users";
         boolean match = targets(options.text(usersKey, "")).contains(normalizeUid(uid));
         match |= keywordMatch(options.text(prefix + "_scope_keywords", ""),
                 options.text(prefix + "_scope_fields", ""), author, caption, title);
-        if (match) return WHITELIST.equals(mode);
+        if (match) return WHITELIST.equals(mode) ? Decision.ALLOW : Decision.REJECT;
         Set<String> selectedRelations = tokens(options.text(prefix + "_scope_relations", ""));
-        FollowListSnapshot.State lists = FollowListSnapshot.current();
-        Relation value = lists.active ? fromLists(lists, uid)
-                : relation == null ? Relation.unknown() : relation;
-        match |= selectedRelations.contains(FOLLOWING) && value.following;
-        match |= selectedRelations.contains(FOLLOWERS) && value.followsMe;
-        match |= selectedRelations.contains(STRANGERS) && value.stranger;
-        if (!match && (selectedRelations.contains(FOLLOWING) && !value.followingKnown
-                || selectedRelations.contains(FOLLOWERS) && !value.followersKnown
-                || selectedRelations.contains(STRANGERS) && !value.known)) return false;
-        return WHITELIST.equals(mode) ? match : !match;
+        match |= selectedRelations.contains(FOLLOWING) && relation.following;
+        match |= selectedRelations.contains(FOLLOWERS) && relation.followsMe;
+        match |= selectedRelations.contains(STRANGERS) && relation.stranger;
+        if (!match && (selectedRelations.contains(FOLLOWING) && !relation.followingKnown
+                || selectedRelations.contains(FOLLOWERS) && !relation.followersKnown
+                || selectedRelations.contains(STRANGERS) && !relation.known)) return Decision.UNKNOWN_RELATION;
+        return WHITELIST.equals(mode) == match ? Decision.ALLOW : Decision.REJECT;
     }
 
     public static Relation fromUser(Object user) {
@@ -136,16 +142,20 @@ public final class AutomationScopePolicy {
 
     static boolean keywordMatch(String rawKeywords, String rawFields,
                                 String author, String caption, String title) {
+        return !firstKeyword(rawKeywords, rawFields, author, caption, title).isEmpty();
+    }
+
+    static String firstKeyword(String rawKeywords, String rawFields, String author, String caption, String title) {
         List<String> words = keywords(rawKeywords);
-        if (words.isEmpty()) return false;
+        if (words.isEmpty()) return "";
         Set<String> fields = tokens(rawFields);
         for (String word : words) {
             String needle = word.toLowerCase(Locale.ROOT);
             if (fields.contains(AUTHOR) && contains(author, needle)
                     || fields.contains(CAPTION) && contains(caption, needle)
-                    || fields.contains(TITLE) && contains(title, needle)) return true;
+                    || fields.contains(TITLE) && contains(title, needle)) return word;
         }
-        return false;
+        return "";
     }
 
     private static Relation relation(int follow, int follower) {

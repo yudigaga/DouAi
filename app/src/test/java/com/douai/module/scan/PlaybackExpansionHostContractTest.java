@@ -13,6 +13,46 @@ import static org.junit.Assume.assumeTrue;
 
 /** Original-APK contracts for the new controls; simulated Hook calls are separate tests. */
 public class PlaybackExpansionHostContractTest {
+    @Test public void douyin413ReportsPlaybackEventsFromItsFeedDispatcher() throws Exception {
+        String path = System.getenv("DOUAI_TEST_APK");
+        assumeTrue(path != null && new File(path).isFile());
+        File apk = new File(path);
+        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        String prefix = "Lcom/ss/android/ugc/aweme/";
+        String string = "Ljava/lang/String;";
+        String dispatcher = prefix + "feed/controller/refactor/impl_pm/PMPlayListenerDispatcherV2;";
+        String panel = prefix + "feed/panel/BaseListFragmentPanel;";
+        String manager = prefix + "video/IPlayerManager;";
+        String info = prefix + "video/IPlayerInfoProvider;";
+        String owner = "LX/17tq;";
+        String modern = "LX/1UL7;";
+        String legacy = "LX/1UL6;";
+        Set<String> wanted = new HashSet<>(List.of(dispatcher, panel, manager, info, owner, modern, legacy));
+        Map<String, ClassDef> types = new HashMap<>();
+        try (ZipFile zip = new ZipFile(apk)) {
+            for (var entry : HostApkTestProfile.dexEntries(zip)) {
+                try (var in = new BufferedInputStream(zip.getInputStream(entry))) {
+                    for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), in).getClasses()) {
+                        if (wanted.remove(type.getType())) types.put(type.getType(), type);
+                    }
+                }
+                if (wanted.isEmpty()) break;
+            }
+            assertTrue("missing host classes " + wanted, wanted.isEmpty());
+            PlaybackReadingHostContractTest.field(types, panel, "V", owner);
+            for (String implementation : List.of(modern, legacy)) {
+                assertEquals(owner, types.get(implementation).getSuperclass());
+                PlaybackReadingHostContractTest.field(types, implementation, "m", dispatcher);
+            }
+        }
+        PlaybackReadingHostContractTest.method(types, dispatcher, "onPlayProgressChange", "V", string, "J", "J");
+        PlaybackReadingHostContractTest.method(types, dispatcher, "onPausePlay", "V", string);
+        PlaybackReadingHostContractTest.method(types, dispatcher, "onPlaying", "V", string);
+        PlaybackReadingHostContractTest.method(types, dispatcher, "onPlayCompleted", "V", string);
+        PlaybackReadingHostContractTest.method(types, manager, "LJJIZ", "V");
+        PlaybackReadingHostContractTest.method(types, info, "isPlaying", "Z");
+    }
+
     @Test public void progressPauseIdentityAndCommentMetadataArePresentInPinned41()throws Exception{
         String path=System.getenv("DOUAI_TEST_APK");assumeTrue(path!=null&&new File(path).isFile());
         assumeTrue(HostApkTestProfile.is410(new File(path)));

@@ -637,7 +637,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
         });
     }
 
-    private final class HiddenView implements ViewTreeObserver.OnPreDrawListener {
+    private final class HiddenView implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
         private final WeakReference<View> view;
         private final String key;
         private final int applied;
@@ -649,18 +649,22 @@ public final class HostBehaviorHooks implements AutoCloseable {
             this.key = key;
             this.applied = applied;
             original = view.getVisibility();
-            observer = view.getViewTreeObserver();
-            if (observer.isAlive()) observer.addOnPreDrawListener(this);
+            view.addOnAttachStateChangeListener(this);
         }
 
         void apply() {
             View target = view.get();
-            if (target == null) return;
-            ViewTreeObserver next = target.getViewTreeObserver();
-            if (next != observer && next.isAlive()) {
-                if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
-                observer = next;
-                observer.addOnPreDrawListener(this);
+            if (target == null) {
+                releaseObserver();
+                return;
+            }
+            ViewTreeObserver next = target.isAttachedToWindow() ? target.getViewTreeObserver() : null;
+            if (next != observer) {
+                releaseObserver();
+                if (next != null && next.isAlive()) {
+                    observer = next;
+                    observer.addOnPreDrawListener(this);
+                }
             }
             if (target.getVisibility() != applied) {
                 original = target.getVisibility();
@@ -668,6 +672,14 @@ public final class HostBehaviorHooks implements AutoCloseable {
                 DouAiLog.event(key, "view_state", "visibility_applied", "expected=" + applied
                         + ";actual=" + target.getVisibility() + ";result_scope=current_view");
             }
+        }
+
+        @Override public void onViewAttachedToWindow(View view) {
+            onPreDraw();
+        }
+
+        @Override public void onViewDetachedFromWindow(View view) {
+            releaseObserver();
         }
 
         @Override public boolean onPreDraw() {
@@ -685,12 +697,18 @@ public final class HostBehaviorHooks implements AutoCloseable {
             return true;
         }
 
-        void restore() {
+        private void releaseObserver() {
             if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
             observer = null;
+        }
+
+        void restore() {
+            releaseObserver();
             View target = view.get();
-            if (target != null && target.getVisibility() == applied) target.setVisibility(original);
-            if (target != null) DouAiLog.event(key, "view_state", "restored",
+            if (target == null) return;
+            target.removeOnAttachStateChangeListener(this);
+            if (target.getVisibility() == applied) target.setVisibility(original);
+            DouAiLog.event(key, "view_state", "restored",
                     "expected=" + original + ";actual=" + target.getVisibility() + ";result_scope=current_view");
         }
     }

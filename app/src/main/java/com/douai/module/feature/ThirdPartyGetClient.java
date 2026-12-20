@@ -172,6 +172,9 @@ public final class ThirdPartyGetClient {
                 throw new IllegalStateException("Third-party GET redirects are disabled; use the final API URL");
             }
             if (status < 200 || status >= 300) {
+                if (active.transfer != null && (status == 408 || status == 429 || status >= 500)) {
+                    throw DownloadFailure.fromHttp(status);
+                }
                 throw new IllegalStateException("Third-party GET returned HTTP " + status);
             }
             if (connection.getContentLengthLong() > MAX_RESPONSE_BYTES) throw tooLarge();
@@ -206,8 +209,12 @@ public final class ThirdPartyGetClient {
             }
             active.ensureActive();
             throw new IOException("Third-party GET request timed out");
-        } catch (IOException ignored) {
+        } catch (IOException failure) {
             active.ensureActive();
+            if (active.transfer != null) {
+                DownloadFailure kind = DownloadFailure.classify(failure);
+                if (kind.retryable) throw kind.error();
+            }
             // HTTP exceptions may contain the full URL, including user credentials.
             throw new IOException("Third-party GET request failed");
         } catch (IllegalArgumentException ignored) {

@@ -37,7 +37,10 @@ public final class AuthorSpeedRules {
  }
  private static String uid(){return PlaybackBookmarks.account();}
  private static boolean alive(Activity a){return a!=null&&!a.isFinishing()&&!a.isDestroyed();}
- private static boolean eligible(Activity a){return alive(a)&&HostAdaptation.currentProfile()==HostAdaptation.PROFILE_410&&PlaybackBookmarkStore.id(uid());}
+ public static boolean supports(HostAdaptation.Profile profile){
+  return profile==HostAdaptation.PROFILE_410||profile==HostAdaptation.PROFILE_413;
+ }
+ private static boolean eligible(Activity a){return alive(a)&&supports(HostAdaptation.currentProfile())&&PlaybackBookmarkStore.id(uid());}
  private static void toast(Activity a,String t){if(alive(a))Toast.makeText(a,t,Toast.LENGTH_SHORT).show();}
  private interface Mutation{void run()throws Exception;}
  private static void mutate(Activity a,String owner,Mutation mutation,Runnable done){

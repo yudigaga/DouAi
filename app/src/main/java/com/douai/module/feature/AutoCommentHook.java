@@ -179,6 +179,7 @@ public final class AutoCommentHook implements Application.ActivityLifecycleCallb
         for (String key : new String[]{"native_auto_comment", "comment_mode", "comment_prompt",
                 "comment_delay_seconds", "comment_daily_limit", "comment_user_cooldown_minutes",
                 "auto_comment_text", AutomationCommentMedia.RECOGNIZE_IMAGES,
+                com.douai.module.config.AutomationMessageSettings.COMMENT_CONFIRM,
                 AutomationCommentMedia.RECOGNIZE_VIDEO, "comment_scope_mode", "comment_scope_relations",
                 "comment_scope_fields", "comment_scope_keywords", "comment_scope_users", "comment_filter_mode",
                 "comment_filter_keywords", "comment_filter_fields", AiModelSettings.COMMENT_MODEL_ID,

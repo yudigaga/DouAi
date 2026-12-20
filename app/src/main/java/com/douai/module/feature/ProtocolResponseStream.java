@@ -27,14 +27,20 @@ final class ProtocolResponseStream {
     static String read(String protocol, InputStream source, int maximumChars,
                        ResponsesAnalysisStream.IoGuard guard, Consumer<String> diagnostics,
                        ResponsesAnalysisStream.PartialText onPartial) throws IOException {
+        return read(protocol, source, maximumChars, guard, diagnostics, onPartial, null);
+    }
+
+    static String read(String protocol, InputStream source, int maximumChars,
+                       ResponsesAnalysisStream.IoGuard guard, Consumer<String> diagnostics,
+                       ResponsesAnalysisStream.PartialText onPartial, Consumer<JSONObject> usage) throws IOException {
         if (AiModelConfig.RESPONSES.equals(protocol)) {
-            return ResponsesAnalysisStream.read(source, maximumChars, guard, diagnostics, onPartial);
+            return ResponsesAnalysisStream.read(source, maximumChars, guard, diagnostics, onPartial, usage);
         }
         if (!AiModelConfig.CHAT.equals(protocol) && !AiModelConfig.ANTHROPIC.equals(protocol)
                 && !AiModelConfig.GEMINI.equals(protocol)) {
             throw new ResponsesAnalysisStream.Failure(ResponsesAnalysisStream.Failure.Kind.FORMAT, 0);
         }
-        return new Decoder(protocol, source, maximumChars, guard, diagnostics, onPartial).read();
+        return new Decoder(protocol, source, maximumChars, guard, diagnostics, onPartial, usage).read();
     }
 
     private static final class Decoder {
@@ -43,6 +49,7 @@ final class ProtocolResponseStream {
         private final ResponsesAnalysisStream.IoGuard guard;
         private final Consumer<String> diagnostics;
         private final ResponsesAnalysisStream.PartialText onPartial;
+        private final Consumer<JSONObject> usage;
         private final CountingInput input;
         private final StringBuilder data = new StringBuilder();
         private final StringBuilder text = new StringBuilder();
@@ -54,12 +61,13 @@ final class ProtocolResponseStream {
 
         Decoder(String protocol, InputStream source, int maximumChars,
                 ResponsesAnalysisStream.IoGuard guard, Consumer<String> diagnostics,
-                ResponsesAnalysisStream.PartialText onPartial) {
+                ResponsesAnalysisStream.PartialText onPartial, Consumer<JSONObject> usage) {
             this.protocol = protocol;
             this.maximumChars = maximumChars;
             this.guard = guard;
             this.diagnostics = diagnostics;
             this.onPartial = onPartial;
+            this.usage = usage;
             input = new CountingInput(source, guard);
         }
 
@@ -130,6 +138,7 @@ final class ProtocolResponseStream {
                 if (AiModelConfig.CHAT.equals(protocol)) chat(event);
                 else if (AiModelConfig.ANTHROPIC.equals(protocol)) terminal = claude(event, declared);
                 else gemini(event);
+                if (usage != null) usage.accept(event);
                 publishPartial();
                 return terminal;
             } catch (ResponsesAnalysisStream.Failure failure) { throw failure; }

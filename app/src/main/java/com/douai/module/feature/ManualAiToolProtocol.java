@@ -218,7 +218,13 @@ final class ManualAiToolProtocol {
 
     static Turn stream(String protocol, InputStream source, boolean preserveReply, ResponsesAnalysisStream.IoGuard guard,
                        ResponsesAnalysisStream.PartialText partial) throws IOException {
-        return new Decoder(protocol, source, preserveReply, guard, partial).read();
+        return stream(protocol, source, preserveReply, guard, partial, null);
+    }
+
+    static Turn stream(String protocol, InputStream source, boolean preserveReply, ResponsesAnalysisStream.IoGuard guard,
+                       ResponsesAnalysisStream.PartialText partial, java.util.function.Consumer<JSONObject> usage)
+            throws IOException {
+        return new Decoder(protocol, source, preserveReply, guard, partial, usage).read();
     }
 
     private static final class Decoder {
@@ -227,6 +233,7 @@ final class ManualAiToolProtocol {
         final boolean preserveReply;
         final ResponsesAnalysisStream.IoGuard guard;
         final ResponsesAnalysisStream.PartialText partial;
+        final java.util.function.Consumer<JSONObject> usage;
         final StringBuilder data = new StringBuilder(), text = new StringBuilder();
         final Map<Integer, JSONObject> blocks = new TreeMap<>(), tools = new TreeMap<>();
         final Map<Integer, StringBuilder> inputs = new TreeMap<>();
@@ -239,8 +246,9 @@ final class ManualAiToolProtocol {
         Turn result;
 
         Decoder(String protocol, InputStream source, boolean preserveReply, ResponsesAnalysisStream.IoGuard guard,
-                ResponsesAnalysisStream.PartialText partial) {
+                ResponsesAnalysisStream.PartialText partial, java.util.function.Consumer<JSONObject> usage) {
             this.protocol = protocol; this.source = source; this.preserveReply = preserveReply; this.guard = guard; this.partial = partial;
+            this.usage = usage;
         }
 
         Turn read() throws IOException {
@@ -301,6 +309,7 @@ final class ManualAiToolProtocol {
             try {
                 JSONObject event = new JSONObject(frame);
                 if ("error".equals(declared) || nonNull(event, "error")) throw failure(ResponsesAnalysisStream.Failure.Kind.INCOMPLETE);
+                if (usage != null) usage.accept(event);
                 if (AiModelConfig.CHAT.equals(protocol)) chat(event);
                 else if (AiModelConfig.RESPONSES.equals(protocol)) responses(event, declared);
                 else if (AiModelConfig.ANTHROPIC.equals(protocol)) claude(event, declared);

@@ -40,7 +40,12 @@ final class ResponsesAnalysisStream {
 
     static String read(InputStream source, int maximumChars, IoGuard guard, Consumer<String> diagnostics,
                        PartialText onPartial) throws IOException {
-        return new Decoder(source, maximumChars, guard, diagnostics, onPartial).read();
+        return read(source, maximumChars, guard, diagnostics, onPartial, null);
+    }
+
+    static String read(InputStream source, int maximumChars, IoGuard guard, Consumer<String> diagnostics,
+                       PartialText onPartial, Consumer<JSONObject> usage) throws IOException {
+        return new Decoder(source, maximumChars, guard, diagnostics, onPartial, usage).read();
     }
 
     private static final class Decoder {
@@ -48,6 +53,7 @@ final class ResponsesAnalysisStream {
         private final IoGuard guard;
         private final Consumer<String> diagnostics;
         private final PartialText onPartial;
+        private final Consumer<JSONObject> usage;
         private final CountingInput input;
         private final StringBuilder data = new StringBuilder();
         private final StringBuilder deltas = new StringBuilder();
@@ -56,11 +62,13 @@ final class ResponsesAnalysisStream {
         private boolean firstText;
         private String lastPartial = "";
 
-        Decoder(InputStream source, int maximumChars, IoGuard guard, Consumer<String> diagnostics, PartialText onPartial) {
+        Decoder(InputStream source, int maximumChars, IoGuard guard, Consumer<String> diagnostics, PartialText onPartial,
+                Consumer<JSONObject> usage) {
             this.maximumChars = maximumChars;
             this.guard = guard;
             this.diagnostics = diagnostics;
             this.onPartial = onPartial;
+            this.usage = usage;
             this.input = new CountingInput(source, guard);
         }
 
@@ -145,6 +153,7 @@ final class ResponsesAnalysisStream {
                                 || (response.has("error") && response.opt("error") != null && response.opt("error") != JSONObject.NULL)) {
                             throw failure(Failure.Kind.INCOMPLETE);
                         }
+                        if (usage != null) usage.accept(event);
                         String completed = completedText(response);
                         String result = completed.isEmpty() ? deltas.toString() : completed;
                         if (result.trim().isEmpty()) throw failure(Failure.Kind.EMPTY);
@@ -153,7 +162,9 @@ final class ResponsesAnalysisStream {
                         publishPartial(result);
                         return result;
                     }
-                    default: throw failure(Failure.Kind.INCOMPLETE);
+                    default:
+                        if (usage != null) usage.accept(event);
+                        throw failure(Failure.Kind.INCOMPLETE);
                 }
             } catch (Failure failure) { throw failure; }
             catch (java.util.concurrent.CancellationException cancelled) { throw cancelled; }

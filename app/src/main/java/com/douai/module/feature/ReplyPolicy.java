@@ -135,18 +135,22 @@ public final class ReplyPolicy {
             JSONArray entries = new JSONArray(options.text("keyword".equals(mode)
                     ? "reply_keywords" : "reply_random", "[]"));
             if ("keyword".equals(mode)) {
-                String lower = incoming.toLowerCase(Locale.ROOT);
-                for (int i = 0; i < entries.length(); i++) {
-                    JSONObject entry = entries.getJSONObject(i);
-                    String keyword = entry.optString("keyword", "").trim();
-                    if (!keyword.isEmpty() && lower.contains(keyword.toLowerCase(Locale.ROOT))) {
-                        return entry.optString("reply", "").trim();
-                    }
-                }
+                JSONObject first = firstMatchingRule(incoming, entries);
+                if (first != null) return first.optString("reply", "").trim();
             } else if ("random".equals(mode) && entries.length() > 0) {
                 return entries.getString(random.nextInt(entries.length())).trim();
             }
         } catch (org.json.JSONException ignored) { }
         return "";
+    }
+
+    static JSONObject firstMatchingRule(String incoming, JSONArray entries) throws org.json.JSONException {
+        String lower = incoming.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject entry = entries.getJSONObject(i);
+            String keyword = entry.optString("keyword", "").trim();
+            if (!keyword.isEmpty() && lower.contains(keyword.toLowerCase(Locale.ROOT))) return entry;
+        }
+        return null;
     }
 }

@@ -447,9 +447,9 @@ public final class DownloadActionHook implements AutoCloseable {
         for (MediaAsset asset : assets) {
             taskIndex++;
             boolean accepted = asset.image
-                    ? MediaStoreDownloader.downloadImage(context, asset.url, asset.name, options.downloadSaveTree(), this::safeLog, flow, taskIndex)
+                    ? MediaStoreDownloader.downloadImage(context, asset.url, asset.name, options.downloadSaveTree(),
+                            this::safeLog, flow, taskIndex, awemeId(work), taskIndex)
                     : MediaStoreDownloader.download(context, asset.url, asset.name, false, options.downloadSaveTree(), this::safeLog, flow, taskIndex);
-            if (!accepted) showToast(context, "下载地址无效");
             anyAccepted |= accepted;
         }
         if (anyAccepted) analytics.manual("download_queued", "下载任务已加入", "accepted");
@@ -675,7 +675,7 @@ public final class DownloadActionHook implements AutoCloseable {
         }
     }
 
-    private static String awemeId(Object aweme) {
+    static String awemeId(Object aweme) {
         Object id = jsonValue(aweme, "aweme_id");
         if (id == null) id = HostTargets.invoke(aweme, "getAid");
         return id == null || id.toString().isEmpty() ? null : id.toString();

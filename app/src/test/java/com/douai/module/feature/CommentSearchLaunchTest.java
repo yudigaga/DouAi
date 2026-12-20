@@ -166,6 +166,82 @@ public class CommentSearchLaunchTest {
     static String status(Object view)throws Exception{
         return (String)((androidx.compose.runtime.State<?>)field(view,"status$delegate")).getValue();
     }
+    public static final class Recycler413 extends android.view.View {
+        final Rows rows = new Rows();
+        public Recycler413(Activity activity) { super(activity); }
+        public Adapter getAdapter() { return rows; }
+        public void scrollToPosition(int position) { }
+    }
+
+    public static final class Native413 extends Fragment {
+        final Activity owner;
+        final Recycler413 recycler;
+        String aid = "22";
+
+        Native413(Activity owner) {
+            this.owner = owner;
+            recycler = new Recycler413(owner);
+        }
+
+        public Activity getActivity() { return owner; }
+        public String getAwemeId() { return aid; }
+        public boolean isShowing() { return true; }
+        public Recycler413 LLLIIII() { return recycler; }
+        public void onShow() { }
+        public void onResume() { }
+        public void onPause() { }
+        public void onDismiss(String reason) { }
+        public void onDestroyView() { }
+    }
+
+    public static final class Module413 {
+        public Fragment g;
+        public void LJJJJLL(List<?> data, boolean mode) { }
+        public void LJJJJL(List<?> data, boolean mode) { }
+    }
+
+    @Test public void native413UsesDisplayedRowsAndRejectsOtherWorksAndDetachedPanels() throws Throwable {
+        Activity screen = Robolectric.buildActivity(Activity.class).setup().get();
+        Native413 fragment = new Native413(screen);
+        screen.setContentView(fragment.recycler);
+        assertTrue(fragment.recycler.isAttachedToWindow());
+        Map<String, Class<?>> types = new HashMap<>(TYPES);
+        types.put("com.ss.android.ugc.aweme.comment.ui.CommentListFragment", Native413.class);
+        types.put("com.ss.android.ugc.aweme.comment.commentlist.listcontainer.commentlist.refactor.CommentListRecyclerUiModule", Module413.class);
+        types.put("androidx.recyclerview.widget.RecyclerView", Recycler413.class);
+        types.put("X.0fB9", Cell.class);
+        try (LoadedCommentSearchHook hook = LoadedCommentSearchHook.install(api, name -> {
+            Class<?> type = types.get(name);
+            if (type == null) throw new ClassNotFoundException(name);
+            return type;
+        }, null, true)) {
+            Module413 renderer = new Module413();
+            renderer.g = fragment;
+            hook.setOptions(true, true);
+            Cell current = new Cell(12, "this work");
+            Cell stale = new Cell(13, "other work");
+            stale.comment.awemeId = "23";
+            fragment.recycler.rows.data.addAll(List.of(current, stale));
+            fire(fragment, Native413.class.getMethod("onShow"));
+            fire(renderer, Module413.class.getMethod("LJJJJLL", List.class, boolean.class), List.of(current.comment), true);
+            ShadowLooper.idleMainLooper();
+            LoadedCommentIndex visible = (LoadedCommentIndex) field(hook, "index");
+            assertEquals(List.of("12"), visible.find("").stream().map(entry -> entry.id).toList());
+            assertFalse((Boolean) field(hook, "transcripts"));
+            assertTrue(LoadedCommentSearchHook.available(current.comment));
+            assertFalse(LoadedCommentSearchHook.available(stale.comment));
+
+            screen.setContentView(new android.view.View(screen));
+            assertFalse(LoadedCommentSearchHook.available(current.comment));
+            fragment.recycler.rows.data.clear();
+            fire(renderer, Module413.class.getMethod("LJJJJL", List.class, boolean.class), List.of(), true);
+            ShadowLooper.idleMainLooper();
+            fire(fragment, Native413.class.getMethod("onDismiss", String.class), "close");
+            assertFalse(LoadedCommentSearchHook.available(current.comment));
+            assertEquals(0, visible.size());
+        }
+    }
+
     @Test public void failureCanRetryThenDelayedRendererOpensTheActualSearchDialogOnce()throws Throwable{
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();
         NativePanel panel=new NativePanel(a);

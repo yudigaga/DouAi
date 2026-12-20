@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -43,6 +44,93 @@ public final class HostBehaviorViewTest {
         public View i = new View(RuntimeEnvironment.getApplication());
         public View j = new View(RuntimeEnvironment.getApplication());
         public void spaces() { }
+    }
+
+    public static final class PublishButton extends View {
+        PublishButton(Context context) { super(context); }
+        public void hostAttach() { }
+    }
+
+    @Test public void hiddenFeedViewsReleaseWindowListenersOnDetachAndRebindOnce() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        LinearLayout root = new LinearLayout(activity);
+        activity.setContentView(root);
+        ViewTreeObserver window = root.getViewTreeObserver();
+        int baseline = preDrawListeners(window);
+        Harness harness = new Harness();
+        Method spaces = Panel.class.getMethod("spaces");
+        Method publish = PublishButton.class.getMethod("hostAttach");
+        try (HostBehaviorHooks hooks = HostBehaviorHooks.install(harness.framework, report(Map.of(
+                "adv_ui_black_spaces", spaces, "adv_ui_publish_attach", publish)), getClass().getClassLoader(),
+                null, new LocalOptions(Map.of("hide_video_black_edges", true, "hide_camera_plus", true)), null)) {
+            for (int i = 0; i < 200; i++) {
+                Panel panel = new Panel();
+                PublishButton button = new PublishButton(activity);
+                root.addView(panel.i);
+                root.addView(panel.j);
+                root.addView(button);
+                harness.invoke(spaces, panel);
+                harness.invoke(publish, button);
+                assertEquals(View.GONE, panel.i.getVisibility());
+                assertEquals(View.INVISIBLE, button.getVisibility());
+                assertEquals(baseline + 3, preDrawListeners(window));
+
+                root.removeAllViews();
+                assertEquals(baseline, preDrawListeners(window));
+                if (i == 199) {
+                    root.addView(panel.i);
+                    root.addView(panel.j);
+                    root.addView(button);
+                    harness.invoke(spaces, panel);
+                    harness.invoke(publish, button);
+                    assertEquals(baseline + 3, preDrawListeners(window));
+                    panel.i.setVisibility(View.VISIBLE);
+                    button.setVisibility(View.VISIBLE);
+                    window.dispatchOnPreDraw();
+                    assertEquals(View.GONE, panel.i.getVisibility());
+                    assertEquals(View.INVISIBLE, button.getVisibility());
+                    hooks.setOptions(new LocalOptions(Collections.emptyMap()));
+                    window.dispatchOnPreDraw();
+                    assertEquals(View.VISIBLE, panel.i.getVisibility());
+                    assertEquals(View.VISIBLE, panel.j.getVisibility());
+                    assertEquals(View.VISIBLE, button.getVisibility());
+                    assertEquals(baseline, preDrawListeners(window));
+                }
+            }
+        } finally {
+            activity.finish();
+        }
+    }
+
+    @Test public void preDrawReleasesListenerWhenItsTargetReferenceHasCleared() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        PublishButton button = new PublishButton(activity);
+        activity.setContentView(button);
+        ViewTreeObserver window = button.getViewTreeObserver();
+        int baseline = preDrawListeners(window);
+        Harness harness = new Harness();
+        Method publish = PublishButton.class.getMethod("hostAttach");
+        try (HostBehaviorHooks hooks = HostBehaviorHooks.install(harness.framework,
+                report(Map.of("adv_ui_publish_attach", publish)), getClass().getClassLoader(), null,
+                new LocalOptions(Map.of("hide_camera_plus", true)), null)) {
+            harness.invoke(publish, button);
+            assertEquals(baseline + 1, preDrawListeners(window));
+            Map<View, ?> hidden = ConfigurationReconciliationActionTest.field(hooks, "hidden");
+            java.lang.ref.WeakReference<View> target = ConfigurationReconciliationActionTest.field(hidden.get(button), "view");
+            target.clear();
+            window.dispatchOnPreDraw();
+            assertEquals(baseline, preDrawListeners(window));
+        } finally {
+            activity.finish();
+        }
+    }
+
+    private static int preDrawListeners(ViewTreeObserver observer) throws Exception {
+        Object listeners = ConfigurationReconciliationActionTest.field(observer, "mOnPreDrawListeners");
+        if (listeners == null) return 0;
+        Method size = listeners.getClass().getDeclaredMethod("size");
+        size.setAccessible(true);
+        return (int) size.invoke(listeners);
     }
 
     public static final class Profile {

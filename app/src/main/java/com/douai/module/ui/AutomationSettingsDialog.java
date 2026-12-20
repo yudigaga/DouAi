@@ -6,14 +6,25 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
+import com.douai.module.config.AutomationHistoryStore;
 import com.douai.module.config.FeatureSettings;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SettingsStore;
+import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.feature.AutomationDispatcher;
+import com.douai.module.feature.AutomationRateLimiter;
+import com.douai.module.feature.AutomationRulePreview;
+import com.douai.module.feature.FollowListSnapshot;
+import com.douai.module.feature.NativeMessagingHooks;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.ui.miuix.MiuixFormControls;
 import com.douai.module.ui.miuix.MiuixSettingsViews;
@@ -30,6 +41,8 @@ final class AutomationSettingsDialog implements AutoCloseable {
     private final Runnable onChanged;
     private final AlertDialog dialog;
     private final Toggle[] controls = new Toggle[3];
+    private final TextView overview;
+    private AlertDialog rulePreview;
     private boolean changing;
     private boolean closed;
 
@@ -49,10 +62,18 @@ final class AutomationSettingsDialog implements AutoCloseable {
         panel.setPadding(dp(16), dp(8), dp(16), dp(8));
         controls[0] = addToggle(panel, "自动化总开关", "",
                 settings.automationEnabled, true, value -> change(Field.MASTER, value));
+        panel.addView(text("管理点赞、关注和续火花。评论与自动回复由各自开关控制。", 12, MUTED), matchWrap());
         controls[1] = addToggle(panel, "自动点赞", "",
                 settings.autoLikeEnabled, settings.automationEnabled, value -> change(Field.LIKE, value));
         controls[2] = addToggle(panel, "自动关注", "",
                 settings.autoFollowEnabled, settings.automationEnabled, value -> change(Field.FOLLOW, value));
+        overview = text("", 13, TEXT);
+        overview.setTag("automation.overview");
+        overview.setPadding(0, dp(12), 0, dp(8));
+        panel.addView(overview, matchWrap());
+        refreshOverview();
+        addButton(panel, "刷新状态", this::refreshOverview);
+        addButton(panel, "规则试运行", this::showRulePreview);
         Button stop = useMiuix ? MiuixFormControls.button(context) : new Button(context);
         stop.setText("立即停止");
         stop.setTag("automation.stop");
@@ -77,6 +98,7 @@ final class AutomationSettingsDialog implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
+        if (rulePreview != null) rulePreview.dismiss();
         if (dialog.isShowing()) dialog.dismiss();
     }
 
@@ -103,6 +125,132 @@ final class AutomationSettingsDialog implements AutoCloseable {
             controls[1].enabled.accept(next.automationEnabled);
             controls[2].enabled.accept(next.automationEnabled);
         } finally { changing = false; }
+        refreshOverview();
+    }
+
+    private void refreshOverview() {
+        FeatureSettings settings = repository.load();
+        boolean reply = repository.getBoolean("native_auto_reply", false);
+        String account = FollowListSnapshot.current().accountUid;
+        AutomationDispatcher.Overview waiting = AutomationDispatcher.overview(context, account);
+        long accountId = AutomationRulePreview.numericUid(account);
+        NativeMessagingHooks.StreakOverview streak = NativeMessagingHooks.streakOverview(context, accountId);
+        StringBuilder summary = new StringBuilder();
+        appendStatus(summary, "自动点赞", "auto_like", settings.automationEnabled && settings.autoLikeEnabled, null);
+        appendStatus(summary, "自动关注", "auto_follow", settings.automationEnabled && settings.autoFollowEnabled, null);
+        appendStatus(summary, "续火花", "native_auto_reply",
+                settings.automationEnabled && repository.getBoolean("streak_enabled", false),
+                streak == null ? null : streak.pending());
+        appendStatus(summary, "自动评论", "auto_comment", repository.getBoolean("native_auto_comment", false),
+                waiting == null ? null : waiting.comments());
+        appendStatus(summary, "私聊回复", "native_auto_reply", reply && repository.getBoolean("reply_private_chats", true),
+                waiting == null ? null : waiting.privateReplies());
+        appendStatus(summary, "群聊回复", "native_auto_reply", reply && repository.getBoolean("reply_group_chats", false),
+                waiting == null ? null : waiting.groupReplies());
+        appendStatus(summary, "评论回复", "comment_reply", reply && repository.getBoolean(LocalOptions.COMMENT_REPLY_ENABLED, false),
+                waiting == null ? null : waiting.commentReplies());
+        AutomationRateLimiter.Usage usage = accountId <= 0 ? null : new AutomationRateLimiter(context).today(accountId);
+        if (usage == null) summary.append("\n今日用量待确认");
+        else {
+            summary.append("\n今日用量 · 评论 ").append(usage.commentsToday()).append(limit("comment"))
+                    .append("，回复 ").append(usage.repliesToday()).append(limit("reply"));
+        }
+        if (waiting != null && waiting.awaitingResult() > 0)
+            summary.append("\n发送结果待核对 · ").append(waiting.awaitingResult()).append(" 项正在等待宿主回报");
+        if (streak != null && streak.unconfirmed() > 0)
+            summary.append("\n续火花有 ").append(streak.unconfirmed()).append(" 项等待结果");
+        if (!account.isEmpty()) {
+            AutomationHistoryStore history = new AutomationHistoryStore(context);
+            long unknown = java.util.stream.Stream.concat(history.read(AutomationHistoryStore.COMMENT).stream(),
+                    history.read(AutomationHistoryStore.REPLY).stream())
+                    .filter(entry -> account.equals(entry.location.accountId) && "submitted".equals(entry.status)).count();
+            if (unknown > 0) summary.append("\n历史中有 ").append(unknown).append(" 项已提交，结果待核对");
+        }
+        overview.setText(summary);
+    }
+
+    private String limit(String kind) {
+        String limit = repository.getString(kind + "_daily_limit", "0");
+        return limit.isEmpty() || "0".equals(limit) ? "（不限）" : " / " + limit;
+    }
+
+    private static void appendStatus(StringBuilder summary, String name, String feature, boolean enabled, Integer queue) {
+        if (summary.length() > 0) summary.append('\n');
+        summary.append(name).append(" · ");
+        switch (enabled ? DouAiLog.hookState(feature) : "off") {
+            case "off": summary.append("已停用"); break;
+            case "installed": summary.append("已接入"); break;
+            case "installation_failed": summary.append("接入失败"); break;
+            default: summary.append("已开启，等待接入状态"); break;
+        }
+        if (queue != null && (enabled || queue > 0)) summary.append(" · 等待 ").append(queue).append(" 项");
+    }
+
+    private void showRulePreview() {
+        if (rulePreview != null) return;
+        LinearLayout form = new LinearLayout(context);
+        form.setPadding(dp(20), dp(8), dp(20), dp(16));
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.addView(text("使用示例数据判断规则。真实发送还取决于抖音事件、去重及目标状态。", 13, MUTED), matchWrap());
+        Spinner channel = previewSpinner(form, "自动化类型", AutomationRulePreview.Channel.values());
+        Spinner relationship = previewSpinner(form, "作者或发送者关系", AutomationRulePreview.Relationship.values());
+        EditText uid = previewInput(form, "作者或发送者 UID");
+        EditText name = previewInput(form, "作者或发送者昵称");
+        EditText content = previewInput(form, "消息或作品文案");
+        EditText title = previewInput(form, "标题（可选）");
+        EditText conversation = previewInput(form, "群会话 ID（仅群聊）");
+        CheckBox mentioned = useMiuix ? MiuixFormControls.checkbox(context, "模拟 @当前账号（仅群聊）", false) : new CheckBox(context);
+        if (!useMiuix) mentioned.setText("模拟 @当前账号（仅群聊）");
+        form.addView(MiuixFormControls.viewFor(mentioned), matchWrap());
+        TextView result = text("", 14, TEXT);
+        result.setTag("automation.rule_preview.result");
+        addButton(form, "检查规则", () -> {
+            LocalOptions options = new LocalOptions(repository.snapshot());
+            long account = AutomationRulePreview.numericUid(FollowListSnapshot.current().accountUid);
+            Object selectedType = channel.getSelectedItem();
+            Object selectedRelationship = relationship.getSelectedItem();
+            if (selectedType == null || selectedRelationship == null) return;
+            String message = AutomationRulePreview.evaluate(options, new AutomationRateLimiter(context), account,
+                    (AutomationRulePreview.Channel) selectedType,
+                    uid.getText().toString().trim(), name.getText().toString().trim(),
+                    content.getText().toString().trim(), title.getText().toString().trim(),
+                    conversation.getText().toString().trim(), mentioned.isChecked(),
+                    (AutomationRulePreview.Relationship) selectedRelationship);
+            result.setText(message);
+        });
+        form.addView(result, matchWrap());
+        ScrollView scroll = new ScrollView(context);
+        scroll.addView(form);
+        rulePreview = new MiuixDialogBuilder(context, useMiuix).setTitle("规则试运行").setView(scroll)
+                .setNegativeButton("返回", null).create();
+        rulePreview.setOnDismissListener(ignored -> rulePreview = null);
+        rulePreview.show();
+    }
+
+    private Spinner previewSpinner(LinearLayout form, String title, Object[] values) {
+        Spinner spinner = useMiuix ? MiuixFormControls.spinner(context) : new Spinner(context);
+        spinner.setContentDescription(title);
+        ArrayAdapter<Object> choices = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, values);
+        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(choices);
+        form.addView(MiuixFormControls.viewFor(spinner), matchWrap());
+        return spinner;
+    }
+
+    private EditText previewInput(LinearLayout form, String title) {
+        EditText input = useMiuix ? MiuixFormControls.input(context, title, "", false) : new EditText(context);
+        input.setContentDescription(title);
+        if (!useMiuix) input.setHint(title);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2000)});
+        form.addView(MiuixFormControls.viewFor(input), matchWrap());
+        return input;
+    }
+
+    private void addButton(LinearLayout panel, String label, Runnable action) {
+        Button button = useMiuix ? MiuixFormControls.button(context) : new Button(context);
+        button.setText(label);
+        button.setOnClickListener(ignored -> { if (!closed) action.run(); });
+        panel.addView(MiuixFormControls.viewFor(button), matchWrap());
     }
 
     private Toggle addToggle(LinearLayout panel, String title, String summary, boolean checked,

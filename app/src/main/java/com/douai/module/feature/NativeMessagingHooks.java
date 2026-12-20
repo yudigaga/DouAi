@@ -340,6 +340,20 @@ public final class NativeMessagingHooks implements AutoCloseable {
     /** Number of streak sends whose outcome is unknown, including unmigrated legacy pending entries. */
     public int unknownStreakCount() { return streakLedger.unknownCount(); }
 
+    public record StreakOverview(int pending, int unconfirmed) { }
+
+    public static StreakOverview streakOverview(Context context, long account) {
+        NativeMessagingHooks hook = active;
+        if (hook == null || hook.closed || account <= 0
+                || hook.context.getApplicationContext() != context.getApplicationContext()) return null;
+        int pending = 0;
+        String prefix = "streak." + account + ".";
+        synchronized (hook.pendingStreak) {
+            for (String key : hook.pendingStreak) if (key.startsWith(prefix)) pending++;
+        }
+        return new StreakOverview(pending, hook.streakLedger.unknownCount(account));
+    }
+
     /** Read-only count for status surfaces that do not hold the installed hook instance. */
     public static int unknownStreakCount(Context context) {
         SharedPreferences state = context.getApplicationContext()
@@ -443,6 +457,7 @@ public final class NativeMessagingHooks implements AutoCloseable {
         if (!previous.samePrefix(next, "tts_")) return true;
         for (String key : new String[]{"native_auto_reply", "reply_global", "reply_targets",
                 "reply_mode", "reply_voice", "reply_prompt", "reply_delay_seconds", "reply_daily_limit",
+                com.douai.module.config.AutomationMessageSettings.REPLY_CONFIRM,
                 LocalOptions.REPLY_RECOGNIZE_IMAGES, LocalOptions.REPLY_RECOGNIZE_VIDEO,
                 "reply_user_cooldown_minutes",
                 "auto_message_text", "reply_keywords",

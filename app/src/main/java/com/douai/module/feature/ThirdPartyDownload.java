@@ -19,6 +19,7 @@ import com.douai.module.diagnostics.DouAiLog;
 
 import java.lang.ref.WeakReference;
 import java.util.Collections;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -83,18 +84,63 @@ public final class ThirdPartyDownload {
         analytics.manual("download_request", "下载任务请求", "request");
         com.douai.module.analytics.LocalAnalytics.FlowOperation flow = analytics.operation("download");
         if (flow != null) { flow.stage("entry"); flow.stage("request"); }
-        boolean accepted = DownloadTasks.submit(context, "third-party\n" + key, "第三方作品", transfer -> {
-                transfer.phase("正在解析作品");
-                String body = new ThirdPartyGetClient.Request(transfer, MediaStoreDownloader.connections).fetch(config, link);
-                transfer.check();
-                ThirdPartyDownloadPlan plan = ThirdPartyDownloadPlan.create(
-                        ThirdPartyResponse.parse(body), config, System.currentTimeMillis());
-                MediaStoreDownloader.saveThirdPartyBundle(context, plan, tree, transfer);
-                return "已保存 " + plan.assets.size() + " 个文件和作品信息到 "
-                        + (tree.isEmpty() ? "Download/DouAi" : "所选目录");
-        }, log, flow, 1) != null;
+        BundleWork bundle = new BundleWork(context, config, link, tree, null, null);
+        boolean accepted = DownloadTasks.submit(context, "third-party\n" + key, "第三方作品", bundle, log, flow, 1, bundle) != null;
         if (accepted) analytics.manual("download_queued", "下载任务已加入", "accepted");
-        toast(context, accepted ? "已加入下载任务，可从侧边栏查看进度或取消" : "该作品正在下载或队列已满");
+        if (accepted) toast(context, "已加入下载任务，可从侧边栏查看进度或取消");
+    }
+
+    private static ThirdPartyDownloadPlan resolve(ThirdPartyDownloadSettings config, String link,
+                                                  DownloadTransfer transfer) throws Exception {
+        transfer.phase("正在解析作品");
+        try {
+            String body = new ThirdPartyGetClient.Request(transfer, MediaStoreDownloader.connections).fetch(config, link);
+            transfer.check();
+            return ThirdPartyDownloadPlan.create(ThirdPartyResponse.parse(body), config, System.currentTimeMillis());
+        } catch (Exception failure) {
+            transfer.check();
+            if (transfer.transportTimedOut) throw DownloadFailure.TIMEOUT.error();
+            throw failure;
+        }
+    }
+
+    static final class BundleWork implements DownloadTasks.Work {
+        private final Context context;
+        private final ThirdPartyDownloadSettings config;
+        private final String link, tree;
+        private ThirdPartyDownloadPlan initialSelection;
+        private List<ThirdPartyDownloadPlan.AssetIdentity> inventory;
+        private int[] selection;
+
+        BundleWork(Context context, ThirdPartyDownloadSettings config, String link, String tree,
+                   ThirdPartyDownloadPlan original, ThirdPartyDownloadPlan selected) {
+            this.context = context;
+            this.config = config;
+            this.link = link;
+            this.tree = tree;
+            initialSelection = selected;
+            if (original != null) inventory = original.inventory();
+            if (selected != null) selection = selected.selection();
+        }
+
+        @Override public String run(DownloadTransfer transfer) throws Exception {
+            ThirdPartyDownloadPlan current = initialSelection;
+            initialSelection = null;
+            if (current == null) {
+                current = resolve(config, link, transfer);
+                List<ThirdPartyDownloadPlan.AssetIdentity> fresh = current.inventory();
+                if (inventory == null) {
+                    inventory = fresh;
+                    selection = current.selection();
+                } else {
+                    if (!inventory.equals(fresh)) throw DownloadFailure.CHANGED.error();
+                    current = current.selectAssets(selection);
+                }
+            }
+            MediaStoreDownloader.saveThirdPartyBundle(context, current, tree, transfer);
+            return "已保存 " + current.assets.size() + " 个文件和作品信息到 "
+                    + (tree.isEmpty() ? "Download/DouAi" : "所选目录");
+        }
     }
 
     private static final class Session implements AutoCloseable, Application.ActivityLifecycleCallbacks {
@@ -113,6 +159,7 @@ public final class ThirdPartyDownload {
         private DownloadTasks.Task parsing;
         private AlertDialog loading;
         private ThirdPartyDownloadDialog selection;
+        private ThirdPartyDownloadPlan resolvedPlan;
         private AutoCloseable taskSubscription;
 
         Session(Activity activity, ThirdPartyDownloadSettings config, String link, String tree,
@@ -154,12 +201,7 @@ public final class ThirdPartyDownload {
             parsing = DownloadTasks.submit(application, "third-party\nparse\n" + key(), "第三方解析", transfer -> {
                 try {
                     transfer.file("第三方解析", 0);
-                    transfer.phase("正在解析作品");
-                    String body = new ThirdPartyGetClient.Request(transfer, MediaStoreDownloader.connections)
-                            .fetch(capturedConfig, capturedLink);
-                    transfer.check();
-                    ThirdPartyDownloadPlan plan = ThirdPartyDownloadPlan.create(
-                            ThirdPartyResponse.parse(body), capturedConfig, System.currentTimeMillis());
+                    ThirdPartyDownloadPlan plan = resolve(capturedConfig, capturedLink, transfer);
                     transfer.complete();
                     parseOperation.stage("parse_result", "assets=" + plan.assets.size() + "; business_result=awaiting_selection");
                     MAIN.post(parseOperation.wrap(() -> {
@@ -184,6 +226,7 @@ public final class ThirdPartyDownload {
             if (!usable()) return;
             operation.stage("awaiting_selection", "available_assets=" + plan.assets.size() + "; saved=false");
             parsing = null;
+            resolvedPlan = plan;
             dismissLoading();
             try {
                 selection = new ThirdPartyDownloadDialog(owner.get(), plan, operation.wrapConsumer(this::selected),
@@ -202,23 +245,22 @@ public final class ThirdPartyDownload {
                 close(); toast(application, "请先授予抖音存储权限"); return;
             }
             Consumer<String> logger = log;
-            String capturedTree = tree;
             StringBuilder selectedKey = new StringBuilder("third-party\nselected\n").append(key());
-            for (ThirdPartyDownloadPlan.Asset asset : plan.assets) selectedKey.append('\n').append(asset.url).append('\n').append(asset.name);
+            for (ThirdPartyDownloadPlan.Asset asset : plan.assets) {
+                selectedKey.append('\n').append(asset.fieldPath).append('\n').append(asset.sourceIndex);
+            }
             Application target = application;
+            BundleWork bundle = new BundleWork(target, config, link, tree, resolvedPlan, plan);
             selectionFinished = true;
             operation.finish(DouAiLog.Outcome.SUCCESS, "selection_confirmed", "selected_assets=" + plan.assets.size()
                     + "; evidence=user_selected_assets; media_save_result=pending");
             close();
             analytics.manual("download_request", "下载任务请求", "request");
             if (flow != null) flow.stage("request");
-            boolean accepted = DownloadTasks.submit(target, selectedKey.toString(), plan.baseName, transfer -> {
-                MediaStoreDownloader.saveThirdPartyBundle(target, plan, capturedTree, transfer);
-                return "已保存 " + plan.assets.size() + " 个文件和作品信息到 "
-                        + (capturedTree.isEmpty() ? "Download/DouAi" : "所选目录");
-            }, logger, flow, 1) != null;
+            boolean accepted = DownloadTasks.submit(target, selectedKey.toString(), plan.baseName,
+                    bundle, logger, flow, 1, bundle) != null;
             if (accepted) analytics.manual("download_queued", "下载任务已加入", "accepted");
-            toast(target, accepted ? "已加入下载任务，可从侧边栏查看进度或取消" : "该选择正在下载或队列已满");
+            if (accepted) toast(target, "已加入下载任务，可从侧边栏查看进度或取消");
         }
 
         private void failed() {
@@ -255,6 +297,7 @@ public final class ThirdPartyDownload {
                 dismissLoading();
                 ThirdPartyDownloadDialog picker = selection;
                 selection = null;
+                resolvedPlan = null;
                 if (picker != null) picker.close();
                 AutoCloseable subscription = taskSubscription;
                 taskSubscription = null;

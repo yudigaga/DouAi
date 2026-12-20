@@ -854,6 +854,91 @@ public final class AutomationDispatcherTest {
         finally { bitmap.recycle(); }
     }
 
+    @Test public void confirmationNeverUsesDisabledTipTimeoutOrPreviouslyApprovedAttempt() {
+        Map<String, Object> values = base(false, true);
+        values.put("comment_confirm_send", true);
+        dispatcher.setOptions(new LocalOptions(values));
+        AutomationHistoryStore.Entry entry = confirmationEntry("comment", "explicit", AutomationHistoryStore.DELIVERY_TEXT);
+        dispatcher.prepareComment(entry, true, () -> true, result -> sends.incrementAndGet(), ignored -> { });
+        worker.runAll();
+        assertEquals(0, sends.get());
+
+        values.put("comment_tip", true);
+        dispatcher.setOptions(new LocalOptions(values));
+        AutomationHistoryStore.Entry retry = confirmationEntry("comment", "retry", AutomationHistoryStore.DELIVERY_TEXT);
+        dispatcher.prepareComment(retry, true, () -> true, result -> sends.incrementAndGet(), ignored -> { });
+        advance(4);
+        worker.runAll();
+        assertEquals(0, sends.get());
+    }
+
+    @Test public void openingConfirmationDoesNotExtendDeadlineAndLateClickCannotSend() {
+        Map<String, Object> values = base(true, true);
+        values.put("reply_confirm_send", true);
+        dispatcher.setOptions(new LocalOptions(values));
+        dispatcher.prepare(confirmationEntry("reply", "deadline", AutomationHistoryStore.DELIVERY_TEXT),
+                () -> true, result -> sends.incrementAndGet(), ignored -> { });
+        View ring = activity.getWindow().getDecorView().findViewWithTag("automation.reply.ring");
+        assertNotNull(ring);
+        ring.performClick();
+        AlertDialog detail = ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue(detail.isShowing());
+        advance(4);
+        assertFalse(detail.isShowing());
+        detail.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        worker.runAll();
+        assertEquals(0, sends.get());
+    }
+
+    @Test public void confirmedActionDispatchesAtMostOnceAndRechecksTargetBeforeSending() {
+        Map<String, Object> values = base(true, true);
+        values.put("comment_confirm_send", true);
+        dispatcher.setOptions(new LocalOptions(values));
+        AtomicBoolean valid = new AtomicBoolean(true);
+        for (String id : new String[]{"invalidated", "approved"}) {
+            valid.set(true);
+            dispatcher.prepareComment(confirmationEntry("comment", id, AutomationHistoryStore.DELIVERY_TEXT),
+                    false, valid::get, result -> {
+                        sends.incrementAndGet();
+                        result.accept("submitted");
+                    }, ignored -> { });
+            View ring = activity.getWindow().getDecorView().findViewWithTag("automation.comment.ring");
+            assertNotNull(ring);
+            ring.performClick();
+            AlertDialog details = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("确认发送", details.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+            details.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            details.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            ShadowLooper.idleMainLooper();
+            if ("invalidated".equals(id)) valid.set(false);
+            worker.runAll();
+            assertEquals("invalidated".equals(id) ? 0 : 1, sends.get());
+        }
+    }
+
+    @Test public void turningOffConfirmationOrLeavingTheActivityCancelsWaitingTasks() {
+        Map<String, Object> values = base(true, true);
+        values.put("reply_confirm_send", true);
+        dispatcher.setOptions(new LocalOptions(values));
+        dispatcher.prepare(confirmationEntry("reply", "pause", AutomationHistoryStore.DELIVERY_VOICE),
+                () -> true, result -> sends.incrementAndGet(), ignored -> { });
+        dispatcher.onActivityPaused(activity);
+        dispatcher.onActivityResumed(activity);
+        dispatcher.prepare(confirmationEntry("reply", "change", AutomationHistoryStore.DELIVERY_TEXT),
+                () -> true, result -> sends.incrementAndGet(), ignored -> { });
+        values.put("reply_confirm_send", false);
+        values.put("reply_tip", false);
+        dispatcher.setOptions(new LocalOptions(values));
+        advance(4);
+        worker.runAll();
+        assertEquals(0, sends.get());
+    }
+
+    private static AutomationHistoryStore.Entry confirmationEntry(String kind, String id, String delivery) {
+        return new AutomationHistoryStore.Entry(id, kind, "scene", "目标", "原文", "回复", "model", "pending", 1, 1, delivery)
+                .withLocation(new AutomationHistoryStore.Location("100", "work", "", "", "scene", "message"));
+    }
+
     private View notice(String id) {
         View reply = activity.getWindow().getDecorView().findViewWithTag("automation.notice." + id);
         return reply != null ? reply : activity.getWindow().getDecorView().findViewWithTag(

@@ -87,6 +87,20 @@ final class ThirdPartyDownloadPlan {
         return selectAssets(selected);
     }
 
+    record AssetIdentity(String url, String fieldPath, int sourceIndex, String mimeType) { }
+
+    List<AssetIdentity> inventory() {
+        List<AssetIdentity> identity = new ArrayList<>(assets.size());
+        for (Asset asset : assets) {
+            identity.add(new AssetIdentity(asset.url, asset.fieldPath, asset.sourceIndex, asset.mimeType));
+        }
+        return identity;
+    }
+
+    int[] selection() {
+        return assets.stream().mapToInt(asset -> asset.sequence - 1).toArray();
+    }
+
     static ThirdPartyDownloadPlan create(ThirdPartyResponse response,
                                          ThirdPartyDownloadSettings settings, long now) {
         Map<String, String> values = response.values();

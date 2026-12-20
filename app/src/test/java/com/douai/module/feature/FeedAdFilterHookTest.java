@@ -21,6 +21,31 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
 public final class FeedAdFilterHookTest {
+    @Test public void previewSeparatesFilteredBatchesFromTheEmptyGuardAndRejectsOldAccounts() throws Throwable {
+        FollowListSnapshot.activateAccount("117");
+        AtomicReference<XposedInterface.Hooker> installed = new AtomicReference<>();
+        try (FeedAdFilterHook hook = FeedAdFilterHook.install(createFramework(installed), createReport(),
+                getClass().getClassLoader(), true, ignored -> { })) {
+            AwemeFixture ad = new AwemeFixture(true);
+            AwemeFixture ordinary = new AwemeFixture(false);
+            assertFeedKeeps(hook, installed.get(), List.of(ad), List.of(ad));
+            assertFeedKeeps(hook, installed.get(), List.of(ad, ordinary), List.of(ordinary));
+            List<FeedFilterPreview.Batch> decisions = FeedFilterPreview.recentBatches();
+            assertEquals(2, decisions.size());
+            assertFalse(decisions.get(0).retainedByEmptyGuard);
+            assertEquals(java.util.Map.of(FeedFilterPolicy.Reason.ADVERTISEMENT, 1), decisions.get(0).ruleMatches);
+            org.junit.Assert.assertTrue(decisions.get(1).retainedByEmptyGuard);
+            for (int i = 0; i < 11; i++) assertFeedKeeps(hook, installed.get(), List.of(ad), List.of(ad));
+            assertEquals(10, FeedFilterPreview.recentBatches().size());
+            long beforeSwitch = FollowListSnapshot.current().accountEpoch;
+            FollowListSnapshot.activateAccount("118");
+            FeedFilterPreview.record(beforeSwitch, false, decisions.get(0).ruleMatches);
+            org.junit.Assert.assertTrue(FeedFilterPreview.recentBatches().isEmpty());
+        } finally {
+            FollowListSnapshot.reset();
+        }
+    }
+
     @Test public void logsSeparateNoMatchFromEmptyPageGuardAndPreserveBothOriginalLists() throws Throwable {
         AtomicReference<XposedInterface.Hooker> installed = new AtomicReference<>();
         List<String> evidence = new java.util.concurrent.CopyOnWriteArrayList<>();

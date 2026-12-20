@@ -35,6 +35,7 @@ final class DownloadTransfer {
     volatile com.douai.module.analytics.LocalAnalytics.FlowOperation analytics;
     volatile int analyticsTask;
     volatile boolean transportTimedOut;
+    boolean cleanupUnconfirmed;
     private String loggedPhase;
 
     void evidence(String stage, String evidence) {
@@ -46,6 +47,11 @@ final class DownloadTransfer {
         if (analytics != null && !"download_manager_status_successful".equals(destination)) analytics.stage("output_closed", analyticsTask);
         evidence("output_committed", "destination=" + destination + "; output_ref=" + DouAiLog.reference(identifier)
                 + "; bytes=" + count + "; streams_closed=true; read_back_verified=false");
+    }
+
+    void cleanupUnconfirmed() {
+        cleanupUnconfirmed = true;
+        evidence("output_cleanup", "confirmed=false");
     }
 
     DownloadTransfer() { this(TIMEOUT_MILLIS, System::nanoTime); }

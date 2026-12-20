@@ -338,7 +338,7 @@ class MiuixHostSettingsTest {
             verify("裁切", "video-crop", "settings.option.视频裁剪设置")
             verify("重力感应", "gravity", "settings.toggle.重力感应")
             verify("断点续播", "resume-playback", "settings.option.断点续播", null, "未适配“断点续播”")
-            verify("作者独立倍速", "author-speed", "settings.toggle.作者独立倍速", null, "未适配“作者独立倍速”")
+            verify("作者独立倍速", "author-speed", "settings.toggle.作者独立倍速")
             verify("转写", "comment-transcript", "settings.option.长按操作", "comment-tools", "未适配“语音转写”")
             HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410)
             verify("裁剪", "video-crop", "settings.option.视频裁剪设置")
@@ -355,6 +355,25 @@ class MiuixHostSettingsTest {
         } finally {
             HostAdaptation.setCurrentProfile(previous)
         }
+    }
+
+    @Test
+    fun favoritesFromSearchOpenTheSameSettingAndCanBeRemoved() {
+        compose.onNodeWithTag("settings.search").performTextReplacement("文件名模板")
+        compose.onNodeWithTag("settings.favorite.toggle.download-name").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("download-name", store.getString("settings_favorites", "")) }
+        compose.onNodeWithTag("settings.search").performTextReplacement("")
+        compose.onNodeWithTag("settings.favorite.result.download-name").performScrollTo().performClick()
+        compose.runOnIdle {
+            val decor = ShadowDialog.getLatestDialog().window!!.decorView
+            val parent = decor.findViewWithTag<View>("settings.toggle.自定义文件名")
+            assertEquals("settings.target.download-custom-name", parent.getTag(com.douai.module.R.id.settings_search_target))
+            assertFalse(store.getBoolean("download_custom_name", false))
+        }
+        compose.runOnUiThread { screen.dismissChildPages() }
+        compose.onNodeWithTag("settings.favorite.toggle.download-name").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.favorite.result.download-name").assertDoesNotExist()
+        compose.runOnIdle { assertEquals("", store.getString("settings_favorites", "")) }
     }
 
     @Test

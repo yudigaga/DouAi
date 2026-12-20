@@ -155,12 +155,16 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     }
 
     void refresh(java.util.function.Function<View,Object> pausedFrame) {
+        refresh(pausedFrame, null);
+    }
+
+    void refresh(java.util.function.Function<View,Object> pausedFrame, FeedVideoFraming.GlassFeed selected) {
         if (closed) return;
         if (Build.VERSION.SDK_INT < 33) { clearFrame(); report("compat_api"); return; }
         if (!windowRoot.isAttachedToWindow() || !windowRoot.isShown()) {
             generation++; clearFrame(); return;
         }
-        Snapshot geometry = snapshot();
+        Snapshot geometry = snapshot(selected);
         if (geometry == null) { clearFrame(); return; }
         Object pause = geometry.profile == null && pausedFrame != null ? pausedFrame.apply(source) : null;
         if (pause != null && pause == displayedPause && displayedGeometry.same(geometry)) return;
@@ -351,6 +355,10 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     }
 
     private Snapshot snapshot() {
+        return snapshot(null);
+    }
+
+    private Snapshot snapshot(FeedVideoFraming.GlassFeed selected) {
         View view = source;
         boolean profileImage=view!=null && LiquidGlassProfileSurfaces.isBackdropImage(view);
         boolean profileGradient=view!=null && LiquidGlassProfileSurfaces.isBackdropGradient(view);
@@ -370,7 +378,8 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         Rect buffer = new Rect(0, 0, view.getWidth(), view.getHeight());
         try {
             ProfileTexture profile=null;
-            Object work=decorative?null:FeedVideoFraming.glassWork(view);
+            Object work = decorative ? null : selected != null && selected.render() == view
+                    ? selected.work() : FeedVideoFraming.glassWork(view);
             boolean canCopy=true;
             Surface outerSurface=null,captureSurface=null;
             if (view instanceof SurfaceView) {

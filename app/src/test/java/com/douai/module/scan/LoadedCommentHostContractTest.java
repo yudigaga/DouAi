@@ -14,6 +14,78 @@ import org.junit.*;
 
 /** Checks both renderers in the original 41 APK and the wire name/type of existing ASR text. */
 public class LoadedCommentHostContractTest {
+    @Test public void douyin413UsesTheNativeRecyclerAndCommentRowContract() throws Exception {
+        String apk = System.getenv("DOUAI_TEST_APK");
+        Assume.assumeNotNull(apk);
+        Assume.assumeTrue(HostApkTestProfile.profile(new File(apk)) == HostAdaptation.PROFILE_413);
+        String commentRoot = "Lcom/ss/android/ugc/aweme/comment/";
+        String fragment = commentRoot + "ui/CommentListFragment;";
+        String adapter = commentRoot + "adapter/CommentAdapter;";
+        String renderer = commentRoot + "commentlist/listcontainer/commentlist/refactor/CommentListRecyclerUiModule;";
+        String row = "LX/0fB9;";
+        String comment = commentRoot + "model/Comment;";
+        String list = "Ljava/util/List;", string = "Ljava/lang/String;";
+        String recycler = "Landroidx/recyclerview/widget/RecyclerView;";
+        String accountService = "Lcom/ss/android/ugc/aweme/account/AccountProxyService;";
+        String accountUser = "Lcom/ss/android/ugc/aweme/account/service/IAccountUserService;";
+        Set<String> wanted = Set.of(fragment, adapter, renderer, row, comment, accountService, accountUser);
+        Map<String, ClassDef> classes = new HashMap<>();
+        try (ZipFile zip = new ZipFile(apk)) {
+            for (String dex : List.of("classes16.dex", "classes18.dex")) {
+                try (var in = new BufferedInputStream(zip.getInputStream(zip.getEntry(dex)))) {
+                    for (ClassDef cls : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), in).getClasses())
+                        if (wanted.contains(cls.getType())) classes.put(cls.getType(),
+                                com.android.tools.smali.dexlib2.immutable.ImmutableClassDef.of(cls));
+                }
+            }
+        }
+        assertEquals(wanted, classes.keySet());
+        Method display = declared(classes.get(fragment), "LLLIIII", recycler);
+        assertTrue(references(display).stream().anyMatch(ref -> ref.endsWith(":" + recycler)));
+        declared(classes.get(fragment), "getAwemeId", string);
+        declared(classes.get(fragment), "isShowing", "Z");
+        for (String lifecycle : List.of("onShow", "onResume", "onPause", "onDestroyView"))
+            declared(classes.get(fragment), lifecycle, "V");
+        declared(classes.get(fragment), "onDismiss", "V", string);
+        assertTrue(references(declared(classes.get(adapter), "getData", list))
+                .contains("Lcom/ss/android/ugc/aweme/common/adapter/BaseAdapter;->x:" + list));
+        assertTrue(references(declared(classes.get(adapter), "getBasicItemViewType", "I", "I"))
+                .contains(list + "->get(I)Ljava/lang/Object;"));
+        assertTrue(references(declared(classes.get(adapter), "LJLJI", "V", "LX/0fGC;"))
+                .contains(row + "->getComment()" + comment));
+        declared(classes.get(row), "getComment", comment);
+        for (String property : List.of("cid", "awemeId", "text", "rootCommentId", "replyId"))
+            assertTrue(property, hasField(classes.get(comment), property, string));
+        assertTrue(hasField(classes.get(renderer), "g", "Landroidx/fragment/app/Fragment;"));
+        assertTrue(references(declared(classes.get(renderer), "LJJJJLL", "V", list, "Z"))
+                .contains(renderer + "->g:Landroidx/fragment/app/Fragment;"));
+        assertTrue(references(declared(classes.get(renderer), "LJJJJL", "V", list, "Z"))
+                .stream().anyMatch(ref -> ref.equals(comment + "->getAwemeId()" + string)));
+        declared(classes.get(accountService), "userService", accountUser);
+        declared(classes.get(accountUser), "getCurUserId", string);
+    }
+
+    private static boolean hasField(ClassDef cls, String name, String type) {
+        for (Field field : cls.getFields()) if (name.equals(field.getName()) && type.equals(field.getType())) return true;
+        return false;
+    }
+
+    private static Method declared(ClassDef cls, String name, String result, String... parameters) {
+        for (Method method : cls.getMethods()) if (name.equals(method.getName()) && result.equals(method.getReturnType())
+                && String.join("", parameters).equals(String.join("", method.getParameterTypes()))) return method;
+        throw new AssertionError(cls.getType() + " missing " + name + Arrays.toString(parameters) + result);
+    }
+
+    private static Set<String> references(Method method) {
+        Set<String> values = new HashSet<>();
+        assertNotNull(method.getImplementation());
+        for (var instruction : method.getImplementation().getInstructions()) {
+            if (instruction instanceof com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction ref)
+                values.add(ref.getReference().toString());
+        }
+        return values;
+    }
+
     @Test public void pinnedReadingPathsAreAvailableInTheOriginalDex() throws Exception {
         String apk=System.getenv("DOUAI_TEST_APK");Assume.assumeNotNull(apk);
         Assume.assumeTrue(HostApkTestProfile.is410(new File(apk)));

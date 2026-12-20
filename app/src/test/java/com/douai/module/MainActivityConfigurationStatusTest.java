@@ -88,6 +88,23 @@ public final class MainActivityConfigurationStatusTest {
         assertTrue(handler().hasCallbacks(poll()));
     }
 
+    @Test public void theRuntimeVersionDiscardsOlderRequestsAndClearsOnPause() throws Exception {
+        Bundle older = new Bundle();
+        older.putString("module_version", "0.1.0");
+        long olderRequest = accept(older);
+        assertEquals("0.1.0", stateValue("reportedModuleVersion"));
+        assertTrue(handler().hasCallbacks(poll()));
+        Bundle current = new Bundle();
+        current.putString("module_version", BuildConfig.VERSION_NAME);
+        accept(current);
+        deliver(olderRequest, older);
+        assertEquals(BuildConfig.VERSION_NAME, stateValue("reportedModuleVersion"));
+        activity.onPause();
+        assertNull(stateValue("reportedModuleVersion"));
+        deliver(requests().get(), older);
+        assertNull(stateValue("reportedModuleVersion"));
+    }
+
     @Test public void olderRequestCannotReplaceTheLatestConfigurationAndPauseInvalidatesIt() throws Exception {
         long older = accept(configuration(1, "APPLYING"));
         accept(configuration(2, "APPLIED"));

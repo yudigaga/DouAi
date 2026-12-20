@@ -345,6 +345,7 @@ public final class DouAiLog {
             observed(this.feature, "operation_started", trace);
         }
         public String traceId() { return trace; }
+        public String featureName() { return feature; }
         /** Observes a real settings-read decision without changing when business code reads settings. */
         public synchronized void configuration(String effectiveRevision, String policy) {
             if (terminal != null) { late("configuration_after_terminal", "policy=" + safe(policy)); return; }

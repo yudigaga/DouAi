@@ -32,12 +32,14 @@ final class DownloadTasksDialog implements AutoCloseable {
         List<Snapshot> snapshots();
         AutoCloseable listen(Runnable changed);
         void cancel(String id);
+        default void retry(String id) { }
     }
 
     private static final Tasks LIVE = new Tasks() {
         @Override public List<Snapshot> snapshots() { return DownloadTasks.snapshots(); }
         @Override public AutoCloseable listen(Runnable changed) { return DownloadTasks.listen(changed); }
         @Override public void cancel(String id) { DownloadTasks.cancel(id); }
+        @Override public void retry(String id) { DownloadTasks.retry(id); }
     };
 
     private final Context context;
@@ -100,11 +102,12 @@ final class DownloadTasksDialog implements AutoCloseable {
         }
     }
 
-    private void cancel(String id) {
+    private void performTaskAction(String id, boolean retry) {
         if (closed || !dialog.isShowing()) return;
         for (Snapshot task : tasks.snapshots()) {
-            if (id.equals(task.id) && task.cancellable) {
-                tasks.cancel(id);
+            if (id.equals(task.id) && (retry ? task.retryable : task.cancellable)) {
+                if (retry) tasks.retry(id);
+                else tasks.cancel(id);
                 scheduleRefresh();
                 return;
             }
@@ -114,6 +117,7 @@ final class DownloadTasksDialog implements AutoCloseable {
     private static String status(String value) {
         switch (value) {
             case "queued": return "排队中";
+            case "not_queued": return "未加入队列";
             case "running": return "下载中";
             case "cancelling": return "正在取消";
             case "completed": return "已完成";
@@ -128,12 +132,13 @@ final class DownloadTasksDialog implements AutoCloseable {
         String label = status(task.status);
         StringBuilder value = new StringBuilder(label);
         if (task.phase != null && !task.phase.isEmpty() && !task.phase.equals(label)) value.append(" · ").append(task.phase);
-        if ("running".equals(task.status) || "cancelling".equals(task.status)) {
+        boolean active = "running".equals(task.status) || "cancelling".equals(task.status);
+        if (active) {
             value.append('\n').append(Formatter.formatShortFileSize(context, Math.max(0, task.bytes)));
             if (task.totalBytes > 0) value.append(" / ").append(Formatter.formatShortFileSize(context, task.totalBytes));
             else value.append(" · 总大小未知");
         }
-        if (task.totalFiles > 0) value.append('\n').append(task.completedFiles)
+        if (task.totalFiles > 0 && (active || "completed".equals(task.status))) value.append('\n').append(task.completedFiles)
                 .append(" / ").append(task.totalFiles).append(" 个文件已完成");
         return value.toString();
     }
@@ -166,11 +171,14 @@ final class DownloadTasksDialog implements AutoCloseable {
             row.progress.setIndeterminate(task.totalBytes <= 0);
             if (task.totalBytes > 0) row.progress.setProgress((int) Math.max(0,
                     Math.min(100, 100d * task.bytes / task.totalBytes)));
-            row.cancel.setTag("download.cancel." + task.id);
-            row.cancel.setContentDescription("取消下载 " + task.name);
-            row.cancel.setEnabled(task.cancellable);
-            row.cancelView.setVisibility(task.cancellable ? View.VISIBLE : View.GONE);
-            row.cancel.setOnClickListener(ignored -> cancel(task.id));
+            String label = task.retryable ? "重试下载" : "取消下载";
+            row.action.setText(label);
+            row.action.setTag((task.retryable ? "download.retry." : "download.cancel.") + task.id);
+            row.action.setContentDescription(label + " " + task.name);
+            boolean hasAction = task.cancellable || task.retryable;
+            row.action.setEnabled(hasAction);
+            row.actionView.setVisibility(hasAction ? View.VISIBLE : View.GONE);
+            row.action.setOnClickListener(ignored -> performTaskAction(task.id, task.retryable));
             return row;
         }
     }
@@ -179,8 +187,8 @@ final class DownloadTasksDialog implements AutoCloseable {
         final TextView name = text(16);
         final TextView detail = text(13);
         final ProgressBar progress = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
-        final Button cancel = miuix ? MiuixFormControls.button(context) : new Button(context);
-        final View cancelView = MiuixFormControls.viewFor(cancel);
+        final Button action = miuix ? MiuixFormControls.button(context) : new Button(context);
+        final View actionView = MiuixFormControls.viewFor(action);
         Row(Context rowContext) {
             super(rowContext);
             setOrientation(LinearLayout.VERTICAL);
@@ -189,14 +197,13 @@ final class DownloadTasksDialog implements AutoCloseable {
             name.setEllipsize(TextUtils.TruncateAt.END);
             detail.setPadding(0, dp(4), 0, dp(4));
             progress.setMax(100);
-            cancel.setText("取消下载");
             LinearLayout heading = new LinearLayout(context);
             heading.setOrientation(LinearLayout.HORIZONTAL);
             heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
             heading.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(dp(104), ViewGroup.LayoutParams.WRAP_CONTENT);
             action.leftMargin = dp(8);
-            heading.addView(cancelView, action);
+            heading.addView(actionView, action);
             addView(heading, matchWrap());
             addView(detail, matchWrap());
             addView(progress, matchWrap());

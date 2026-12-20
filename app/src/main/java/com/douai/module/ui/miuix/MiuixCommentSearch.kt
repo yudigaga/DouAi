@@ -47,6 +47,7 @@ class MiuixCommentSearch(
     private var entries by mutableStateOf<List<Entry>>(emptyList())
     private var canLoad by mutableStateOf(false)
     private var loading by mutableStateOf(false)
+    private var summarize by mutableStateOf<Runnable?>(null)
     private var caption by mutableStateOf("加载更多评论")
     private var transcripts by mutableStateOf(false)
     private var closed = false
@@ -87,6 +88,10 @@ class MiuixCommentSearch(
                         modifier = Modifier.fillMaxWidth().testTag("comment.search.status"))
                     TextButton(text=if(filters) "收起筛选" else "筛选与排序",onClick={filters=!filters},
                         modifier=Modifier.testTag("comment.search.filters"))
+                    summarize?.let { action ->
+                        TextButton(text = "总结已加载评论", enabled = !loading && !closed,
+                            onClick = { action.run() }, modifier = Modifier.testTag("comment.search.summarize"))
+                    }
                     if(filters) {
                         FlowRow(Modifier.weight(1f,fill=false).fillMaxWidth().heightIn(max=160.dp).verticalScroll(rememberScrollState())) {
                             listOf(1 to "图片",2 to "语音",4 to "视频").forEach { (bit,label)->
@@ -137,6 +142,7 @@ class MiuixCommentSearch(
     fun diggedOnly(): Boolean = onlyDigged
     fun sortOrder(): Int = order
     fun setTranscriptSearch(value: Boolean) { transcripts = value }
+    fun setSummaryAction(action: Runnable) { summarize = action }
     fun render(status: String, rows: List<Entry>, canLoadMore: Boolean, loading: Boolean, loadCaption: String) {
         if (closed) return
         this.status = status

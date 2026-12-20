@@ -220,6 +220,8 @@ public final class FeedAdFilterHook implements AutoCloseable {
         ArrayList<ListChange> changes = new ArrayList<>();
         int removed = 0;
         FilterEvidence counts = new FilterEvidence();
+        long previewAccountEpoch = FollowListSnapshot.current().accountEpoch;
+        FilterEvidence primaryList = null;
         try {
             for (Field field : responseLists) {
                 Object value = field.get(body);
@@ -247,6 +249,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
                 listCounts.removed = input - listCounts.output;
                 if (!allowEmpty && input > 0 && source == filtered && listCounts.classificationFailures == 0
                         && listCounts.matched == input) { listCounts.emptyGuards++; listCounts.emptyGuardRetained += input; }
+                if (field == itemsField) primaryList = listCounts;
                 counts.add(listCounts);
                 if (source != filtered) {
                     changes.add(new ListChange(field, source, filtered));
@@ -263,7 +266,9 @@ public final class FeedAdFilterHook implements AutoCloseable {
                     : counts.emptyGuards > 0 ? "empty_page_guard" : counts.input == 0 ? "empty_input" : "no_items_matched";
             operation.finish(counts.classificationFailures > 0 ? DouAiLog.Outcome.UNCONFIRMED : DouAiLog.Outcome.SKIPPED,
                     reason, "lists_changed=0;host_response_forwarded=true;" + counts.summary(true));
-            return chain.proceed();
+            Object result = chain.proceed();
+            recordPreview(previewAccountEpoch, primaryList, true);
+            return result;
         }
         operation.stage("mutate_response", "lists_changed=" + changes.size() + ";counts_scope=planned_response_lists;" + counts.summary(true));
         try {
@@ -277,6 +282,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
         try {
             Object result = chain.proceed();
             boolean readback = readbackChanges(body, changes);
+            recordPreview(previewAccountEpoch, primaryList, readback);
             operation.finish(readback ? DouAiLog.Outcome.SUCCESS : DouAiLog.Outcome.UNCONFIRMED,
                     readback ? "response_list_readback" : "response_changed_after_forwarding",
                     "lists_changed=" + changes.size() + ";readback=" + readback + ";" + counts.summary(readback)
@@ -293,6 +299,14 @@ public final class FeedAdFilterHook implements AutoCloseable {
             operation.finish(DouAiLog.Outcome.FAILED, "response_rejected", "rollback_attempted=true;" + counts.summary(false));
             rollbackLists(body, changes, failure);
             throw failure;
+        }
+    }
+
+    private static void recordPreview(long accountEpoch, FilterEvidence primaryList, boolean delivered) {
+        if (primaryList == null || !delivered) return;
+        boolean protectedByEmptyGuard = primaryList.emptyGuards > 0;
+        if (protectedByEmptyGuard || primaryList.removed > 0) {
+            FeedFilterPreview.record(accountEpoch, protectedByEmptyGuard, primaryList.rules);
         }
     }
 
@@ -428,6 +442,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
 
     @Override
     public void close() {
+        FeedFilterPreview.clear();
         Throwable failure = null;
         for (int index = handles.size() - 1; index >= 0; index--) {
             try {
