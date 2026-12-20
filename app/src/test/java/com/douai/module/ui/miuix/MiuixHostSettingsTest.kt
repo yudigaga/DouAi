@@ -337,9 +337,10 @@ class MiuixHostSettingsTest {
             }
             verify("裁切", "video-crop", "settings.option.视频裁剪设置")
             verify("重力感应", "gravity", "settings.toggle.重力感应")
-            verify("断点续播", "resume-playback", "settings.option.断点续播", null, "未适配“断点续播”")
+            verify("断点续播", "resume-playback", "settings.option.断点续播")
             verify("作者独立倍速", "author-speed", "settings.toggle.作者独立倍速")
             verify("转写", "comment-transcript", "settings.option.长按操作", "comment-tools", "未适配“语音转写”")
+            verify("查评论", "comment-search", "settings.toggle.在已加载评论中查找")
             HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410)
             verify("裁剪", "video-crop", "settings.option.视频裁剪设置")
             verify("液态玻璃", "glass-theme", "settings.option.界面主题")
