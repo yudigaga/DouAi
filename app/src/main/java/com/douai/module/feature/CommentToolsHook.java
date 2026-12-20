@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -95,8 +96,7 @@ public final class CommentToolsHook implements AutoCloseable {
         Class<?> paramsClass = resolveClass(report, "comment_panel_params", loader);
         Class<?> commentClass = resolveClass(report, "comment_model", loader);
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        Class<?> nativeImageSaveActionClass = profile == HostAdaptation.PROFILE_413
-                ? null : optionalNativeImageSaveAction(loader, log);
+        Class<?> nativeImageSaveActionClass = optionalNativeImageSaveAction(loader, log);
         if (bind.getParameterCount() != 1 || bind.getReturnType() != void.class
                 || !"com.ss.android.ugc.aweme.kiwi.model.QModel".equals(
                 bind.getParameterTypes()[0].getName())) {
@@ -148,6 +148,7 @@ public final class CommentToolsHook implements AutoCloseable {
 
     private static final int HOST_ACTION_LIST_41 = 0x7f0ad256;
     private static final int HOST_ACTION_LIST_413 = 0x7f0acff6;
+    private static final int HOST_ACTION_TITLE = 0x7f0a8f46;
     private void installVisiblePanel(XposedInterface framework, Class<?> qModelType, HostAdaptation.Profile profile)
             throws ReflectiveOperationException {
         Class<?> list = Class.forName("com.ss.android.ugc.aweme.comment.ui.longpress.CommentLongPressVerListPresenter",false,loader);
@@ -204,8 +205,16 @@ public final class CommentToolsHook implements AutoCloseable {
         TextView old=previous==null?null:previous.get();
         if(old!=null && old.getParent()!=null) {
             PanelEntry previousBinding=(PanelEntry)old.getTag();
-            if(previousBinding.comment.get()==comment)return;
+            if(previousBinding.comment.get()==comment) {
+                if (old.getParent() != list) return;
+                Object save = settings.commentMediaTools ? nativeSaveForMenu(list, panel, comment) : null;
+                if (anyEnabled() && !actions(comment, save).isEmpty()) {
+                    old.setTextColor(actionTextColor(list));
+                    return;
+                }
+            }
             removeEntry(old);
+            entriesByPanel.remove(panel);
         }
         // The same list view may be rebound to a different panel before its first detach.
         for(int i=0;i<list.getChildCount();i++){
@@ -217,7 +226,7 @@ public final class CommentToolsHook implements AutoCloseable {
             break;
         }
         if(!anyEnabled()) return;
-        Object save=settings.commentMediaTools?findNativeImageSaveAction(panel,null,comment):null;
+        Object save = settings.commentMediaTools ? nativeSaveForMenu(list, panel, comment) : null;
         if(actions(comment,save).isEmpty()) return;
         Context context=list.getContext();
         TextView entry=new TextView(context);
@@ -225,9 +234,7 @@ public final class CommentToolsHook implements AutoCloseable {
         entry.setTag(binding);
         entry.setText(String.format(Locale.ROOT,"%s 评论工具","DouAi"));
         entry.setTextSize(16);
-        // Host action groups have their own light background even when the Activity theme is dark.
-        View nativeTitle=list.findViewById(2131398470);
-        entry.setTextColor(nativeTitle instanceof TextView?((TextView)nativeTitle).getCurrentTextColor():ModuleTheme.color(context,0xFF1F272D));
+        entry.setTextColor(actionTextColor(list));
         int dp16=Math.round(16*context.getResources().getDisplayMetrics().density);
         entry.setMinHeight(dp16*3);entry.setPaddingRelative(dp16,0,dp16,0);entry.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         TypedValue ripple=new TypedValue();
@@ -237,12 +244,38 @@ public final class CommentToolsHook implements AutoCloseable {
         entry.setOnClickListener(v -> {
             Object current=binding.comment.get(), model=binding.panel.get();
             if(closed || current==null || model==null || !anyEnabled()) return;
-            Object available=settings.commentMediaTools?findNativeImageSaveAction(model,null,current):null;
+            Object available = settings.commentMediaTools ? nativeSaveForMenu(list, model, current) : null;
             if(!showMenu(v.getContext(),current,available))refreshEntries();
         });
         list.addView(entry,0,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         entriesByPanel.put(panel,new WeakReference<>(entry));
         DouAiLog.event("comment_tools","menu_entry","entry_added","native_action_group=true;clicked=false");
+    }
+
+    @android.annotation.SuppressLint("ResourceType") // This label ID belongs to the host APK.
+    private static int actionTextColor(LinearLayout list) {
+        ColorStateList states = null;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View row = list.getChildAt(i);
+            View title = row.findViewById(HOST_ACTION_TITLE);
+            if (!(title instanceof TextView)) continue;
+            TextView label = (TextView) title;
+            if (usableAppearance(title, list)) return label.getCurrentTextColor();
+            if (states == null && label.getTextColors().isStateful()) states = label.getTextColors();
+        }
+        if (states != null) {
+            return states.getColorForState(new int[]{android.R.attr.state_enabled}, states.getDefaultColor());
+        }
+        return ModuleTheme.color(list.getContext(), 0xFF1F272D);
+    }
+
+    private static boolean usableAppearance(View view, View list) {
+        for (View current = view; current != list; ) {
+            if (!current.isEnabled() || current.getVisibility() != View.VISIBLE || current.getAlpha() < 0.99f) return false;
+            if (!(current.getParent() instanceof View)) return false;
+            current = (View) current.getParent();
+        }
+        return true;
     }
 
     private static final class PanelEntry {
@@ -264,7 +297,8 @@ public final class CommentToolsHook implements AutoCloseable {
             if(entry==null || model==null){it.remove();continue;}
             Object c=((PanelEntry)entry.getTag()).comment.get();
             if(!closed && anyEnabled() && c!=null && !actions(c,settings.commentMediaTools
-                    ?findNativeImageSaveAction(model,null,c):null).isEmpty()) continue;
+                    && entry.getParent() instanceof LinearLayout
+                    ? nativeSaveForMenu((LinearLayout) entry.getParent(), model, c) : null).isEmpty()) continue;
             removeEntry(entry);
             it.remove();
         }
@@ -330,7 +364,7 @@ public final class CommentToolsHook implements AutoCloseable {
             actions.add(new Action("复制评论源数据", null, comment));
         }
         if (current.commentMediaTools && nativeImageSaveAction != null && hasCommentImages(comment)) {
-            actions.add(new Action("使用抖音保存评论图片", nativeImageSaveAction, true));
+            actions.add(new Action("使用抖音保存评论图片", nativeImageSaveAction, comment));
         }
         if(CommentBookmarks.available(comment))actions.add(new Action("收藏评论",null,comment));
         return actions;
@@ -379,7 +413,15 @@ public final class CommentToolsHook implements AutoCloseable {
                 ? "native_image_save" : action.viewData ? "view_data" : action.text != null ? "copy_text" : "copy_source"));
         if (action.nativeImageSaveAction != null) {
             if (!settings.commentMediaTools) return;
-            invokeNativeImageSaveAction(context, action.nativeImageSaveAction);
+            if (action.nativeImageSaveAction instanceof View) {
+                View row = (View) action.nativeImageSaveAction;
+                if (!row.isAttachedToWindow() || !row.isShown()
+                        || !(row.getParent() instanceof LinearLayout)
+                        || !boundSaveAvailable(row, (LinearLayout) row.getParent(), action.source)
+                        || !row.performClick()) {
+                    showToast(context, "当前评论的原生图片保存已不可用");
+                }
+            } else invokeNativeImageSaveAction(context, action.nativeImageSaveAction);
         } else if (action.viewData) {
             if (!settings.copySourceData) return;
             showCommentData(context, action.source);
@@ -548,7 +590,7 @@ public final class CommentToolsHook implements AutoCloseable {
     }
 
     private Object findNativeImageSaveAction(Object qModel, Object currentItemModel, Object comment) {
-        if (nativeImageSaveActionClass == null) return null;
+        if (nativeImageSaveActionClass == null || HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) return null;
         if (isEligibleNativeImageSaveAction(currentItemModel, comment)) return currentItemModel;
         if (qModel == null) return null;
         for (Class<?> type = qModel.getClass(); type != null; type = type.getSuperclass()) {
@@ -567,6 +609,35 @@ public final class CommentToolsHook implements AutoCloseable {
             }
         }
         return null;
+    }
+
+    private Object nativeSaveForMenu(LinearLayout list, Object panel, Object comment) {
+        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) {
+            return findNativeImageSaveAction(panel, null, comment);
+        }
+        if (nativeImageSaveActionClass == null) return null;
+        for (int index = 0; index < list.getChildCount(); index++) {
+            View row = list.getChildAt(index);
+            if (boundSaveAvailable(row, list, comment)) return row;
+        }
+        return null;
+    }
+
+    boolean boundSaveAvailable(View row, LinearLayout list, Object comment) {
+        if (nativeImageSaveActionClass == null || comment == null || row.getParent() != list
+                || !ITEM_VIEW_CLASS.equals(row.getClass().getName())
+                || !row.isClickable() || !row.hasOnClickListeners() || !list.isEnabled()
+                || !usableAppearance(row, list)) return false;
+        try {
+            Object model = invokeNoArg(row, "getModel");
+            if (!nativeImageSaveActionClass.isInstance(model)) return false;
+            Object params = itemParamsField.get(model);
+            return params != null && paramsCommentField.get(params) == comment
+                    && Boolean.TRUE.equals(invokeNoArg(model, "LJJII"))
+                    && Boolean.FALSE.equals(invokeNoArg(model, "LJIJJLI"));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return false;
+        }
     }
 
     private boolean isEligibleNativeImageSaveAction(Object candidate, Object comment) {
@@ -746,11 +817,11 @@ public final class CommentToolsHook implements AutoCloseable {
             this.bookmarkAccount="收藏评论".equals(title)?NativeFollowLists.currentAccountUid():"";
         }
 
-        Action(String title, Object nativeImageSaveAction, boolean nativeSave) {
+        Action(String title, Object nativeImageSaveAction, Object comment) {
             this.title = title;
             this.text = null;
-            this.source = null;
-            this.nativeImageSaveAction = nativeSave ? nativeImageSaveAction : null;
+            this.source = comment;
+            this.nativeImageSaveAction = nativeImageSaveAction;
             this.viewData = false;
             this.bookmarkAccount="";
         }
@@ -840,9 +911,16 @@ public final class CommentToolsHook implements AutoCloseable {
                     false, loader).isAssignableFrom(actionClass)) {
                 throw new IllegalStateException("Native image-save action type changed");
             }
-            actionClass.getMethod(com.douai.module.scan.HostResourceProfile.commentSaveClick(
-                    com.douai.module.scan.HostAdaptation.currentProfile()), int.class);
-            actionClass.getMethod("LJJIFFI");
+            HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+            if (profile == HostAdaptation.PROFILE_413) {
+                if (actionClass.getMethod("LJJII").getReturnType() != boolean.class
+                        || actionClass.getMethod("LJIJJLI").getReturnType() != boolean.class) {
+                    throw new NoSuchMethodException("Unexpected native image-save eligibility signature");
+                }
+            } else {
+                actionClass.getMethod(com.douai.module.scan.HostResourceProfile.commentSaveClick(profile), int.class);
+                actionClass.getMethod("LJJIFFI");
+            }
             return actionClass;
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             if (log != null) {

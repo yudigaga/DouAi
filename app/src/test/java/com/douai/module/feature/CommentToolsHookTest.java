@@ -5,8 +5,10 @@ import android.app.AlertDialog;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.ss.android.ugc.aweme.comment.ui.longpress.CommentLongPressItemView;
 import com.douai.module.config.ExtendedSettings;
 import com.douai.module.scan.HostAdaptation;
 import com.douai.module.ui.ModuleTheme;
@@ -32,6 +34,87 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class CommentToolsHookTest {
+    @Test public void enabledToolsDoNotBorrowTheColorOfTheDisabledFirstHostAction() throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        TextView greyTitle = new TextView(activity);
+        greyTitle.setId(0x7f0a8f46);
+        greyTitle.setTextColor(0xffcccccc);
+        greyTitle.setAlpha(0.5f);
+        actions.addView(greyTitle);
+        TextView enabledTitle = new TextView(activity);
+        enabledTitle.setId(0x7f0a8f46);
+        enabledTitle.setTextColor(0xff222222);
+        actions.addView(enabledTitle);
+        try (CommentToolsHook hook = hook(activity, new ArrayList<>())) {
+            hook.bindToolsEntry(actions, new Object(), new Comment());
+            TextView tools = (TextView) actions.getChildAt(0);
+            assertEquals(0xff222222, tools.getCurrentTextColor());
+            assertTrue(tools.isEnabled());
+            assertTrue(tools.performClick());
+            ShadowAlertDialog.getLatestAlertDialog().dismiss();
+            assertEquals(0xffcccccc, greyTitle.getCurrentTextColor());
+            assertEquals(0.5f, greyTitle.getAlpha(), 0f);
+        } finally { activity.finish(); }
+    }
+
+    @Test public void douyin413ImageToolsRespectTheActiveNativeRowBeforeOpeningAndSaving() throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        activity.setContentView(actions);
+        Comment comment = new Comment();
+        comment.images.add(new Object());
+        ImageSave model = new ImageSave(comment);
+        CommentLongPressItemView saveRow = new CommentLongPressItemView(activity, model);
+        int[] clicks = {0};
+        saveRow.setOnClickListener(view -> clicks[0]++);
+        actions.addView(saveRow);
+        Object panel = new Object();
+        try (CommentToolsHook hook = hook(activity, new ArrayList<>(), ImageSave.class)) {
+            activity.getPreferences(0).edit().clear().putBoolean("comment_media_tools", true).commit();
+            hook.setSettings(ExtendedSettings.readFrom(activity.getPreferences(0)));
+            model.disabled = true;
+            hook.bindToolsEntry(actions, panel, comment);
+            assertEquals(1, actions.getChildCount());
+            model.disabled = false;
+            model.eligible = false;
+            hook.bindToolsEntry(actions, panel, comment);
+            assertEquals(1, actions.getChildCount());
+            model.eligible = true;
+            saveRow.setClickable(false);
+            hook.bindToolsEntry(actions, panel, comment);
+            assertEquals(1, actions.getChildCount());
+            saveRow.setClickable(true);
+            hook.bindToolsEntry(actions, panel, new Comment());
+            assertEquals(1, actions.getChildCount());
+            hook.bindToolsEntry(actions, panel, comment);
+            assertEquals(2, actions.getChildCount());
+            TextView tools = (TextView) actions.getChildAt(0);
+            assertTrue(tools.performClick());
+            AlertDialog first = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("使用抖音保存评论图片", first.getListView().getItemAtPosition(0));
+            model.disabled = true;
+            first.getListView().performItemClick(null, 0, 0);
+            assertEquals(0, clicks[0]);
+            hook.bindToolsEntry(actions, panel, comment);
+            assertEquals(1, actions.getChildCount());
+            assertFalse(tools.hasOnClickListeners());
+            model.disabled = false;
+            hook.bindToolsEntry(actions, panel, comment);
+            assertEquals(2, actions.getChildCount());
+            assertTrue(actions.getChildAt(0).performClick());
+            ShadowAlertDialog.getLatestAlertDialog().getListView().performItemClick(null, 0, 0);
+            assertEquals(1, clicks[0]);
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();
+        }
+    }
+
     @Test public void firstLongPressPanelOffersOneClickableEntryWithoutTakingNativeActions() throws Exception {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         android.widget.LinearLayout a = new android.widget.LinearLayout(activity);
@@ -205,6 +288,10 @@ public final class CommentToolsHookTest {
     }
 
     static CommentToolsHook hook(Activity activity, List<String> logs) throws Exception {
+        return hook(activity, logs, null);
+    }
+
+    static CommentToolsHook hook(Activity activity, List<String> logs, Class<?> nativeSaveAction) throws Exception {
         SharedPreferences preferences = activity.getPreferences(0);
         preferences.edit().clear().putBoolean("copy_source_data", true).commit();
         Constructor<CommentToolsHook> constructor = CommentToolsHook.class.getDeclaredConstructor(
@@ -212,7 +299,7 @@ public final class CommentToolsHookTest {
                 ExtendedSettings.class, Consumer.class);
         constructor.setAccessible(true);
         return constructor.newInstance(CommentToolsHookTest.class.getClassLoader(), Item.class, Comment.class,
-                null, Item.class.getField("k"), Params.class.getField("LJIIIIZZ"),
+                nativeSaveAction, Item.class.getField("k"), Params.class.getField("LJIIIIZZ"),
                 ExtendedSettings.readFrom(preferences), (Consumer<String>) logs::add);
     }
 
@@ -230,6 +317,7 @@ public final class CommentToolsHookTest {
         public int contentType = 8;
         public int status = 1;
         @SerializedName("comment_audio") public Audio audio = new Audio();
+        @SerializedName("image_list") public List<Object> images = new ArrayList<>();
     }
     public static final class Audio {
         @SerializedName("asr_text") public String transcript = " 转写原文 ";
@@ -238,5 +326,15 @@ public final class CommentToolsHookTest {
         public boolean isFolded = true;
     }
     public static final class Params { public Comment LJIIIIZZ; }
-    public static final class Item { public Params k; }
+    public static class Item { public Params k; }
+    public static final class ImageSave extends Item {
+        boolean eligible = true;
+        boolean disabled;
+        ImageSave(Comment comment) {
+            k = new Params();
+            k.LJIIIIZZ = comment;
+        }
+        public boolean LJJII() { return eligible; }
+        public boolean LJIJJLI() { return disabled; }
+    }
 }

@@ -1,9 +1,10 @@
 package com.douai.module.feature;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.os.Bundle;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -27,6 +28,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.lang.reflect.Field;
@@ -34,100 +36,185 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(manifest = Config.NONE, sdk = 35) @LooperMode(LooperMode.Mode.PAUSED)
 public class CommentAi413HookTest {
-    @Test public void registeredRequestPreservesOtherScenesAndPrefillsWithoutSendingUntilClicked() throws Throwable {
+    @Test public void registeredRequestUsesTheHostPageAndPrefillsWithoutSendingUntilClicked() throws Throwable {
         try (Fixture f = new Fixture()) {
+            f.createPage();
+            f.attachComposerChild();
+            Dialog previousDialog = ShadowDialog.getLatestDialog();
             f.composer.scene = "homepage_square";
             f.request();
             assertEquals(1, f.manager.originalRequests);
-            assertNull(field(f.hook, "session"));
+            assertNull(f.root.findViewWithTag("comment.ai.413.panel"));
+            assertTrue(f.content.isShown());
 
             f.composer.scene = CommentAi413Hook.SCENE;
             f.request();
             assertEquals(1, f.manager.originalRequests);
+            View panel = f.control("comment.ai.413.panel");
+            assertSame(f.root, panel.getParent());
+            assertFalse(f.content.isShown());
+            assertSame(previousDialog, ShadowDialog.getLatestDialog());
             Object session = field(f.hook, "session");
-            AlertDialog dialog = (AlertDialog) field(session, "dialog");
-            EditText question = (EditText) field(session, "input");
-            assertTrue(dialog.isShowing());
+            EditText question = f.control("comment.ai.413.question");
             assertEquals("概括这个视频", question.getText().toString());
             assertNull(field(session, "round"));
             assertEquals(0, f.server.getRequestCount());
 
             f.server.enqueue(new MockResponse().setBody("{\"choices\":[{\"message\":{\"content\":\"测试总结\"}}]}"));
-            assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+            View send = f.control("comment.ai.413.send");
+            assertTrue(send.performClick());
             RecordedRequest request = f.server.takeRequest(5, TimeUnit.SECONDS);
             assertNotNull(request);
             assertEquals("/v1/chat/completions", request.getPath());
             assertTrue(request.getBody().readUtf8().contains("概括这个视频"));
-            TextView answer = (TextView) field(session, "answer");
-            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (answer.length() == 0 && System.nanoTime() < limit) {
-                ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(20));
-                Thread.sleep(10);
-            }
-            assertEquals("测试总结", answer.getText().toString());
-            assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled());
+            f.awaitAnswer("测试总结");
+            assertTrue(send.isEnabled());
+            assertSame(previousDialog, ShadowDialog.getLatestDialog());
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(400));
+            assertSame(panel, f.root.findViewWithTag("comment.ai.413.panel"));
+            f.request();
+            assertEquals(1, f.manager.originalRequests);
+            assertSame(panel, f.root.findViewWithTag("comment.ai.413.panel"));
+            assertSame(session, field(f.hook, "session"));
+
+            assertTrue(f.control("comment.ai.413.back").performClick());
+            f.assertHostPageRestored();
+            assertEquals(1, f.server.getRequestCount());
         }
     }
 
     @Test public void explicitEntryReservesSpaceCancelsOnWorkChangeAndRestoresHostLayout() throws Throwable {
         try (Fixture f = new Fixture()) {
-            f.fire(f.wrapper, "onViewCreated", new Class<?>[]{View.class, Bundle.class}, f.root, null);
-            View opener = f.root.findViewWithTag("comment.ai.413.open");
-            assertNotNull(opener);
+            f.createPage();
+            Dialog previousDialog = ShadowDialog.getLatestDialog();
+            View opener = f.control("comment.ai.413.open");
             assertEquals(2, f.root.getChildCount());
             assertTrue(f.topMargin() > 7);
             assertTrue(opener.performClick());
             ShadowLooper.idleMainLooper();
             Object session = field(f.hook, "session");
-            AlertDialog dialog = (AlertDialog) field(session, "dialog");
-            EditText question = (EditText) field(session, "input");
+            View panel = f.control("comment.ai.413.panel");
+            assertSame(f.root, panel.getParent());
+            assertSame(previousDialog, ShadowDialog.getLatestDialog());
+            EditText question = f.control("comment.ai.413.question");
             assertEquals("总结这条内容", question.getText().toString());
             assertEquals(0, f.server.getRequestCount());
 
             f.server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
-            assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+            assertTrue(f.control("comment.ai.413.send").performClick());
             assertNotNull(f.server.takeRequest(5, TimeUnit.SECONDS));
             Object round = field(session, "round");
             Future<?> work = (Future<?>) field(round, "work");
             f.wrapper.a = new Work("work-2");
             ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(400));
-            assertFalse(dialog.isShowing());
+            f.assertHostPageRestored();
+            assertNull(panel.getParent());
             assertTrue(work.isCancelled());
-            assertNull(field(f.hook, "session"));
 
             assertTrue(opener.performClick());
             ShadowLooper.idleMainLooper();
             Object next = field(f.hook, "session");
             assertEquals("work-2", field(next, "workId"));
-            AlertDialog nextDialog = (AlertDialog) field(next, "dialog");
             f.fire(f.wrapper, "I1", new Class<?>[]{Activity.class, String.class}, f.activity, "关闭");
-            assertFalse(nextDialog.isShowing());
+            f.assertHostPageRestored();
             assertEquals(1, f.wrapper.nativeDismissals);
             f.fire(f.wrapper, "onDestroyView", new Class<?>[0]);
             assertNull(f.root.findViewWithTag("comment.ai.413.open"));
             assertEquals(7, f.topMargin());
+            assertSame(previousDialog, ShadowDialog.getLatestDialog());
+        }
+    }
+
+    @Test public void unrecognizedLayoutPreservesTheHostRequest() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            Dialog previousDialog = ShadowDialog.getLatestDialog();
+            f.root.setId(View.NO_ID);
+            f.createPage();
+            f.request();
+            assertEquals(1, f.manager.originalRequests);
+            f.assertHostPageRestored();
+            assertNull(f.root.findViewWithTag("comment.ai.413.open"));
+            assertSame(previousDialog, ShadowDialog.getLatestDialog());
+            assertEquals(0, f.server.getRequestCount());
+        }
+    }
+
+    @Test public void relatedVideosExpandInsideTheSameAnalysisPage() throws Throwable {
+        AtomicInteger searches = new AtomicInteger();
+        DouyinSearch search = (query, limit) -> new DouyinSearch.Request() {
+            @Override public DouyinSearch.Result run(long deadlineNanos) {
+                assertEquals("测试查询", query);
+                searches.incrementAndGet();
+                return new DouyinSearch.Result(query, List.of(
+                        new DouyinSearch.Item("1056", "相关作品样例", "作者", "", "")));
+            }
+
+            @Override public void cancel() { }
+        };
+        try (Fixture f = new Fixture(search)) {
+            f.createPage();
+            Dialog previousDialog = ShadowDialog.getLatestDialog();
+            f.request();
+            f.server.enqueue(new MockResponse().setBody("""
+                    {"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant",
+                    "content":null,"tool_calls":[{"id":"search-1","type":"function","function":
+                    {"name":"douyin_search","arguments":"{\\"query\\":\\"测试查询\\"}"}}]}}]}
+                    """));
+            f.server.enqueue(new MockResponse().setBody("""
+                    {"choices":[{"index":0,"finish_reason":"stop",
+                    "message":{"role":"assistant","content":"找到相关作品"}}]}
+                    """));
+            assertTrue(f.control("comment.ai.413.send").performClick());
+            assertNotNull(f.server.takeRequest(5, TimeUnit.SECONDS));
+            RecordedRequest followUp = f.server.takeRequest(5, TimeUnit.SECONDS);
+            assertNotNull(followUp);
+            assertTrue(followUp.getBody().readUtf8().contains("相关作品样例"));
+            f.awaitAnswer("找到相关作品");
+            assertEquals(1, searches.get());
+
+            View panel = f.control("comment.ai.413.panel");
+            View results = f.control("comment.ai.413.videos");
+            assertTrue(results.isShown());
+            assertTrue(results.performClick());
+            ShadowLooper.idleMainLooper();
+            ViewGroup videos = panel.findViewWithTag("comment.ai.413.video_list");
+            assertNotNull(videos);
+            assertTrue(videos.isShown());
+            ArrayList<View> matches = new ArrayList<>();
+            videos.findViewsWithText(matches, "相关作品样例", View.FIND_VIEWS_WITH_TEXT);
+            assertFalse(matches.isEmpty());
+            assertSame(previousDialog, ShadowDialog.getLatestDialog());
+            assertEquals(2, f.server.getRequestCount());
         }
     }
 
     public static class Fragment {
         final Activity activity;
         final View root;
-        Fragment(Activity activity, View root) { this.activity = activity; this.root = root; }
+        final Fragment parent;
+        Fragment(Activity activity, View root) { this(activity, root, null); }
+        Fragment(Activity activity, View root, Fragment parent) {
+            this.activity = activity;
+            this.root = root;
+            this.parent = parent;
+        }
         public Activity getActivity() { return activity; }
         public View getView() { return root; }
         public boolean isResumed() { return true; }
-        public Fragment getParentFragment() { return null; }
+        public Fragment getParentFragment() { return parent; }
     }
 
     public static class Panel extends Fragment {
@@ -158,9 +245,13 @@ public class CommentAi413HookTest {
 
     public static final class Composer implements Arch {
         final Wrapper wrapper;
+        Fragment analysisFragment;
         String scene = CommentAi413Hook.SCENE;
-        Composer(Wrapper wrapper) { this.wrapper = wrapper; }
-        public Fragment LJIIL() { return wrapper; }
+        Composer(Wrapper wrapper) {
+            this.wrapper = wrapper;
+            analysisFragment = wrapper;
+        }
+        public Fragment LJIIL() { return analysisFragment; }
         public Object LIZJ(Class<?> type) { return wrapper.a; }
     }
 
@@ -219,7 +310,9 @@ public class CommentAi413HookTest {
         final Object previousFollow = activeFollow.get(null);
         final CommentAi413Hook hook;
 
-        Fixture() throws Exception {
+        Fixture() throws Exception { this(null); }
+
+        Fixture(DouyinSearch search) throws Exception {
             root.setId(0x7f0a117c);
             content.setId(0x7f0a117b);
             FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(-1, -1);
@@ -250,10 +343,47 @@ public class CommentAi413HookTest {
                 });
             });
             hook = CommentAi413Hook.install(framework, CommentAi413HookTest::resolve,
-                    new LocalOptions(Map.of(CommentAiSettings.TAKEOVER, true)), () -> settings, null, null);
+                    new LocalOptions(Map.of(CommentAiSettings.TAKEOVER, true, CommentAiSettings.SEARCH, search != null)),
+                    () -> settings, search, null);
         }
 
         int topMargin() { return ((FrameLayout.LayoutParams) content.getLayoutParams()).topMargin; }
+
+        void createPage() throws Throwable {
+            fire(wrapper, "onViewCreated", new Class<?>[]{View.class, Bundle.class}, root, null);
+            ShadowLooper.idleMainLooper();
+        }
+
+        void attachComposerChild() {
+            FrameLayout child = new FrameLayout(activity);
+            content.addView(child, new FrameLayout.LayoutParams(-1, -1));
+            composer.analysisFragment = new Fragment(activity, child, wrapper);
+            assertTrue(child.isShown());
+        }
+
+        <T extends View> T control(String tag) {
+            T view = root.findViewWithTag(tag);
+            assertNotNull(tag, view);
+            return view;
+        }
+
+        void assertHostPageRestored() throws Exception {
+            assertNull(root.findViewWithTag("comment.ai.413.panel"));
+            assertSame(root, content.getParent());
+            assertTrue(content.isShown());
+            assertNull(field(hook, "session"));
+        }
+
+        void awaitAnswer(String expected) throws InterruptedException {
+            TextView answer = control("comment.ai.413.answer");
+            View send = control("comment.ai.413.send");
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while ((!expected.contentEquals(answer.getText()) || !send.isEnabled()) && System.nanoTime() < limit) {
+                ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(20));
+                Thread.sleep(10);
+            }
+            assertEquals(expected, answer.getText().toString());
+        }
 
         void request() throws Throwable {
             fire(manager, "LIZIZ", new Class<?>[]{Parameter.class}, new Parameter());

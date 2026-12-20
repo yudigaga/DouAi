@@ -5,15 +5,14 @@
     <string name="comment_ai_work_unavailable">作品或模型未就绪</string>
     <string name="comment_ai_work_status">%1$s · 当前作品</string>
     <string name="comment_ai_work_prompt_hint">询问当前作品</string>
-    <string name="comment_ai_work_title">DouAi 作品分析</string>
     <string name="comment_ai_work_send">发送</string>
-    <string name="comment_ai_work_close">关闭</string>
+    <string name="comment_ai_work_back">返回抖音分析</string>
     <string name="comment_ai_work_loading">正在分析 · %1$s</string>
     <string name="comment_ai_work_videos_count">查看相关视频（%1$d）</string>
     <string name="comment_ai_work_error">分析失败，可以重新提问</string>
     <string name="comment_ai_work_done">分析完成 · %1$s</string>
     <string name="comment_ai_work_video">抖音作品</string>
-    <string name="comment_ai_work_videos">相关视频</string>
+    <string name="comment_ai_work_video_with_author">%1$s · %2$s</string>
     <string name="comment_ai_work_video_unavailable">暂时无法打开该作品</string>
     <string name="module_version">模块版本 %1$s</string>
     <string name="module_host_version">抖音 40.6.0 / 40.8.0 / 41.0.0 / 41.3.0</string>

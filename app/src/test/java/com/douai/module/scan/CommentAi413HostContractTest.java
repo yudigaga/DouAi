@@ -4,6 +4,10 @@ import com.android.tools.smali.dexlib2.Opcodes;
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.Method;
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction;
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction;
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.reference.Reference;
 import com.android.tools.smali.dexlib2.iface.reference.StringReference;
@@ -24,6 +28,7 @@ import java.util.zip.ZipFile;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -101,6 +106,32 @@ public final class CommentAi413HostContractTest {
         assertReference(method(WRAPPER, "onDestroyView", "V"),
                 "Landroidx/viewpager/widget/ViewPager;->removeOnPageChangeListener"
                         + "(Landroidx/viewpager/widget/ViewPager$OnPageChangeListener;)V");
+    }
+
+    @Test public void originalAnalysisPageInflatesTheWrapperAndMountsItsChildInTheContentSlot() throws Exception {
+        int rootId = 0x7f0a117c;
+        int contentId = 0x7f0a117b;
+        try (ZipFile apk = new ZipFile(System.getenv("DOUAI_TEST_APK"))) {
+            var layout = LiquidGlassCommentsHostContractTest.layout(apk, "r/wo9.xml");
+            assertEquals(Set.of(rootId, contentId), layout.keySet());
+            assertEquals(new LiquidGlassCommentsHostContractTest.Node("FrameLayout", 0, 0), layout.get(rootId));
+            assertEquals(new LiquidGlassCommentsHostContractTest.Node("FrameLayout", rootId, 0), layout.get(contentId));
+        }
+
+        Method inflate = method(WRAPPER, "onCreateView", "Landroid/view/View;",
+                "Landroid/view/LayoutInflater;", "Landroid/view/ViewGroup;", "Landroid/os/Bundle;");
+        assertLayoutIdArgument(inflate, 0x7f0d0494,
+                "Lcom/GlobalProxyLancet;->H(ILandroid/view/LayoutInflater;Landroid/view/ViewGroup;Z)"
+                        + "Landroid/view/View;", true);
+        Method mount = method(WRAPPER, "ZJ", "Z");
+        String manager = "Landroidx/fragment/app/FragmentManager;";
+        String transaction = "Landroidx/fragment/app/FragmentTransaction;";
+        assertReference(mount, FRAGMENT + "->getChildFragmentManager()" + manager);
+        assertReference(mount, manager + "->beginTransaction()" + transaction);
+        assertReference(mount, PANEL_ADAPTER + "->getFragment()" + FRAGMENT);
+        assertLayoutIdArgument(mount, contentId, transaction + "->add(I" + FRAGMENT + STRING + ")" + transaction,
+                false);
+        assertReference(mount, transaction + "->commitNowAllowingStateLoss()V");
     }
 
     @Test public void originalRequestUsesACoroutineSessionAndInlinedStreamEventConstruction() {
@@ -205,5 +236,20 @@ public final class CommentAi413HostContractTest {
             if (value instanceof StringReference string && text.equals(string.getString())) return;
         }
         fail(method + " must contain " + text);
+    }
+
+    private static void assertLayoutIdArgument(Method method, int id, String descriptor, boolean staticCall) {
+        Instruction previous = null;
+        assertNotNull(method.toString(), method.getImplementation());
+        for (Instruction instruction : method.getImplementation().getInstructions()) {
+            if (instruction instanceof ReferenceInstruction call && descriptor.equals(call.getReference().toString())
+                    && instruction instanceof FiveRegisterInstruction args
+                    && previous instanceof NarrowLiteralInstruction literal && literal.getNarrowLiteral() == id
+                    && previous.getOpcode().name().startsWith("CONST")
+                    && previous instanceof OneRegisterInstruction destination
+                    && destination.getRegisterA() == (staticCall ? args.getRegisterC() : args.getRegisterD())) return;
+            previous = instruction;
+        }
+        fail(method + " must pass " + Integer.toHexString(id) + " to " + descriptor);
     }
 }

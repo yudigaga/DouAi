@@ -1627,11 +1627,11 @@ public final class ModuleSettingsScreen {
         addOption("添加模型配置", "", null, true, this::showAiPresetPicker);
         addOption("测试当前配置", "", null, true, () -> showAiChat(null));
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        boolean douAiWindow = CommentAi413Hook.supports(profile);
+        boolean inlineAnalysis = CommentAi413Hook.supports(profile);
         boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile)
-                || douAiWindow;
+                || inlineAnalysis;
         String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0 和 41.3.0");
-        if (douAiWindow) commentSummary += "。41.3.0 在 DouAi 作品分析窗口显示回复";
+        if (inlineAnalysis) commentSummary += "。41.3.0 在抖音评论 AI 页显示回复";
         addSwitch("接管评论 AI 解析", commentSummary, repository.getBoolean(CommentAiSettings.TAKEOVER, false),
                 commentSupported, value -> {
                     if (commentSupported) repository.putBoolean(CommentAiSettings.TAKEOVER, value);

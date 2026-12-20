@@ -1723,7 +1723,7 @@ public final class ModuleSettingsReferenceTest {
             assertTrue(toggle(page, "接管评论 AI 解析").isChecked());
             assertTrue(toggle(page, "接管评论 AI 解析").isEnabled());
             assertTrue(option(page, "评论解析模型").isEnabled());
-            assertTrue(containsText(page, "DouAi 作品分析窗口"));
+            assertTrue(containsText(page, "在抖音评论 AI 页显示回复"));
             Switch search = toggle(page, "允许 AI 使用抖音搜索");
             assertTrue(search.isEnabled());
             search.setChecked(true);

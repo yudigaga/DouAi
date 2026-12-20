@@ -1,7 +1,6 @@
 package com.douai.module.feature;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -9,6 +8,7 @@ import android.text.InputFilter;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -25,7 +25,6 @@ import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.scan.HostAdaptation;
 import com.douai.module.ui.ModuleUiStrings;
-import com.douai.module.ui.miuix.MiuixDialogBuilder;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -46,7 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Opens DouAi analysis from a visible 41.3 comment analysis request. */
+/** Displays DouAi analysis inside the visible 41.3 comment analysis page. */
 public final class CommentAi413Hook implements AutoCloseable {
     static final String SCENE = "comment_ai_analysis";
     private static final int WRAPPER_ROOT = 0x7f0a117c;
@@ -151,17 +150,20 @@ public final class CommentAi413Hook implements AutoCloseable {
         Session opened = null;
         try {
             Session existing = session;
-            if (existing != null && existing.matches(trigger.fragment, trigger.workId, trigger.account, trigger.epoch)) {
+            if (existing != null && existing.matches(trigger.entry, trigger.workId, trigger.account, trigger.epoch)) {
                 return true;
             }
             dismiss();
-            opened = new Session(trigger.activity, trigger.workOwner, trigger.fragment,
+            opened = new Session(trigger.activity, trigger.workOwner, trigger.fragment, trigger.entry,
                     trigger.workId, trigger.account, trigger.epoch, trigger.models,
                     CommentAiAnalysisSource.document(trigger.work), CommentAiAnalysisMedia.capture(trigger.work),
                     snapshot.enabled(CommentAiSettings.SEARCH) ? search : null);
             session = opened;
-            opened.show(trigger.query);
-            DouAiLog.event("comment_ai", "view", "douai_analysis_opened", "profile=41.3.0;scope=current_work");
+            if (!opened.show(trigger.query)) {
+                dismiss();
+                return false;
+            }
+            DouAiLog.event("comment_ai", "view", "douai_analysis_mounted", "profile=41.3.0;scope=current_work");
             return true;
         } catch (RuntimeException | LinkageError unavailable) {
             if (opened != null && session == opened) dismiss();
@@ -177,21 +179,41 @@ public final class CommentAi413Hook implements AutoCloseable {
     }
 
     private Trigger trigger(Object workOwner, Object fragment, String question) throws ReflectiveOperationException {
-        if (!host.visible(fragment)) return null;
+        if (!host.isResumed(fragment)) return null;
+        Entry entry = entryFor(fragment);
+        Object wrapper = entry == null ? null : entry.wrapper.get();
+        if (wrapper == null || !entry.ownsPage()) return null;
+        if ((session == null || session.entry != entry) && !host.visible(fragment)) return null;
         Activity activity = (Activity) host.activity.invoke(fragment);
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return null;
         Object work = host.currentWork(workOwner);
         String workId = host.workId(work);
-        if (workId.isEmpty()) return null;
+        if (workId.isEmpty() || !workId.equals(host.workId(host.currentWork(wrapper)))) return null;
         String account = NativeFollowLists.currentAccountUid();
         AiModelSettings models = modelSettings.get();
         if (account.isEmpty() || models == null) return null;
         models.selected();
-        return new Trigger(activity, workOwner, fragment, work, workId, account,
+        return new Trigger(activity, workOwner, fragment, entry, work, workId, account,
                 FollowListSnapshot.current().accountEpoch, models, question);
     }
 
-    private record Trigger(Activity activity, Object workOwner, Object fragment, Object work, String workId,
+    private Entry entryFor(Object fragment) throws ReflectiveOperationException {
+        for (Object ancestor = fragment; ancestor != null; ancestor = host.parent.invoke(ancestor)) {
+            Entry entry = entries.get(ancestor);
+            if (entry != null) return entry;
+        }
+        View child = (View) host.view.invoke(fragment);
+        for (Entry entry : entries.values()) {
+            FrameLayout root = entry.root.get();
+            for (View ancestor = child; ancestor != null;
+                 ancestor = ancestor.getParent() instanceof View parent ? parent : null) {
+                if (root != null && ancestor == root) return entry;
+            }
+        }
+        return null;
+    }
+
+    private record Trigger(Activity activity, Object workOwner, Object fragment, Entry entry, Object work, String workId,
                            String account, long epoch, AiModelSettings models, String query) { }
 
     private void attachEntry(Object wrapper, Object inflatedView) {
@@ -210,7 +232,7 @@ public final class CommentAi413Hook implements AutoCloseable {
         WeakReference<Object> owner = new WeakReference<>(wrapper);
         button.setOnClickListener(ignored -> openFromEntry(owner.get(), root));
         root.addView(button, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, height, Gravity.TOP));
-        Entry entry = new Entry(root, content, button, height);
+        Entry entry = new Entry(wrapper, root, content, button, height);
         entries.put(wrapper, entry);
         entry.update(enabled(options));
     }
@@ -231,19 +253,25 @@ public final class CommentAi413Hook implements AutoCloseable {
     private void removeEntry(Object wrapper) {
         onMain(() -> {
             Entry entry = entries.remove(wrapper);
-            if (entry != null) entry.remove();
+            if (entry == null) return;
+            if (session != null && session.entry == entry) dismiss();
+            entry.remove();
         });
     }
 
     private static final class Entry {
+        final WeakReference<Object> wrapper;
         final WeakReference<FrameLayout> root;
         final WeakReference<View> content;
         final WeakReference<Button> button;
         final int height;
         boolean reserved;
         int originalMargin;
+        int originalVisibility;
+        WeakReference<View> mounted = new WeakReference<>(null);
 
-        Entry(FrameLayout root, View content, Button button, int height) {
+        Entry(Object wrapper, FrameLayout root, View content, Button button, int height) {
+            this.wrapper = new WeakReference<>(wrapper);
             this.root = new WeakReference<>(root);
             this.content = new WeakReference<>(content);
             this.button = new WeakReference<>(button);
@@ -266,10 +294,48 @@ public final class CommentAi413Hook implements AutoCloseable {
                 }
                 reserved = false;
             }
-            action.setVisibility(show ? View.VISIBLE : View.GONE);
+            action.setVisibility(!show ? View.GONE : mounted.get() == null ? View.VISIBLE : View.INVISIBLE);
+        }
+
+        boolean ownsPage() {
+            FrameLayout page = root.get();
+            View hostView = content.get();
+            return page != null && page.isAttachedToWindow() && page.isShown()
+                    && hostView != null && hostView.getParent() == page;
+        }
+
+        boolean mount(View panel) {
+            FrameLayout page = root.get();
+            View hostView = content.get();
+            if (!ownsPage() || mounted.get() != null
+                    || !(hostView.getLayoutParams() instanceof FrameLayout.LayoutParams layout)) return false;
+            originalVisibility = hostView.getVisibility();
+            FrameLayout.LayoutParams inlineLayout = new FrameLayout.LayoutParams(layout);
+            if (reserved && inlineLayout.topMargin == originalMargin + height) {
+                inlineLayout.topMargin = originalMargin;
+            }
+            page.addView(panel, inlineLayout);
+            mounted = new WeakReference<>(panel);
+            hostView.setVisibility(View.INVISIBLE);
+            update(true);
+            return true;
+        }
+
+        void unmount(View panel, boolean enabled) {
+            if (mounted.get() != panel) return;
+            FrameLayout page = root.get();
+            if (page != null && panel.getParent() == page) page.removeView(panel);
+            mounted.clear();
+            View hostView = content.get();
+            if (hostView != null && hostView.getParent() == page && hostView.getVisibility() == View.INVISIBLE) {
+                hostView.setVisibility(originalVisibility);
+            }
+            update(enabled);
         }
 
         void remove() {
+            View inlinePanel = mounted.get();
+            if (inlinePanel != null) unmount(inlinePanel, false);
             update(false);
             FrameLayout panel = root.get();
             Button action = button.get();
@@ -302,7 +368,8 @@ public final class CommentAi413Hook implements AutoCloseable {
         onMain(() -> {
             Session current = session;
             if (current == null) return;
-            if (fragment == current.fragment.get() || host.belongsTo(current.fragment.get(), fragment)) dismiss();
+            if (fragment == current.entry.wrapper.get() || fragment == current.fragment.get()
+                    || host.belongsTo(current.fragment.get(), fragment)) dismiss();
         });
     }
 
@@ -356,8 +423,10 @@ public final class CommentAi413Hook implements AutoCloseable {
         final TextView answer;
         final TextView status;
         final Button resultButton;
-        final AlertDialog dialog;
-        AlertDialog resultList;
+        final Button sendButton;
+        final Entry entry;
+        final LinearLayout panel;
+        final LinearLayout resultRows;
         List<DouyinSearch.Item> results = Collections.emptyList();
         volatile Round round;
         volatile boolean released;
@@ -370,12 +439,13 @@ public final class CommentAi413Hook implements AutoCloseable {
             }
         };
 
-        Session(Activity activity, Object workOwner, Object fragment, String workId, String account,
+        Session(Activity activity, Object workOwner, Object fragment, Entry entry, String workId, String account,
                 long accountEpoch, AiModelSettings models, String document,
                 CommentAiAnalysisMedia.Source source, DouyinSearch searchBridge) {
             this.activity = activity;
             this.workOwner = new WeakReference<>(workOwner);
             this.fragment = new WeakReference<>(fragment);
+            this.entry = entry;
             this.workId = workId;
             this.account = account;
             this.accountEpoch = accountEpoch;
@@ -383,60 +453,70 @@ public final class CommentAi413Hook implements AutoCloseable {
             this.document = document;
             this.source = source;
             this.searchBridge = searchBridge;
-            LinearLayout content = new LinearLayout(activity);
-            content.setOrientation(LinearLayout.VERTICAL);
+            panel = new LinearLayout(activity);
+            panel.setTag("comment.ai.413.panel");
+            panel.setOrientation(LinearLayout.VERTICAL);
             int inset = Math.round(16 * activity.getResources().getDisplayMetrics().density);
-            content.setPadding(inset, 0, inset, inset);
+            panel.setPadding(inset, 0, inset, 0);
+            panel.setFocusableInTouchMode(true);
             status = new TextView(activity);
             status.setText(ModuleUiStrings.get(activity, R.string.comment_ai_work_status,
                     "%1$s · 当前作品", models.selected().name));
-            content.addView(status);
+            panel.addView(status);
             ScrollView scroll = new ScrollView(activity);
+            LinearLayout body = new LinearLayout(activity);
+            body.setOrientation(LinearLayout.VERTICAL);
             answer = new TextView(activity);
             answer.setTextIsSelectable(true);
             answer.setTag("comment.ai.413.answer");
-            scroll.addView(answer);
-            content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+            body.addView(answer);
+            scroll.addView(body);
+            panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
             resultButton = new Button(activity);
             resultButton.setTag("comment.ai.413.videos");
             resultButton.setVisibility(View.GONE);
-            resultButton.setOnClickListener(button -> showResults());
-            content.addView(resultButton);
+            resultButton.setOnClickListener(button -> toggleResults());
+            body.addView(resultButton);
+            resultRows = new LinearLayout(activity);
+            resultRows.setTag("comment.ai.413.video_list");
+            resultRows.setVisibility(View.GONE);
+            resultRows.setOrientation(LinearLayout.VERTICAL);
+            body.addView(resultRows);
             input = new EditText(activity);
             input.setHint(ModuleUiStrings.get(activity, R.string.comment_ai_work_prompt_hint, "询问当前作品"));
             input.setTag("comment.ai.413.question");
             input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
             input.setMaxLines(3);
-            content.addView(input);
-            LinearLayout frame = new LinearLayout(activity);
-            frame.setOrientation(LinearLayout.VERTICAL);
-            int maxHeight = Math.round(440 * activity.getResources().getDisplayMetrics().density);
-            frame.addView(content, new LinearLayout.LayoutParams(-1,
-                    Math.min(maxHeight, activity.getResources().getDisplayMetrics().heightPixels * 3 / 5)));
-            dialog = new MiuixDialogBuilder(activity, true)
-                    .setTitle(ModuleUiStrings.get(activity, R.string.comment_ai_work_title, "DouAi 作品分析"))
-                    .setView(frame)
-                    .setPositiveButton(ModuleUiStrings.get(activity, R.string.comment_ai_work_send, "发送"), null)
-                    .setNegativeButton(ModuleUiStrings.get(activity, R.string.comment_ai_work_close, "关闭"), null)
-                    .create();
-            dialog.setOnDismissListener(ignored -> {
+            panel.addView(input);
+            LinearLayout actions = new LinearLayout(activity);
+            Button back = new Button(activity);
+            back.setTag("comment.ai.413.back");
+            back.setAllCaps(false);
+            back.setText(ModuleUiStrings.get(activity, R.string.comment_ai_work_back, "返回抖音分析"));
+            back.setOnClickListener(button -> {
                 if (session == this) CommentAi413Hook.this.dismiss();
             });
+            sendButton = new Button(activity);
+            sendButton.setTag("comment.ai.413.send");
+            sendButton.setText(ModuleUiStrings.get(activity, R.string.comment_ai_work_send, "发送"));
+            sendButton.setOnClickListener(button -> send(input.getText().toString()));
+            actions.addView(back, new LinearLayout.LayoutParams(0, -2, 1f));
+            actions.addView(sendButton, new LinearLayout.LayoutParams(0, -2, 1f));
+            panel.addView(actions);
         }
 
-        void show(String prompt) {
+        boolean show(String prompt) {
             String question = prompt == null || prompt.trim().isEmpty() ? "总结这条内容" : prompt.trim();
             input.setText(question);
-            dialog.setOnShowListener(ignored -> {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> send(input.getText().toString()));
-            });
-            dialog.show();
+            if (!entry.mount(panel)) return false;
+            panel.requestFocus();
             main.postDelayed(check, 350);
+            return true;
         }
 
-        boolean matches(Object fragment, String workId, String account, long accountEpoch) {
-            return !released && this.fragment.get() == fragment && this.workId.equals(workId)
-                    && this.account.equals(account) && this.accountEpoch == accountEpoch && dialog.isShowing();
+        boolean matches(Entry entry, String workId, String account, long accountEpoch) {
+            return !released && this.entry == entry && this.workId.equals(workId)
+                    && this.account.equals(account) && this.accountEpoch == accountEpoch && ownsView();
         }
 
         boolean ownsAccount() {
@@ -445,10 +525,13 @@ public final class CommentAi413Hook implements AutoCloseable {
         }
 
         boolean ownsView() {
-            if (released || closed || session != this || !dialog.isShowing() || !ownsAccount()) return false;
+            if (released || closed || session != this || !entry.ownsPage() || !panel.isShown()
+                    || panel.getParent() != entry.root.get() || !ownsAccount()) return false;
             Object owner = workOwner.get();
+            Object wrapper = entry.wrapper.get();
             try {
-                return owner != null && host.visible(fragment.get())
+                return owner != null && wrapper != null && host.isResumed(fragment.get())
+                        && workId.equals(host.workId(host.currentWork(wrapper)))
                         && workId.equals(host.workId(host.currentWork(owner)));
             } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) { return false; }
         }
@@ -460,9 +543,11 @@ public final class CommentAi413Hook implements AutoCloseable {
             answer.setText("");
             results = Collections.emptyList();
             resultButton.setVisibility(View.GONE);
+            resultRows.removeAllViews();
+            resultRows.setVisibility(View.GONE);
             status.setText(ModuleUiStrings.get(activity, R.string.comment_ai_work_loading,
                     "正在分析 · %1$s", models.selected().name));
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            sendButton.setEnabled(false);
             input.setText("");
             Round next = new Round();
             round = next;
@@ -526,32 +611,37 @@ public final class CommentAi413Hook implements AutoCloseable {
                     ? ModuleUiStrings.get(activity, R.string.comment_ai_work_error, "分析失败，可以重新提问")
                     : ModuleUiStrings.get(activity, R.string.comment_ai_work_done, "分析完成 · %1$s", models.selected().name));
             round = null;
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            sendButton.setEnabled(true);
         }
 
-        void showResults() {
+        void toggleResults() {
             if (!ownsView() || results.isEmpty()) return;
+            if (resultRows.getVisibility() == View.VISIBLE) {
+                resultRows.setVisibility(View.GONE);
+                return;
+            }
             List<DouyinSearch.Item> displayed = results;
-            String[] titles = new String[displayed.size()];
-            for (int index = 0; index < titles.length; index++) {
-                DouyinSearch.Item item = displayed.get(index);
+            resultRows.removeAllViews();
+            for (DouyinSearch.Item item : displayed) {
                 String title = item.title.isEmpty()
                         ? ModuleUiStrings.get(activity, R.string.comment_ai_work_video, "抖音作品") : item.title;
-                titles[index] = item.authorName.isEmpty() ? title : title + " · " + item.authorName;
+                Button row = new Button(activity);
+                row.setAllCaps(false);
+                row.setText(item.authorName.isEmpty() ? title : ModuleUiStrings.get(activity,
+                        R.string.comment_ai_work_video_with_author, "%1$s · %2$s", title, item.authorName));
+                row.setOnClickListener(view -> {
+                    if (!ownsView() || displayed != results) return;
+                    try {
+                        PlaybackBookmarks.route(activity, item.awemeId);
+                        CommentAi413Hook.this.dismiss();
+                    } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                        Toast.makeText(activity, ModuleUiStrings.get(activity, R.string.comment_ai_work_video_unavailable,
+                                "暂时无法打开该作品"), Toast.LENGTH_SHORT).show();
+                    }
+                });
+                resultRows.addView(row, new LinearLayout.LayoutParams(-1, -2));
             }
-            resultList = new MiuixDialogBuilder(activity, true)
-                    .setTitle(ModuleUiStrings.get(activity, R.string.comment_ai_work_videos, "相关视频"))
-                    .setItems(titles, (selection, which) -> {
-                        if (!ownsView() || displayed != results) return;
-                        try {
-                            PlaybackBookmarks.route(activity, displayed.get(which).awemeId);
-                            CommentAi413Hook.this.dismiss();
-                        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-                            Toast.makeText(activity, ModuleUiStrings.get(activity, R.string.comment_ai_work_video_unavailable,
-                                    "暂时无法打开该作品"), Toast.LENGTH_SHORT).show();
-                        }
-                    }).setNegativeButton(ModuleUiStrings.get(activity, R.string.comment_ai_work_close, "关闭"), null)
-                    .show();
+            resultRows.setVisibility(View.VISIBLE);
         }
 
         void dismiss() {
@@ -568,8 +658,11 @@ public final class CommentAi413Hook implements AutoCloseable {
             }
             client.cancelCurrentRequest();
             textFallback.cancelCurrentRequest();
-            if (resultList != null) resultList.dismiss();
-            if (dialog.isShowing()) dialog.dismiss();
+            if (input.hasFocus() && input.getWindowToken() != null) {
+                InputMethodManager keyboard = activity.getSystemService(InputMethodManager.class);
+                if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            }
+            entry.unmount(panel, enabled(options));
         }
 
         final class Round {
@@ -654,9 +747,13 @@ public final class CommentAi413Hook implements AutoCloseable {
         }
 
         boolean visible(Object fragment) throws ReflectiveOperationException {
-            if (!fragmentType.isInstance(fragment) || !Boolean.TRUE.equals(resumed.invoke(fragment))) return false;
+            if (!isResumed(fragment)) return false;
             View root = (View) view.invoke(fragment);
             return root != null && root.isAttachedToWindow() && root.isShown();
+        }
+
+        boolean isResumed(Object fragment) throws ReflectiveOperationException {
+            return fragmentType.isInstance(fragment) && Boolean.TRUE.equals(resumed.invoke(fragment));
         }
 
         boolean belongsTo(Object fragment, Object ancestor) {

@@ -1671,8 +1671,11 @@ public final class DouAiModule extends XposedModule {
                     && components.alpha(com.douai.module.config.ComponentHideSettings.Component.PROGRESS) > 0);
             runtime.put("dm_speech_enabled", localOptions.enabled("dm_tts") || localOptions.enabled("dm_voice_replace"));
             runtime.put("comment_enhancements_enabled", localOptions.enabled("comment_append_suffix") || localOptions.enabled("colored_comment"));
-            runtime.put("comment_tools_enabled", extendedSettings != null && (extendedSettings.copyCommentText
-                    || extendedSettings.commentMediaTools || extendedSettings.copySourceData));
+            HostAdaptation.Profile commentsProfile = HostAdaptation.currentProfile();
+            runtime.put("comment_tools_enabled", (extendedSettings != null && (extendedSettings.copyCommentText
+                    || extendedSettings.commentMediaTools || extendedSettings.copySourceData))
+                    || (LoadedCommentSearchHook.supportsTranscript(commentsProfile) && localOptions.enabled("comment_transcript_enabled"))
+                    || (LoadedCommentSearchHook.supportsLoadedSearch(commentsProfile) && localOptions.enabled("loaded_comment_search_enabled")));
             runtime.put("resume_playback_enabled", !"off".equals(localOptions.text("resume_playback_mode", "off")));
             runtime.put("temporary_feed_rules_enabled", currentSettings != null && currentSettings.feedFilterEnabled
                     && localOptions.enabled("temporary_feed_rules_enabled"));
