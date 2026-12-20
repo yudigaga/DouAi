@@ -327,7 +327,8 @@ public final class ConfigurationReconciliationActionTest {
             if (name.endsWith("AccountProxyService")) return Account.class;
             throw new ClassNotFoundException(name);
         };
-        return construct(LoadedCommentSearchHook.class, new Class<?>[]{LoadedCommentSearchHook.Types.class}, types);
+        return construct(LoadedCommentSearchHook.class,
+                new Class<?>[]{LoadedCommentSearchHook.Types.class, boolean.class}, types, false);
     }
     public static final class Comment { public String cid, awemeId, replyId, rootCommentId, text; }
     public static final class Extractor { public Comment getComment() { return null; } }
