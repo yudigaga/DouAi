@@ -8,6 +8,7 @@ import com.douai.module.config.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -41,6 +42,39 @@ public class PlaybackReadingSessionTest {
   store.putString(AiModelSettings.KEY,new AiModelSettings(List.of(a),"a").serialize());call("readModels");
   chooser.getListView().performItemClick(null,1,1);
   assertEquals("a",get("selectedModel"));
+ }
+ @Test public void timelineSortsByVerifiedSubtitleTimesAndIgnoresUnsentOrForgedQuotes()throws Exception {
+  set("account","100");
+  PlaybackSubtitleDocument doc=new PlaybackSubtitleDocument("100","v","track",1,List.of(
+      new PlaybackReadingText.Line(84000,"后段原句"),new PlaybackReadingText.Line(30000,"前段原句"),
+      new PlaybackReadingText.Line(12000,"未发送原句")));
+  set("document",doc);
+  PlaybackSubtitleAiSource source=PlaybackSubtitleAiSource.select(doc,0,2);
+  JSONArray entries=new JSONArray()
+      .put(timelineEntry(doc.cues.get(0),"后段原句",2))
+      .put(timelineEntry(doc.cues.get(1),"前段原句",740000))
+      .put(timelineEntry(doc.cues.get(1),"前段原句",500))
+      .put(timelineEntry(doc.cues.get(0),"模型改写",24000))
+      .put(timelineEntry(doc.cues.get(2),"未发送原句",12000));
+  Method accept=type.getDeclaredMethod("acceptAnswer",PlaybackSubtitleAiSource.class,String.class,boolean.class);
+  accept.setAccessible(true);
+  accept.invoke(session,source,new JSONObject().put("entries",entries).toString(),true);
+  List<?> verified=(List<?>)get("verified");
+  assertEquals(2,verified.size());
+  Method cue=verified.get(0).getClass().getDeclaredMethod("cue");
+  cue.setAccessible(true);
+  assertSame(doc.cues.get(1),cue.invoke(verified.get(0)));
+  assertSame(doc.cues.get(0),cue.invoke(verified.get(1)));
+  assertTrue(((String)get("status")).contains("2 个片段的引用无法核验"));
+
+  set("document",new PlaybackSubtitleDocument("100","v","other-track",2,List.of(
+      new PlaybackReadingText.Line(30000,"另一条轨道"))));
+  set("verified",List.of());
+  accept.invoke(session,source,new JSONObject().put("entries",entries).toString(),true);
+  assertTrue(((List<?>)get("verified")).isEmpty());
+ }
+ private JSONObject timelineEntry(PlaybackSubtitleDocument.Cue cue,String quote,long time)throws Exception {
+  return new JSONObject().put("title","片段").put("summary","内容").put("cueId",cue.id).put("quote",quote).put("timeMs",time);
  }
  public static class Work {public String getAid(){return "v";}public Object getMoreChapterList(){return null;}}
  public static class PickerActivity extends Activity {

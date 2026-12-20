@@ -15,7 +15,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.douai.module.feature.PlaybackSubtitleAiSource
 import com.douai.module.feature.PlaybackSubtitleDocument
-import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -30,6 +29,7 @@ class MiuixPlaybackReading(context: Context, private val actions: Actions): Auto
         fun export()
         fun model()
         fun ask(question: String, from: String, to: String)
+        fun timeline(from: String, to: String)
         fun cancel()
         fun row(index: Int)
         fun citation(index: Int)
@@ -45,7 +45,6 @@ class MiuixPlaybackReading(context: Context, private val actions: Actions): Auto
     private var document by mutableStateOf<PlaybackSubtitleDocument?>(null)
     private var selection by mutableStateOf<PlaybackSubtitleAiSource?>(null)
     private var selectionRevision by mutableIntStateOf(0)
-    private val timelineQuestion = "按字幕顺序概括这段视频的主要片段，每个要点附上对应的原句引用。时间点由播放器根据原句显示。"
     private var busy by mutableStateOf(false)
     private var revision by mutableStateOf(0)
     private var closed=false
@@ -59,7 +58,6 @@ class MiuixPlaybackReading(context: Context, private val actions: Actions): Auto
             var from by remember(revision,subtitle) { mutableStateOf("1") }
             var to by remember(revision,subtitle) { mutableStateOf(rows.size.toString()) }
             val list = rememberLazyListState()
-            val scope = rememberCoroutineScope()
             LaunchedEffect(selectionRevision, revision) {
                 selection?.takeIf { it.document === document }?.let {
                     from = (it.from + 1).toString()
@@ -67,14 +65,18 @@ class MiuixPlaybackReading(context: Context, private val actions: Actions): Auto
                     list.scrollToItem(0)
                 }
             }
-            val preview = remember(document, from, to) {
-                val track = document
-                val first = from.toIntOrNull()
-                val last = to.toIntOrNull()
-                if (track == null || first == null || last == null) null
-                else runCatching { PlaybackSubtitleAiSource.select(track, first - 1, last).preview() }
-                    .getOrElse { it.message }
+            val range = remember(document, from, to) {
+                document?.let { track ->
+                    runCatching {
+                        val first = from.toIntOrNull()
+                        val last = to.toIntOrNull()
+                        require(first != null && last != null && first > 0) { "请输入有效的起止句序号" }
+                        PlaybackSubtitleAiSource.select(track, first - 1, last).preview()
+                    }
+                }
             }
+            val preview = range?.getOrNull() ?: range?.exceptionOrNull()?.message
+            val canSend = range?.isSuccess == true && !busy
             val filtered=rows.withIndex().filter { query.trim().isEmpty() || it.value.text.contains(query.trim(),true) }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=560.dp).padding(horizontal=12.dp),state=list,verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 item {
@@ -87,18 +89,16 @@ class MiuixPlaybackReading(context: Context, private val actions: Actions): Auto
                     Text("命中 ${filtered.size}，显示前200条；导出始终包含整条已读取字幕轨",fontSize=12.sp)
                     TextButton("导出字幕全文 TXT / Markdown",enabled=subtitle&&!busy,onClick={actions.export()},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp))
                     TextButton(model,onClick={actions.model()},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp))
-                    Text("字幕仅在点击发送后交给所选模型；超出16000字符请明确缩小句号范围。",fontSize=13.sp)
+                    Text("发送时，所选字幕会交给当前模型。最多 16,000 字符。",fontSize=13.sp)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        TextField(from,{from=it.take(5)},label="起始句号",singleLine=true,modifier=Modifier.weight(1f))
-                        TextField(to,{to=it.take(5)},label="结束句号",singleLine=true,modifier=Modifier.weight(1f))
+                        TextField(from,{from=it.take(5)},label="起始句序号",singleLine=true,modifier=Modifier.weight(1f))
+                        TextField(to,{to=it.take(5)},label="结束句序号",singleLine=true,modifier=Modifier.weight(1f))
                     }
                     if (preview != null) Text(preview, fontSize=13.sp,modifier=Modifier.testTag("reading.range_preview"))
                     TextField(question,{question=it.take(2000)},label="用字幕提问",modifier=Modifier.fillMaxWidth())
-                    TextButton("发送字幕提问",enabled=subtitle&&!busy&&question.isNotBlank(),onClick={actions.ask(question,from,to)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp))
-                    if (subtitle) TextButton("填写时间轴总结问题",enabled=!busy,onClick={
-                        question=timelineQuestion
-                        scope.launch { list.scrollToItem(0) }
-                    },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp))
+                    TextButton("发送字幕提问",enabled=canSend&&question.isNotBlank(),onClick={actions.ask(question,from,to)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp))
+                    if (subtitle) TextButton("发送字幕并生成时间轴",enabled=canSend,onClick={actions.timeline(from,to)},
+                        modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("reading.timeline"))
                     if(busy)TextButton("取消当前读取 / 请求 / 导出",onClick={actions.cancel()},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp))
                     if(coverage.isNotBlank())Text(coverage,fontSize=13.sp,modifier=Modifier.testTag("reading.coverage"))
                     if(answer.isNotBlank())BasicComponent(title="AI回答",summary=answer,modifier=Modifier.testTag("reading.answer"))

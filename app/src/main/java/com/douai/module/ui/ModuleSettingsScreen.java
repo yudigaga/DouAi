@@ -46,6 +46,7 @@ import com.douai.module.config.ThirdPartyDownloadSettings;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.feature.AuthorSpeedRules;
 import com.douai.module.feature.CommentAiAnalysisHook;
+import com.douai.module.feature.CommentAi413Hook;
 import com.douai.module.feature.FeedFilterPolicy;
 import com.douai.module.feature.FeedFilterPreview;
 import com.douai.module.feature.FeedGestureToolsHook;
@@ -464,7 +465,8 @@ public final class ModuleSettingsScreen {
             case "comment-search":
                 feature = "comment_tools";
                 boolean available = "comment-search".equals(entry.id)
-                        ? com.douai.module.feature.LoadedCommentSearchHook.supportsLoadedSearch(profile) : reading41();
+                        ? com.douai.module.feature.LoadedCommentSearchHook.supportsLoadedSearch(profile)
+                        : com.douai.module.feature.LoadedCommentSearchHook.supportsTranscript(profile);
                 if (!available) {
                     hint = "当前版本未适配“" + entry.title + "”。其他评论工具见“长按操作”。";
                     target = scroll.findViewWithTag("settings.option.长按操作");
@@ -1575,11 +1577,11 @@ public final class ModuleSettingsScreen {
     }
 
     private void addCommentLongPressOption() {
-        if (reading41()) {
+        if (com.douai.module.feature.LoadedCommentSearchHook.supportsTranscript(HostAdaptation.currentProfile())) {
             addLocalSwitch("查看和复制语音转写", "", "comment_transcript_enabled");
         }
         if (com.douai.module.feature.LoadedCommentSearchHook.supportsLoadedSearch(HostAdaptation.currentProfile())) {
-            addLocalSwitch("在已加载评论中查找", reading41() ? "" : "适用于原生面板中已加载的评论",
+            addLocalSwitch("在已加载评论中查找", reading41() ? "" : "适用于原生和 KMP 评论面板",
                     "loaded_comment_search_enabled");
         }
         String[] labels = {"复制评论", "保存评论图片", "复制源数据"};
@@ -1625,8 +1627,11 @@ public final class ModuleSettingsScreen {
         addOption("添加模型配置", "", null, true, this::showAiPresetPicker);
         addOption("测试当前配置", "", null, true, () -> showAiChat(null));
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile);
-        String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0");
+        boolean douAiWindow = CommentAi413Hook.supports(profile);
+        boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile)
+                || douAiWindow;
+        String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0 和 41.3.0");
+        if (douAiWindow) commentSummary += "。41.3.0 在 DouAi 作品分析窗口显示回复";
         addSwitch("接管评论 AI 解析", commentSummary, repository.getBoolean(CommentAiSettings.TAKEOVER, false),
                 commentSupported, value -> {
                     if (commentSupported) repository.putBoolean(CommentAiSettings.TAKEOVER, value);

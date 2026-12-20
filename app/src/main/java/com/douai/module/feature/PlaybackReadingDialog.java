@@ -50,13 +50,14 @@ public final class PlaybackReadingDialog {
         final String name,format,url,key;
         Track(String name,String format,String url,int index){this.name=name;this.format=format;this.url=url;this.key=(index+1)+"_"+name;}
     }
+    private record Reference(PlaybackSubtitleDocument.Cue cue, String title, String summary) { }
     private static final class Session implements MiuixPlaybackReading.Actions {
         final Activity owner;final BooleanSupplier current,stableOwner;final LongPredicate seek;
-        final String account,aid;final HostSettingsStore settings;
+        final String account,aid;final long accountEpoch;final HostSettingsStore settings;
         final Handler main=new Handler(Looper.getMainLooper());
         final List<PlaybackReadingText.Line> chapters=new ArrayList<>();final List<Track> tracks=new ArrayList<>();
         List<PlaybackReadingText.Line> rows;PlaybackSubtitleDocument document;PlaybackSubtitleAiSource sent;
-        List<PlaybackSubtitleDocument.Cue> verified=new ArrayList<>();
+        List<Reference> verified=new ArrayList<>();
         MiuixPlaybackReading body;AlertDialog dialog,child;HostConfigFilePicker picker;
         MediaReadCancellation cancellation;Future<?> job;ChatCompletionClient client;
         AiModelSettings models;String modelsRaw="",selectedModel="",status="",coverage="",answer="";
@@ -72,6 +73,7 @@ public final class PlaybackReadingDialog {
         Session(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek){
             this.owner=owner;this.current=current;this.stableOwner=stableOwner;this.seek=seek;
             String uid=NativeFollowLists.currentAccountUid();account=uid==null?"":uid;
+            accountEpoch=FollowListSnapshot.current().accountEpoch;
             Object id=HostTargets.invoke(aweme,"getAid");aid=id instanceof String?(String)id:"";
             settings=new HostSettingsStore(owner);readModels();
             Object entries=HostTargets.invoke(aweme,"getMoreChapterList");
@@ -92,7 +94,7 @@ public final class PlaybackReadingDialog {
             dialog.setOnDismissListener(d->close());dialog.show();render();main.post(watch);
         }
         // SAF pauses the host; only its explicit document operation may use stable ownership.
-        boolean valid(){try{return !closed&&!owner.isFinishing()&&!owner.isDestroyed()&&(safOwnedInterval?stableOwner:current).getAsBoolean()&&account.equals(NativeFollowLists.currentAccountUid());}catch(RuntimeException unavailable){return false;}}
+        boolean valid(){try{return !closed&&!owner.isFinishing()&&!owner.isDestroyed()&&(safOwnedInterval?stableOwner:current).getAsBoolean()&&account.equals(NativeFollowLists.currentAccountUid())&&accountEpoch==FollowListSnapshot.current().accountEpoch;}catch(RuntimeException unavailable){return false;}}
         boolean foreground(){try{return current.getAsBoolean();}catch(RuntimeException unavailable){return false;}}
         boolean owns(PlaybackSubtitleDocument expected,int token){return valid()&&epoch==token&&document==expected;}
         void readModels(){modelsRaw=settings.getString(AiModelSettings.KEY,"");try{models=AiModelSettings.parse(modelsRaw);selectedModel=models.activeId;}catch(RuntimeException failure){models=null;selectedModel="";}}
@@ -101,7 +103,12 @@ public final class PlaybackReadingDialog {
             List<MiuixPlaybackReading.Row> display=new ArrayList<>();int at=0;
             for(PlaybackReadingText.Line line:rows)display.add(new MiuixPlaybackReading.Row((++at)+" · "+PlaybackSubtitleDocument.clock(line.millis),line.text));
             List<MiuixPlaybackReading.Row> refs=new ArrayList<>();
-            for(PlaybackSubtitleDocument.Cue cue:verified)refs.add(new MiuixPlaybackReading.Row("点击跳到 "+PlaybackSubtitleDocument.clock(cue.startMs),cue.text));
+            for(Reference ref:verified){
+                String time=PlaybackSubtitleDocument.clock(ref.cue().startMs);
+                refs.add(ref.title().isEmpty()
+                        ?new MiuixPlaybackReading.Row("点击跳到 "+time,ref.cue().text)
+                        :new MiuixPlaybackReading.Row(time+" · "+ref.title(),ref.summary()+"\n原句 "+ref.cue().text));
+            }
             body.render(status.isEmpty()?"共 "+rows.size()+" 条；选择字幕后才能导出和提问":status,display,document!=null,busy,modelCaption(),coverage,answer,refs,generation,document);
         }
         public void chapters(){cancel();generation++;document=null;rows=chapters;status="章节；不会作为字幕证据发送";render();}
@@ -157,6 +164,12 @@ public final class PlaybackReadingDialog {
             child=new MiuixDialogBuilder(owner,true).setTitle("选择本次字幕提问模型").setItems(names,(d,index)->{if(!valid())return;if(!displayedRaw.equals(settings.getString(AiModelSettings.KEY,""))){cancel();readModels();status="模型配置已变化，请重新选择";render();return;}if(index<0||index>=displayed.size())return;cancel();selectedModel=displayed.get(index).id;render();}).setNegativeButton("取消",null).show();
         }
         public void ask(String question,String from,String to){
+            request(question,from,to,false);
+        }
+        public void timeline(String from,String to){
+            request("为所选字幕生成时间轴",from,to,true);
+        }
+        private void request(String question,String from,String to,boolean timeline){
             if(!valid()||document==null||busy||question.trim().isEmpty())return;
             final PlaybackSubtitleAiSource source;final AiModelSettings chosen;
             try{source=PlaybackSubtitleAiSource.select(document,Integer.parseInt(from)-1,Integer.parseInt(to));
@@ -166,26 +179,54 @@ public final class PlaybackReadingDialog {
             final int token=epoch;final String requestModelsRaw=modelsRaw,requestModelId=selectedModel;final ChatCompletionClient requesting=new ChatCompletionClient();client=requesting;
             submit(()->{try{
                 if(!owns(source.document,token)||!requestModelsRaw.equals(settings.getString(AiModelSettings.KEY,"")))throw new CancellationException();
-                String result=requesting.reply("subtitle-question",question,Collections.emptyList(),chosen,PlaybackSubtitleAiSource.INSTRUCTION,false,source.evidence);
-                main.post(()->{if(owns(source.document,token)&&requestModelId.equals(selectedModel)&&requestModelsRaw.equals(settings.getString(AiModelSettings.KEY,""))){busy=false;acceptAnswer(source,result);status="回答已返回；仅点击通过核验的原句才会跳播";render();}});
-            }catch(Exception failure){failed(token,failure,"字幕提问失败，请检查模型配置后重试");}});
+                String instruction=timeline?PlaybackSubtitleAiSource.TIMELINE_INSTRUCTION:PlaybackSubtitleAiSource.INSTRUCTION;
+                String result=requesting.reply("subtitle-question",question,Collections.emptyList(),chosen,instruction,false,source.evidence);
+                main.post(()->{if(owns(source.document,token)&&requestModelId.equals(selectedModel)&&requestModelsRaw.equals(settings.getString(AiModelSettings.KEY,""))){busy=false;acceptAnswer(source,result,timeline);render();}});
+            }catch(Exception failure){failed(token,failure,timeline?"时间轴生成失败，请检查模型配置后重试":"字幕提问失败，请检查模型配置后重试");}});
         }
-        void acceptAnswer(PlaybackSubtitleAiSource source,String result){
-            verified=new ArrayList<>();answer=result;
+        void acceptAnswer(PlaybackSubtitleAiSource source,String result,boolean timeline){
+            if(document!=source.document)return;
+            verified=new ArrayList<>();
+            answer=timeline?"":result;
             try{
                 String json=result.trim();if(json.startsWith("```")){int first=json.indexOf('\n'),last=json.lastIndexOf("```");if(first>=0&&last>first)json=json.substring(first+1,last);}
-                JSONObject parsed=new JSONObject(json);answer=parsed.optString("answer",result);JSONArray refs=parsed.optJSONArray("references");int invalid=0;
-                if(refs!=null)for(int i=0;i<Math.min(50,refs.length());i++){
-                    JSONObject ref=refs.optJSONObject(i);PlaybackSubtitleDocument.Cue cue=ref==null?null:PlaybackSubtitleAnswerValidator.resolve(source,ref.optString("cueId"),ref.optString("quote"),account,aid,document.track,document.generation);
-                    if(cue==null)invalid++;else if(!verified.contains(cue))verified.add(cue);
+                JSONObject parsed=new JSONObject(json);
+                if(!timeline)answer=parsed.optString("answer",result);
+                JSONArray refs=parsed.optJSONArray(timeline?"entries":"references");
+                int invalid=0;
+                Set<String> seen=new HashSet<>();
+                if(refs!=null)for(int i=0;i<Math.min(timeline?12:50,refs.length());i++){
+                    JSONObject ref=refs.optJSONObject(i);
+                    PlaybackSubtitleDocument.Cue cue=ref==null?null:PlaybackSubtitleAnswerValidator.resolve(source,
+                            ref.optString("cueId"),ref.optString("quote"),account,aid,document.track,document.generation);
+                    String title=timeline&&ref!=null?displayText(ref.opt("title"),80):"";
+                    String summary=timeline&&ref!=null?displayText(ref.opt("summary"),500):"";
+                    if(cue==null||(timeline&&(title.isEmpty()||summary.isEmpty())))invalid++;
+                    else if(seen.add(cue.id))verified.add(new Reference(cue,title,summary));
                 }
-                if(invalid>0)answer+="\n\n"+invalid+" 条引用无法核验，未提供跳转。";
-            }catch(JSONException failure){answer=result+"\n\n引用无法核验，未提供跳转。";}
+                if(timeline){
+                    verified.sort(Comparator.comparingLong(ref->ref.cue().startMs));
+                    status=verified.isEmpty()?"未返回可核验的时间轴片段"
+                            :"字幕时间轴 · "+verified.size()+" 个片段 · 点击时间码定位";
+                    if(invalid>0&&!verified.isEmpty())status+="\n"+invalid+" 个片段的引用无法核验";
+                }else{
+                    status="回答已返回，点击通过核验的原句即可跳播";
+                    if(invalid>0)answer+="\n\n"+invalid+" 条引用无法核验，未提供跳转。";
+                }
+            }catch(JSONException failure){
+                status=timeline?"模型未按时间轴格式返回，请重试":"回答已返回";
+                if(!timeline)answer=result+"\n\n引用无法核验，未提供跳转。";
+            }
+        }
+        private String displayText(Object value,int maxChars){
+            if(!(value instanceof String))return "";
+            String text=((String)value).trim();
+            return text.length()>maxChars?text.substring(0,maxChars):text;
         }
         public void citation(int index){
             if(!valid()||!foreground()||sent==null||document==null||index<0||index>=verified.size())return;
             if(!modelsRaw.equals(settings.getString(AiModelSettings.KEY,""))){cancel();readModels();render();return;}
-            PlaybackSubtitleDocument.Cue ref=verified.get(index);
+            PlaybackSubtitleDocument.Cue ref=verified.get(index).cue();
             if(sent.document!=document||PlaybackSubtitleAnswerValidator.resolve(sent,ref.id,ref.text,account,aid,document.track,document.generation)==null)return;
             if(!seek.test(ref.startMs))toast("当前播放器不匹配，无法定位");
         }

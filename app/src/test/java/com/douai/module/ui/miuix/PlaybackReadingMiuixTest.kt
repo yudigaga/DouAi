@@ -14,7 +14,8 @@ class PlaybackReadingMiuixTest {
   lateinit var body:MiuixPlaybackReading;lateinit var dialog:AlertDialog
   val actions=object:MiuixPlaybackReading.Actions {
    override fun chapters(){};override fun track(){};override fun export(){};override fun model(){}
-   override fun ask(question:String,from:String,to:String){};override fun cancel(){};override fun row(index:Int){};override fun citation(index:Int){}
+   override fun ask(question:String,from:String,to:String){};override fun timeline(from:String,to:String){}
+   override fun cancel(){};override fun row(index:Int){};override fun citation(index:Int){}
   }
   compose.runOnUiThread {
    body=MiuixPlaybackReading(compose.activity,actions)

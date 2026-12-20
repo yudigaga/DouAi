@@ -44,6 +44,7 @@ import com.douai.module.config.LocalOptions;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.CommentAiSettings;
 import com.douai.module.feature.CommentAiAnalysisHook;
+import com.douai.module.feature.CommentAi413Hook;
 import com.douai.module.feature.DouyinSearch;
 import com.douai.module.feature.HostDouyinSearch;
 import com.douai.module.feature.HostBehaviorHooks;
@@ -144,6 +145,7 @@ public final class DouAiModule extends XposedModule {
     private volatile RecallHighlightHook recallHighlightHook;
     private volatile FeedGestureToolsHook feedGestureToolsHook;
     private volatile CommentAiAnalysisHook commentAiAnalysisHook;
+    private volatile CommentAi413Hook commentAi413Hook;
     private volatile DouyinSearch manualAiSearch;
     private volatile boolean manualAiSearchResolved;
     private volatile String commentAiAnalysisFailure;
@@ -926,6 +928,9 @@ public final class DouAiModule extends XposedModule {
         addConfiguration(nodes, "video_quality", quality, initial || changes.affects(Feature.VIDEO_QUALITY), true, true, s -> quality.setOptions(s.options));
         CommentAiAnalysisHook ai = commentAiAnalysisHook;
         nodes.add(configurationBinding("manual_ai", ai, initial || changes.affects(Feature.MANUAL_AI), s -> ai.prepareOptions(s.options)));
+        CommentAi413Hook ai413 = commentAi413Hook;
+        nodes.add(configurationBinding("comment_ai_413", ai413, initial || changes.affects(Feature.MANUAL_AI),
+                s -> ai413.prepareOptions(s.options)));
         PlaybackBehaviorHooks playback = playbackBehaviorHooks;
         addConfiguration(nodes, "playback", playback, initial || changes.affects(Feature.PLAYBACK), true, true, s -> playback.setOptions(s.options));
         ProfileSpoofHook spoof = profileSpoofHook;
@@ -962,10 +967,10 @@ public final class DouAiModule extends XposedModule {
         CommentToolsHook tools = commentToolsHook;
         addConfiguration(nodes, "comment_tools.settings", tools, comments, true, false, s -> tools.setSettings(s.extended));
         addConfiguration(nodes, "comment_tools.reading", tools, comments, true, false, s -> {
-            boolean reading41 = HostAdaptation.PROFILE_410.equals(HostAdaptation.currentProfile());
-            tools.setReadingOptions(reading41 && s.options.enabled("comment_transcript_enabled"),
-                    LoadedCommentSearchHook.supportsLoadedSearch(HostAdaptation.currentProfile())
-                            && s.options.enabled("loaded_comment_search_enabled"));
+            HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+            tools.setReadingOptions(
+                    LoadedCommentSearchHook.supportsTranscript(profile) && s.options.enabled("comment_transcript_enabled"),
+                    LoadedCommentSearchHook.supportsLoadedSearch(profile) && s.options.enabled("loaded_comment_search_enabled"));
         });
         LoadedCommentSearchHook search = loadedCommentSearchHook;
         nodes.add(configurationBinding("loaded_comment_search", search, comments,
@@ -1382,11 +1387,10 @@ public final class DouAiModule extends XposedModule {
             try {
                 commentToolsHook = CommentToolsHook.install(hookFramework(), hostScanReport, hostClassLoader,
                         extendedSettings, message -> moduleLog(3, TAG, message));
-                boolean reading41 = HostAdaptation.PROFILE_410.equals(HostAdaptation.currentProfile());
+                HostAdaptation.Profile profile = HostAdaptation.currentProfile();
                 if (desiredConfigurationSnapshot == null) commentToolsHook.setReadingOptions(
-                        reading41 && localOptions.enabled("comment_transcript_enabled"),
-                        LoadedCommentSearchHook.supportsLoadedSearch(HostAdaptation.currentProfile())
-                                && localOptions.enabled("loaded_comment_search_enabled"));
+                        LoadedCommentSearchHook.supportsTranscript(profile) && localOptions.enabled("comment_transcript_enabled"),
+                        LoadedCommentSearchHook.supportsLoadedSearch(profile) && localOptions.enabled("loaded_comment_search_enabled"));
                 commentToolsHookFailure = null;
                 moduleLog(3, TAG, "Comment long-press tools hook installed");
             } catch (Throwable failure) {
@@ -1417,6 +1421,13 @@ public final class DouAiModule extends XposedModule {
         if (targetContext != null) installAdditionalHooks();
     }
 
+    private AiModelSettings commentAnalysisModels() {
+        LocalOptions snapshot = localOptions;
+        AiModelSettings models = AiModelSettings.read(snapshot);
+        String selected = snapshot.text(CommentAiSettings.MODEL_ID, "");
+        return selected.isEmpty() ? models : models.activate(selected);
+    }
+
     private void installAdditionalHooks() {
         ensureLiquidGlassController(targetContext);
         if (downloadActionHook != null && desiredConfigurationSnapshot == null) {
@@ -1444,17 +1455,23 @@ public final class DouAiModule extends XposedModule {
             if (commentAiAnalysisHook == null) {
                 try {
                     commentAiAnalysisHook = CommentAiAnalysisHook.install(hookFramework(), hostClassLoader,
-                            targetContext, localOptions, () -> {
-                                LocalOptions snapshot = localOptions;
-                                AiModelSettings models = AiModelSettings.read(snapshot);
-                                String selected = snapshot.text(CommentAiSettings.MODEL_ID, "");
-                                return selected.isEmpty() ? models : models.activate(selected);
-                            }, manualAiSearch, message -> moduleLog(3, TAG, message));
+                            targetContext, localOptions, this::commentAnalysisModels, manualAiSearch,
+                            message -> moduleLog(3, TAG, message));
                     commentAiAnalysisFailure = null;
                 } catch (Exception | LinkageError unavailable) {
                     commentAiAnalysisFailure = HostAdaptationDiagnostics.installationFailure(unavailable);
                     DouAiLog.failure("comment_ai", "installation", unavailable);
                 }
+            }
+        }
+        if (CommentAi413Hook.supports(HostAdaptation.currentProfile()) && commentAi413Hook == null) {
+            try {
+                commentAi413Hook = CommentAi413Hook.install(hookFramework(), hostClassLoader,
+                        localOptions, this::commentAnalysisModels, manualAiSearch, message -> moduleLog(3, TAG, message));
+                commentAiAnalysisFailure = null;
+            } catch (Exception | LinkageError unavailable) {
+                commentAiAnalysisFailure = HostAdaptationDiagnostics.installationFailure(unavailable);
+                DouAiLog.failure("comment_ai", "installation", unavailable);
             }
         }
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
@@ -1696,7 +1713,9 @@ public final class DouAiModule extends XposedModule {
     private Bundle diagnosticsSnapshot() {
         Bundle snapshot = new Bundle(scanDiagnostics);
         writeConfigurationDiagnostics(snapshot);
-        snapshot.putBoolean("feature.comment_ai.installed", commentAiAnalysisHook != null && commentAiAnalysisHook.isActive());
+        snapshot.putBoolean("feature.comment_ai.installed",
+                commentAiAnalysisHook != null && commentAiAnalysisHook.isActive()
+                        || commentAi413Hook != null && commentAi413Hook.isActive());
         boolean sidebarGestureInstalled = homeSidebarGestureHook != null && homeSidebarGestureHook.isActive();
         boolean sidebarShortcutsInstalled = homeSidebarModuleHook != null && homeSidebarModuleHook.isActive();
         snapshot.putBoolean("feature.home_sidebar.gesture_installed", sidebarGestureInstalled);

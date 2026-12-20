@@ -57,7 +57,9 @@ public class PlaybackSubtitleDocumentTest {
   assertEquals(22,source.to);
   assertSame(d.cues.get(20),source.cues.get(d.cues.get(20).id));
   assertTrue(source.evidence.length()<=PlaybackSubtitleAiSource.MAX_CHARS);
+  assertTrue(source.preview().contains("第 20–22 / 50 句"));
   assertTrue(source.preview().contains("00:00:19.000 – 00:00:21.000"));
+  assertTrue(source.coverage().contains("00:00:19.000 – 00:00:21.000"));
   assertEquals(0,PlaybackSubtitleAiSource.around(d,0).from);
   assertEquals(50,PlaybackSubtitleAiSource.around(d,49).to);
  }

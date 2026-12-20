@@ -14,6 +14,81 @@ import org.junit.*;
 
 /** Checks both renderers in the original 41 APK and the wire name/type of existing ASR text. */
 public class LoadedCommentHostContractTest {
+    @Test public void douyin413KmpReadsTheBoundRenderedListAndUsesItsPageAndScrollActions() throws Exception {
+        String apk = System.getenv("DOUAI_TEST_APK");
+        Assume.assumeNotNull(apk);
+        Assume.assumeTrue(HostApkTestProfile.profile(new File(apk)) == HostAdaptation.PROFILE_413);
+        String fragment = "Lcom/ss/android/ugc/aweme/comment/commentlist/kmp/KmpCommentListFragment;";
+        String modelPackage = "Lcom/douyin/kmp/comment/comment/commentpanellist/list/";
+        String panelVm = modelPackage + "KCmtListPanelViewModel;";
+        String listVm = modelPackage + "KCmtListViewModel;";
+        String bridge = "LX/0fe7;", delegate = "LX/0feU;", mounted = "LX/0g5t;";
+        String manager = "LX/0fbs;", cell = "LX/0fc1;", row = "LX/0fB9;";
+        String pager = "LX/0S1E;", proxy = "LX/0S1D;", pageState = "LX/06OZ;";
+        String pagerVm = "Lcom/bytedance/kmp/klist/KListViewModel;";
+        String lazy = "Lkotlin/Lazy;", list = "Ljava/util/List;", string = "Ljava/lang/String;";
+        String scroll = "Landroidx/compose/foundation/lazy/LazyListState;";
+        Set<String> wanted = Set.of(fragment, panelVm, listVm, bridge, delegate, mounted, manager, cell,
+                row, pager, proxy, pagerVm, pageState, scroll);
+        Map<String,ClassDef> classes=new HashMap<>();
+        try (ZipFile zip = new ZipFile(apk)) {
+            for (String dex : List.of("classes7.dex", "classes16.dex", "classes34.dex", "classes43.dex")) {
+                try (var in = new BufferedInputStream(zip.getInputStream(zip.getEntry(dex)))) {
+                    for (ClassDef cls : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), in).getClasses()) {
+                        if (wanted.contains(cls.getType())) classes.put(cls.getType(),
+                                com.android.tools.smali.dexlib2.immutable.ImmutableClassDef.of(cls));
+                    }
+                }
+            }
+        }
+        assertEquals(wanted,classes.keySet());
+        assertTrue(hasField(classes.get(fragment),"U",bridge));
+        assertTrue(references(declared(classes.get(fragment),"mK",string)).stream()
+                .anyMatch(ref->ref.endsWith("->LJIIJ()"+string)));
+        declared(classes.get(fragment),"isShowing","Z");
+        declared(classes.get(fragment),"ut","V","LX/0fjv;");
+        declared(classes.get(fragment),"onDismiss","V",string);
+        for (String method : List.of("onShow","onResume","onPause","onDestroyView")) {
+            declared(classes.get(fragment),method,"V");
+        }
+        assertTrue(hasField(classes.get(bridge),"LIZJ","LX/0fBM;"));
+        assertTrue(hasField(classes.get(delegate),"LIZIZ",lazy));
+        assertTrue(hasField(classes.get(panelVm),"m",listVm));
+        assertTrue(hasField(classes.get(panelVm),"D","LX/0fBV;"));
+        assertTrue(hasField(classes.get(listVm),"k0",manager));
+        assertTrue(hasField(classes.get(listVm),"g",pager));
+        Set<String> exposed=references(declared(classes.get(bridge),"LIZJ",list));
+        assertTrue(exposed.contains(panelVm+"->D:LX/0fBV;"));
+        assertTrue(exposed.contains(manager+"->LIZLLL()"+list));
+        boolean bound=false;
+        for (Method method : classes.get(mounted).getMethods()) {
+            if (method.getImplementation()==null) continue;
+            Set<String> uses=references(method);
+            bound|=uses.contains(listVm+"->k0:"+manager) && uses.contains(panelVm+"->D:LX/0fBV;");
+        }
+        assertTrue("Compose must bind the view model's actual row manager",bound);
+        declared(classes.get(listVm),"UF",scroll);
+        assertTrue(references(declared(classes.get(scroll),"LIZJ","V","I","I")).contains(scroll+"->LIZLLL(IIZ)V"));
+        assertTrue(classes.get(cell).getInterfaces().contains(row));
+        for (String flag : List.of("u","z")) assertTrue(hasField(classes.get(cell),flag,"Z"));
+        declared(classes.get(row),"getComment","Lcom/ss/android/ugc/aweme/comment/model/Comment;");
+        declared(classes.get(manager),"LJIIIZ","V",list);
+        declared(classes.get(manager),"LIZ","V","I","LX/0fGC;");
+        declared(classes.get(manager),"LIZIZ","V","I",list);
+        declared(classes.get(manager),"LJIIIIZZ","V","I");
+        declared(classes.get(manager),"LJIIJ","V","LX/0fGC;");
+        declared(classes.get(manager),"LJIIJJI","V","I","LX/0fGC;");
+        assertTrue(hasField(classes.get(proxy),"b",pager));
+        assertTrue(references(declared(classes.get(proxy),"hasMore","Z")).contains(pager+"->hasMore()Z"));
+        assertTrue(references(declared(classes.get(proxy),"tn","V")).contains(pager+"->tn()V"));
+        assertTrue(hasField(classes.get(pagerVm),"f","Lkotlinx/coroutines/flow/MutableStateFlow;"));
+        assertTrue(hasField(classes.get(pageState),"LJ","LX/06OV;"));
+        assertTrue(hasField(classes.get(pageState),"LIZLLL","LX/06Oq;"));
+        Set<String> loadNext=references(declared(classes.get(pagerVm),"tn","V"));
+        assertTrue(loadNext.contains("LX/06OV;->IDLE:LX/06OV;"));
+        assertTrue(loadNext.contains("LX/06OV;->LOAD_MORE:LX/06OV;"));
+    }
+
     @Test public void douyin413UsesTheNativeRecyclerAndCommentRowContract() throws Exception {
         String apk = System.getenv("DOUAI_TEST_APK");
         Assume.assumeNotNull(apk);
@@ -24,11 +99,18 @@ public class LoadedCommentHostContractTest {
         String renderer = commentRoot + "commentlist/listcontainer/commentlist/refactor/CommentListRecyclerUiModule;";
         String row = "LX/0fB9;";
         String comment = commentRoot + "model/Comment;";
+        String audio = commentRoot + "model/CommentAudioStruct;";
+        String page = commentRoot + "model/CommentItemList;";
+        String fetch = commentRoot + "commentlist/listcontainer/commentlist/CommentListDataFetchHelper;";
+        String fetchState = "LX/0fVq;", registry = "LX/0fR3;";
+        String request = "Lcom/ss/android/ugc/aweme/arch/request/Request;";
+        String pageRequest = commentRoot + "data/list/CommentListPageNetRequest;";
         String list = "Ljava/util/List;", string = "Ljava/lang/String;";
         String recycler = "Landroidx/recyclerview/widget/RecyclerView;";
         String accountService = "Lcom/ss/android/ugc/aweme/account/AccountProxyService;";
         String accountUser = "Lcom/ss/android/ugc/aweme/account/service/IAccountUserService;";
-        Set<String> wanted = Set.of(fragment, adapter, renderer, row, comment, accountService, accountUser);
+        Set<String> wanted = Set.of(fragment, adapter, renderer, row, comment, audio, accountService, accountUser,
+                page, fetch, fetchState, registry, request);
         Map<String, ClassDef> classes = new HashMap<>();
         try (ZipFile zip = new ZipFile(apk)) {
             for (String dex : List.of("classes16.dex", "classes18.dex")) {
@@ -51,6 +133,9 @@ public class LoadedCommentHostContractTest {
                 .contains("Lcom/ss/android/ugc/aweme/common/adapter/BaseAdapter;->x:" + list));
         assertTrue(references(declared(classes.get(adapter), "getBasicItemViewType", "I", "I"))
                 .contains(list + "->get(I)Ljava/lang/Object;"));
+        declared(classes.get(adapter), "LJLIL", "Z");
+        assertTrue(references(declared(classes.get(adapter), "setShowFooter", "V", "Z"))
+                .contains(commentRoot + "adapter/BaseCommentAdapter;->LJLIL()Z"));
         assertTrue(references(declared(classes.get(adapter), "LJLJI", "V", "LX/0fGC;"))
                 .contains(row + "->getComment()" + comment));
         declared(classes.get(row), "getComment", comment);
@@ -61,8 +146,38 @@ public class LoadedCommentHostContractTest {
                 .contains(renderer + "->g:Landroidx/fragment/app/Fragment;"));
         assertTrue(references(declared(classes.get(renderer), "LJJJJL", "V", list, "Z"))
                 .stream().anyMatch(ref -> ref.equals(comment + "->getAwemeId()" + string)));
+        assertTrue(references(declared(classes.get(comment), "LLIIII", audio))
+                .contains(comment + "->" + wireField(classes.get(comment), "comment_audio", audio) + ":" + audio));
+        assertTrue(references(declared(classes.get(audio), "LIZJ", string))
+                .contains(audio + "->" + wireField(classes.get(audio), "asr_text", string) + ":" + string));
+        assertTrue(references(declared(classes.get(audio), "LIZLLL", "Z"))
+                .contains(audio + "->" + wireField(classes.get(audio), "block_asr_show", "Z") + ":Z"));
+        declared(classes.get(registry), "LIZ", "Lcom/ss/android/ugc/aweme/arch/ability/ICmtAbility;",
+                "Ljava/lang/Class;", "Landroidx/lifecycle/LifecycleOwner;");
+        assertTrue(hasField(classes.get(fetch), "b", "Landroidx/fragment/app/Fragment;"));
+        assertTrue(hasField(classes.get(fetchState), "LIZ", pageRequest));
+        assertTrue(hasField(classes.get(page), "hasMore", "Z"));
+        declared(classes.get(fetch), "LJIIIIZZ", string);
+        declared(classes.get(fetch), "LJIIJ", fetchState);
+        assertTrue(references(declared(classes.get(fetch), "getData", page)).contains(fetch+"->LJIIJ()"+fetchState));
+        assertTrue(references(declared(classes.get(fetch), "loadMore", "V")).contains(page+"->hasMore:Z"));
+        declared(classes.get(request), "LJIIIZ", "Z");
         declared(classes.get(accountService), "userService", accountUser);
         declared(classes.get(accountUser), "getCurUserId", string);
+    }
+
+    private static String wireField(ClassDef cls, String wireName, String type) {
+        for (Field field : cls.getFields()) {
+            if (!type.equals(field.getType())) continue;
+            for (var annotation : field.getAnnotations()) {
+                if (!"Lcom/google/gson/annotations/SerializedName;".equals(annotation.getType())) continue;
+                for (var element : annotation.getElements()) {
+                    if (element.getName().equals("value") && element.getValue() instanceof StringEncodedValue name
+                            && wireName.equals(name.getValue())) return field.getName();
+                }
+            }
+        }
+        throw new AssertionError(cls.getType() + " missing wire field " + wireName);
     }
 
     private static boolean hasField(ClassDef cls, String name, String type) {

@@ -315,10 +315,11 @@ public final class ModuleSettingsReferenceTest {
             for (HostAdaptation.Profile profile : new HostAdaptation.Profile[]{HostAdaptation.PROFILE_406,
                     HostAdaptation.PROFILE_408, HostAdaptation.PROFILE_413}) {
                 HostAdaptation.setCurrentProfile(profile);
-                searchSetting("转写", "comment-transcript", "settings.option.长按操作", "comment-tools", "未适配“语音转写”");
                 if (profile == HostAdaptation.PROFILE_413) {
+                    searchSetting("转写", "comment-transcript", "settings.toggle.查看和复制语音转写", "comment-transcript", null);
                     searchSetting("查评论", "comment-search", "settings.toggle.在已加载评论中查找", "comment-search", null);
                 } else {
+                    searchSetting("转写", "comment-transcript", "settings.option.长按操作", "comment-tools", "未适配“语音转写”");
                     searchSetting("查评论", "comment-search", "settings.option.长按操作", "comment-tools", "未适配“查找评论”");
                 }
                 if (profile == HostAdaptation.PROFILE_413) {
@@ -1711,7 +1712,7 @@ public final class ModuleSettingsReferenceTest {
         assertEquals("global", AiModelSettings.read(store).activeId);
     }
 
-    @Test public void onDouyin413CommentTakeoverIsUnavailableButManualSearchIsEditable() {
+    @Test public void onDouyin413CommentAnalysisUsesEditableModelAndSearchSettings() {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
         try {
             HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
@@ -1720,9 +1721,9 @@ public final class ModuleSettingsReferenceTest {
             option(openCategory("EXTENSION"), "AI 模型设置").performClick();
             View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
             assertTrue(toggle(page, "接管评论 AI 解析").isChecked());
-            assertFalse(toggle(page, "接管评论 AI 解析").isEnabled());
-            assertFalse(option(page, "评论解析模型").isEnabled());
-            assertTrue(containsText(page, "支持抖音 41.0.0"));
+            assertTrue(toggle(page, "接管评论 AI 解析").isEnabled());
+            assertTrue(option(page, "评论解析模型").isEnabled());
+            assertTrue(containsText(page, "DouAi 作品分析窗口"));
             Switch search = toggle(page, "允许 AI 使用抖音搜索");
             assertTrue(search.isEnabled());
             search.setChecked(true);

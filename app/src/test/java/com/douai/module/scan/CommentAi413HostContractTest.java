@@ -41,6 +41,24 @@ public final class CommentAi413HostContractTest {
     private static final String SESSION = "LX/0O6d;";
     private static final String QUERY = "LX/0O5f;";
     private static final String EVENT = "LX/0O6P;";
+    private static final String ARCH =
+            "Lcom/ss/android/ugc/aweme/c2page/common/newarchitecture/context/IC2ArchContext;";
+    private static final String COMPOSER =
+            "Lcom/ss/android/ugc/aweme/c2page/impl/newarchitecture/C2ComposerImpl;";
+    private static final String SEARCH_COMPONENT =
+            "Lcom/ss/android/ugc/aweme/c2page/impl/newarchitecture/ai/component/SearchAIComponent;";
+    private static final String STATUS =
+            "Lcom/ss/android/ugc/aweme/c2page/impl/newarchitecture/ai/component/AiQueryStatusComponent;";
+    private static final String PANEL_STATUS =
+            "Lcom/ss/android/ugc/aweme/c2recommend/commentai/component/CommentAiFragmentStatusControllerComponent;";
+    private static final String PANEL_ADAPTER = "LX/0q2m;";
+    private static final String QUERY_OBSERVER = "LY/AObjectS780S0100000_12;";
+    private static final String SCENES = "LX/0O5N;";
+    private static final String SCENE_LOOKUP = "LX/0Oti;";
+    private static final String FRAGMENT = "Landroidx/fragment/app/Fragment;";
+    private static final String FRAGMENT_ACTIVITY = "Landroidx/fragment/app/FragmentActivity;";
+    private static final String AWEME = "Lcom/ss/android/ugc/aweme/feed/model/Aweme;";
+    private static final String OBJECT = "Ljava/lang/Object;";
     private static final String CONTINUATION = "Lkotlin/coroutines/Continuation;";
     private static final String STRING = "Ljava/lang/String;";
     private static final Map<String, ClassDef> TYPES = new HashMap<>();
@@ -51,10 +69,13 @@ public final class CommentAi413HostContractTest {
         File apk = new File(path);
         Assume.assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
         Map<String, Set<String>> dexTypes = Map.of(
-                "classes5.dex", Set.of(ENTRY, START, BODY, FINISH, MANAGER, SESSION, QUERY, EVENT, "LX/0O8M;", "LX/0O6M;"),
+                "classes5.dex", Set.of(ENTRY, START, BODY, FINISH, MANAGER, SESSION, QUERY, EVENT,
+                        "LX/0O8M;", "LX/0O6M;", SCENES, SCENE_LOOKUP, COMPOSER, STATUS, QUERY_OBSERVER),
                 "classes12.dex", Set.of(TEXT_TYPE),
                 "classes16.dex", Set.of(WRAPPER),
-                "classes21.dex", Set.of(TEXT_RENDERER));
+                "classes19.dex", Set.of(AWEME),
+                "classes21.dex", Set.of(TEXT_RENDERER, PANEL_ADAPTER, PANEL_STATUS),
+                "classes48.dex", Set.of(FRAGMENT));
         try (ZipFile archive = new ZipFile(apk)) {
             for (var dex : dexTypes.entrySet()) {
                 Set<String> wanted = new HashSet<>(dex.getValue());
@@ -107,6 +128,45 @@ public final class CommentAi413HostContractTest {
         assertReference(transport, "Ljava/lang/Object;-><init>()V");
     }
 
+    @Test public void commentPanelDefaultRequestReachesTheVisibleAnalysisHook() {
+        Method panelVisibility = method(PANEL_ADAPTER, "setUserVisibleHint", "V", "Z");
+        assertReference(panelVisibility, FRAGMENT + "->setUserVisibleHint(Z)V");
+        assertReference(panelVisibility, "LX/0q2t;->LIZ:LX/0q2t;");
+        Method attachStatus = method(PANEL_STATUS, "LJJIFFI", "V", "Landroid/view/View;", "Landroid/os/Bundle;");
+        assertReference(attachStatus, "LX/0q2t;");
+        Method defaultRequest = method(PANEL_STATUS, "LJJIIZ", "V", "LX/0q2x;");
+        assertString(defaultRequest, "comment_ai_analysis_first_default");
+        assertReference(defaultRequest, "LX/0O5d;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;"
+                + "ZLX/0O6A;Ljava/lang/String;Ljava/lang/String;I)V");
+        Method attachQuery = method(STATUS, "LJJIFFI", "V", "Landroid/view/View;", "Landroid/os/Bundle;");
+        assertReference(attachQuery, "LX/0O5d;");
+        assertReference(attachQuery, "LX/0O5h;");
+        assertReference(attachQuery, QUERY_OBSERVER + "-><init>(Ljava/lang/Object;I)V");
+        Method queryObserver = method(QUERY_OBSERVER, "invoke$3", OBJECT, QUERY_OBSERVER, OBJECT);
+        assertReference(queryObserver, "LX/0O5d;->LIZIZ:" + STRING);
+        assertReference(queryObserver, "LX/0O5h;->LIZIZ:" + STRING);
+        assertReference(queryObserver, QUERY + "->LIZ:" + STRING);
+        assertReference(queryObserver, SEARCH_COMPONENT + "->LJJIJL()" + MANAGER);
+        assertReference(queryObserver, MANAGER + "->LIZIZ(" + QUERY + ")V");
+    }
+
+    @Test public void analysisRequestUsesTheCurrentComposerSceneWorkAndFragment() {
+        assertField(MANAGER, "LIZIZ", ARCH);
+        assertField(QUERY, "LIZ", STRING);
+        assertString(method(SCENES, "<clinit>", "V"), "comment_ai_analysis");
+        Method scene = method(SCENE_LOOKUP, "LIZ", STRING, ARCH);
+        assertReference(scene, COMPOSER + "->d:" + SCENES);
+        assertReference(scene, SCENES + "->LIZIZ()" + STRING);
+        method(COMPOSER, "LIZJ", OBJECT, "Ljava/lang/Class;");
+        method(COMPOSER, "LJIIL", FRAGMENT);
+        method(AWEME, "getAid", STRING);
+        method(FRAGMENT, "getActivity", FRAGMENT_ACTIVITY);
+        method(FRAGMENT, "getView", "Landroid/view/View;");
+        method(FRAGMENT, "isResumed", "Z");
+        method(FRAGMENT, "getParentFragment", FRAGMENT);
+        assertReference(method(PANEL_ADAPTER, "getFragment", FRAGMENT), COMPOSER + "->LJIIL()" + FRAGMENT);
+    }
+
     @Test public void originalRetainsTheTextCardAndDataTypeIds() {
         assertString(method(TEXT_TYPE, "getType", STRING), "999670");
         assertString(method(TEXT_RENDERER, "getCardType", STRING), "737614");
@@ -118,6 +178,13 @@ public final class CommentAi413HostContractTest {
                     && method.getParameterTypes().equals(Arrays.asList(args))) return method;
         }
         throw new AssertionError("Missing method " + owner + name + Arrays.toString(args));
+    }
+
+    private static void assertField(String owner, String name, String type) {
+        for (var field : TYPES.get(owner).getFields()) {
+            if (name.equals(field.getName()) && type.equals(field.getType())) return;
+        }
+        fail("Missing field " + owner + "->" + name + ":" + type);
     }
 
     private static Iterable<Reference> references(Method method) {
