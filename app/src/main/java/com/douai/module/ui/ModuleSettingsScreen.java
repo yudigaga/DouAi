@@ -46,7 +46,6 @@ import com.douai.module.config.ThirdPartyDownloadSettings;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.feature.AuthorSpeedRules;
 import com.douai.module.feature.CommentAiAnalysisHook;
-import com.douai.module.feature.CommentAi413Hook;
 import com.douai.module.feature.FeedFilterPolicy;
 import com.douai.module.feature.FeedFilterPreview;
 import com.douai.module.feature.FeedGestureToolsHook;
@@ -1627,11 +1626,8 @@ public final class ModuleSettingsScreen {
         addOption("添加模型配置", "", null, true, this::showAiPresetPicker);
         addOption("测试当前配置", "", null, true, () -> showAiChat(null));
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        boolean inlineAnalysis = CommentAi413Hook.supports(profile);
-        boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile)
-                || inlineAnalysis;
-        String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0 和 41.3.0");
-        if (inlineAnalysis) commentSummary += "。41.3.0 在抖音评论 AI 页显示回复";
+        boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile);
+        String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0");
         addSwitch("接管评论 AI 解析", commentSummary, repository.getBoolean(CommentAiSettings.TAKEOVER, false),
                 commentSupported, value -> {
                     if (commentSupported) repository.putBoolean(CommentAiSettings.TAKEOVER, value);

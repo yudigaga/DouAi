@@ -150,9 +150,9 @@ public final class LiquidGlassCommentsHostContractTest {
         return false;
     }
 
-    record Node(String tag, int parent, int background) { }
+    private record Node(String tag, int parent, int background) { }
 
-    static Map<Integer, Node> layout(ZipFile apk, String path) throws Exception {
+    private static Map<Integer, Node> layout(ZipFile apk, String path) throws Exception {
         var entry = apk.getEntry(path);
         assertNotNull(path, entry);
         ByteBuffer xml;

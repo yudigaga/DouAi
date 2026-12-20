@@ -44,7 +44,6 @@ import com.douai.module.config.LocalOptions;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.CommentAiSettings;
 import com.douai.module.feature.CommentAiAnalysisHook;
-import com.douai.module.feature.CommentAi413Hook;
 import com.douai.module.feature.DouyinSearch;
 import com.douai.module.feature.HostDouyinSearch;
 import com.douai.module.feature.HostBehaviorHooks;
@@ -145,7 +144,6 @@ public final class DouAiModule extends XposedModule {
     private volatile RecallHighlightHook recallHighlightHook;
     private volatile FeedGestureToolsHook feedGestureToolsHook;
     private volatile CommentAiAnalysisHook commentAiAnalysisHook;
-    private volatile CommentAi413Hook commentAi413Hook;
     private volatile DouyinSearch manualAiSearch;
     private volatile boolean manualAiSearchResolved;
     private volatile String commentAiAnalysisFailure;
@@ -928,9 +926,6 @@ public final class DouAiModule extends XposedModule {
         addConfiguration(nodes, "video_quality", quality, initial || changes.affects(Feature.VIDEO_QUALITY), true, true, s -> quality.setOptions(s.options));
         CommentAiAnalysisHook ai = commentAiAnalysisHook;
         nodes.add(configurationBinding("manual_ai", ai, initial || changes.affects(Feature.MANUAL_AI), s -> ai.prepareOptions(s.options)));
-        CommentAi413Hook ai413 = commentAi413Hook;
-        nodes.add(configurationBinding("comment_ai_413", ai413, initial || changes.affects(Feature.MANUAL_AI),
-                s -> ai413.prepareOptions(s.options)));
         PlaybackBehaviorHooks playback = playbackBehaviorHooks;
         addConfiguration(nodes, "playback", playback, initial || changes.affects(Feature.PLAYBACK), true, true, s -> playback.setOptions(s.options));
         ProfileSpoofHook spoof = profileSpoofHook;
@@ -1421,13 +1416,6 @@ public final class DouAiModule extends XposedModule {
         if (targetContext != null) installAdditionalHooks();
     }
 
-    private AiModelSettings commentAnalysisModels() {
-        LocalOptions snapshot = localOptions;
-        AiModelSettings models = AiModelSettings.read(snapshot);
-        String selected = snapshot.text(CommentAiSettings.MODEL_ID, "");
-        return selected.isEmpty() ? models : models.activate(selected);
-    }
-
     private void installAdditionalHooks() {
         ensureLiquidGlassController(targetContext);
         if (downloadActionHook != null && desiredConfigurationSnapshot == null) {
@@ -1455,23 +1443,17 @@ public final class DouAiModule extends XposedModule {
             if (commentAiAnalysisHook == null) {
                 try {
                     commentAiAnalysisHook = CommentAiAnalysisHook.install(hookFramework(), hostClassLoader,
-                            targetContext, localOptions, this::commentAnalysisModels, manualAiSearch,
-                            message -> moduleLog(3, TAG, message));
+                            targetContext, localOptions, () -> {
+                                LocalOptions snapshot = localOptions;
+                                AiModelSettings models = AiModelSettings.read(snapshot);
+                                String selected = snapshot.text(CommentAiSettings.MODEL_ID, "");
+                                return selected.isEmpty() ? models : models.activate(selected);
+                            }, manualAiSearch, message -> moduleLog(3, TAG, message));
                     commentAiAnalysisFailure = null;
                 } catch (Exception | LinkageError unavailable) {
                     commentAiAnalysisFailure = HostAdaptationDiagnostics.installationFailure(unavailable);
                     DouAiLog.failure("comment_ai", "installation", unavailable);
                 }
-            }
-        }
-        if (CommentAi413Hook.supports(HostAdaptation.currentProfile()) && commentAi413Hook == null) {
-            try {
-                commentAi413Hook = CommentAi413Hook.install(hookFramework(), hostClassLoader,
-                        localOptions, this::commentAnalysisModels, manualAiSearch, message -> moduleLog(3, TAG, message));
-                commentAiAnalysisFailure = null;
-            } catch (Exception | LinkageError unavailable) {
-                commentAiAnalysisFailure = HostAdaptationDiagnostics.installationFailure(unavailable);
-                DouAiLog.failure("comment_ai", "installation", unavailable);
             }
         }
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
@@ -1716,9 +1698,7 @@ public final class DouAiModule extends XposedModule {
     private Bundle diagnosticsSnapshot() {
         Bundle snapshot = new Bundle(scanDiagnostics);
         writeConfigurationDiagnostics(snapshot);
-        snapshot.putBoolean("feature.comment_ai.installed",
-                commentAiAnalysisHook != null && commentAiAnalysisHook.isActive()
-                        || commentAi413Hook != null && commentAi413Hook.isActive());
+        snapshot.putBoolean("feature.comment_ai.installed", commentAiAnalysisHook != null && commentAiAnalysisHook.isActive());
         boolean sidebarGestureInstalled = homeSidebarGestureHook != null && homeSidebarGestureHook.isActive();
         boolean sidebarShortcutsInstalled = homeSidebarModuleHook != null && homeSidebarModuleHook.isActive();
         snapshot.putBoolean("feature.home_sidebar.gesture_installed", sidebarGestureInstalled);
