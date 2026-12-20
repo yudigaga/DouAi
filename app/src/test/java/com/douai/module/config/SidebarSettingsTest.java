@@ -20,14 +20,14 @@ public final class SidebarSettingsTest {
         assertEquals("*",ConfigurationCatalog.settings().get("home_sidebar_common_items").defaultValue);
     }
 
-    @Test public void douyin413KeepsPlaybackActionsIndependentOfUnsupportedCommentAndBudgetActions() {
+    @Test public void douyin413ShowsPlaybackAndCommentSearchWhileHidingUnadaptedActions() {
         HostAdaptation.Profile original = HostAdaptation.currentProfile();
         try {
             HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
             LocalOptions options = new LocalOptions(Map.of(SidebarSettings.ITEMS,
                     "module,bookmark_add,bookmark_list,loop_a,loop_b,loop_cancel,resume_settings,author_speed,author_speed_rules,comment_search,comment_bookmarks,stop_budget"));
             assertEquals(List.of("module", "bookmark_add", "bookmark_list", "loop_a", "loop_b", "loop_cancel",
-                    "resume_settings", "author_speed", "author_speed_rules"),
+                    "resume_settings", "author_speed", "author_speed_rules", "comment_search"),
                     SidebarSettings.selected(options).stream().map(e -> e.id).toList());
         } finally {
             HostAdaptation.setCurrentProfile(original);
