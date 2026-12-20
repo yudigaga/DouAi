@@ -11,10 +11,10 @@ import com.douai.module.BuildConfig;
 import java.util.Locale;
 
 /** Looks up module strings without applying module resource IDs to Douyin's resource table. */
-final class ModuleUiStrings {
+public final class ModuleUiStrings {
     private ModuleUiStrings() { }
 
-    static String get(Context context, @StringRes int id, String fallback, Object... args) {
+    public static String get(Context context, @StringRes int id, String fallback, Object... args) {
         try {
             Resources resources = context.getResources();
             if (!isModuleResource(resources, id)) {

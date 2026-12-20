@@ -17,12 +17,14 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.douai.module.R;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.CommentAiSettings;
 import com.douai.module.config.ConfigurationApplyAction;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.scan.HostAdaptation;
+import com.douai.module.ui.ModuleUiStrings;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 
 import io.github.libxposed.api.XposedInterface;
@@ -201,7 +203,7 @@ public final class CommentAi413Hook implements AutoCloseable {
         removeEntry(wrapper);
         Button button = new Button(root.getContext());
         button.setTag("comment.ai.413.open");
-        button.setText("用 DouAi 分析作品");
+        button.setText(ModuleUiStrings.get(root.getContext(), R.string.comment_ai_work_entry, "用 DouAi 分析作品"));
         button.setAllCaps(false);
         button.setVisibility(View.GONE);
         int height = Math.round(48 * root.getResources().getDisplayMetrics().density);
@@ -222,7 +224,8 @@ public final class CommentAi413Hook implements AutoCloseable {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             DouAiLog.event("comment_ai", "prepare", "panel_or_model_unavailable", "profile=41.3.0");
         }
-        Toast.makeText(root.getContext(), "作品或模型未就绪", Toast.LENGTH_SHORT).show();
+        Toast.makeText(root.getContext(), ModuleUiStrings.get(root.getContext(),
+                R.string.comment_ai_work_unavailable, "作品或模型未就绪"), Toast.LENGTH_SHORT).show();
     }
 
     private void removeEntry(Object wrapper) {
@@ -385,7 +388,8 @@ public final class CommentAi413Hook implements AutoCloseable {
             int inset = Math.round(16 * activity.getResources().getDisplayMetrics().density);
             content.setPadding(inset, 0, inset, inset);
             status = new TextView(activity);
-            status.setText(models.selected().name + " · 当前作品");
+            status.setText(ModuleUiStrings.get(activity, R.string.comment_ai_work_status,
+                    "%1$s · 当前作品", models.selected().name));
             content.addView(status);
             ScrollView scroll = new ScrollView(activity);
             answer = new TextView(activity);
@@ -399,7 +403,7 @@ public final class CommentAi413Hook implements AutoCloseable {
             resultButton.setOnClickListener(button -> showResults());
             content.addView(resultButton);
             input = new EditText(activity);
-            input.setHint("询问当前作品");
+            input.setHint(ModuleUiStrings.get(activity, R.string.comment_ai_work_prompt_hint, "询问当前作品"));
             input.setTag("comment.ai.413.question");
             input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
             input.setMaxLines(3);
@@ -409,8 +413,12 @@ public final class CommentAi413Hook implements AutoCloseable {
             int maxHeight = Math.round(440 * activity.getResources().getDisplayMetrics().density);
             frame.addView(content, new LinearLayout.LayoutParams(-1,
                     Math.min(maxHeight, activity.getResources().getDisplayMetrics().heightPixels * 3 / 5)));
-            dialog = new MiuixDialogBuilder(activity, true).setTitle("DouAi 作品分析").setView(frame)
-                    .setPositiveButton("发送", null).setNegativeButton("关闭", null).create();
+            dialog = new MiuixDialogBuilder(activity, true)
+                    .setTitle(ModuleUiStrings.get(activity, R.string.comment_ai_work_title, "DouAi 作品分析"))
+                    .setView(frame)
+                    .setPositiveButton(ModuleUiStrings.get(activity, R.string.comment_ai_work_send, "发送"), null)
+                    .setNegativeButton(ModuleUiStrings.get(activity, R.string.comment_ai_work_close, "关闭"), null)
+                    .create();
             dialog.setOnDismissListener(ignored -> {
                 if (session == this) CommentAi413Hook.this.dismiss();
             });
@@ -452,7 +460,8 @@ public final class CommentAi413Hook implements AutoCloseable {
             answer.setText("");
             results = Collections.emptyList();
             resultButton.setVisibility(View.GONE);
-            status.setText("正在分析 · " + models.selected().name);
+            status.setText(ModuleUiStrings.get(activity, R.string.comment_ai_work_loading,
+                    "正在分析 · %1$s", models.selected().name));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
             input.setText("");
             Round next = new Round();
@@ -508,11 +517,14 @@ public final class CommentAi413Hook implements AutoCloseable {
                 answer.setText(result);
                 results = next.results.snapshot();
                 if (!results.isEmpty()) {
-                    resultButton.setText("查看相关视频（" + results.size() + "）");
+                    resultButton.setText(ModuleUiStrings.get(activity, R.string.comment_ai_work_videos_count,
+                            "查看相关视频（%1$d）", results.size()));
                     resultButton.setVisibility(View.VISIBLE);
                 }
             }
-            status.setText(result == null ? "分析失败，可以重新提问" : "分析完成 · " + models.selected().name);
+            status.setText(result == null
+                    ? ModuleUiStrings.get(activity, R.string.comment_ai_work_error, "分析失败，可以重新提问")
+                    : ModuleUiStrings.get(activity, R.string.comment_ai_work_done, "分析完成 · %1$s", models.selected().name));
             round = null;
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
         }
@@ -523,19 +535,23 @@ public final class CommentAi413Hook implements AutoCloseable {
             String[] titles = new String[displayed.size()];
             for (int index = 0; index < titles.length; index++) {
                 DouyinSearch.Item item = displayed.get(index);
-                String title = item.title.isEmpty() ? "抖音作品" : item.title;
+                String title = item.title.isEmpty()
+                        ? ModuleUiStrings.get(activity, R.string.comment_ai_work_video, "抖音作品") : item.title;
                 titles[index] = item.authorName.isEmpty() ? title : title + " · " + item.authorName;
             }
-            resultList = new MiuixDialogBuilder(activity, true).setTitle("相关视频")
+            resultList = new MiuixDialogBuilder(activity, true)
+                    .setTitle(ModuleUiStrings.get(activity, R.string.comment_ai_work_videos, "相关视频"))
                     .setItems(titles, (selection, which) -> {
                         if (!ownsView() || displayed != results) return;
                         try {
                             PlaybackBookmarks.route(activity, displayed.get(which).awemeId);
                             CommentAi413Hook.this.dismiss();
                         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-                            Toast.makeText(activity, "暂时无法打开该作品", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(activity, ModuleUiStrings.get(activity, R.string.comment_ai_work_video_unavailable,
+                                    "暂时无法打开该作品"), Toast.LENGTH_SHORT).show();
                         }
-                    }).setNegativeButton("关闭", null).show();
+                    }).setNegativeButton(ModuleUiStrings.get(activity, R.string.comment_ai_work_close, "关闭"), null)
+                    .show();
         }
 
         void dismiss() {
