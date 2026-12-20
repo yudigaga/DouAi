@@ -26,8 +26,8 @@ public final class SidebarSettingsTest {
             HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
             LocalOptions options = new LocalOptions(Map.of(SidebarSettings.ITEMS,
                     "module,bookmark_add,bookmark_list,loop_a,loop_b,loop_cancel,resume_settings,author_speed,author_speed_rules,comment_search,comment_bookmarks,stop_budget"));
-            assertEquals(List.of("module", "bookmark_add", "bookmark_list", "loop_a", "loop_b", "loop_cancel",
-                    "resume_settings", "author_speed", "author_speed_rules", "comment_search"),
+            assertEquals(List.of("module", "bookmark_add", "comment_search", "bookmark_list",
+                    "loop_a", "loop_b", "loop_cancel", "resume_settings", "author_speed", "author_speed_rules"),
                     SidebarSettings.selected(options).stream().map(e -> e.id).toList());
         } finally {
             HostAdaptation.setCurrentProfile(original);
