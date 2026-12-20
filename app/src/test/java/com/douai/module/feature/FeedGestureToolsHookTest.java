@@ -512,7 +512,7 @@ public final class FeedGestureToolsHookTest {
                 server.enqueue(new okhttp3.mockwebserver.MockResponse().setResponseCode(503));
                 clickSaveFromGestureMenu(f);
                 assertEquals("/parse", server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS).getRequestUrl().encodedPath());
-                awaitDownloadToast("第三方下载失败");
+                awaitDownloadToast("网络连接失败，可重试");
                 assertEquals(3, server.getRequestCount());
                 android.app.DownloadManager manager = (android.app.DownloadManager)
                         f.activity.getSystemService(Context.DOWNLOAD_SERVICE);

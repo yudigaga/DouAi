@@ -141,8 +141,11 @@ public final class LocalMediaStorageTest {
 
             if (cancel) assertThrows(CancellationException.class, () -> MediaStoreDownloader.downloadTemporary(
                     "https://media.test/image.jpg", target, transfer));
-            else assertThrows(IllegalStateException.class, () -> MediaStoreDownloader.downloadTemporary(
-                    "https://media.test/image.jpg", target, transfer));
+            else {
+                java.io.IOException failure = assertThrows(java.io.IOException.class,
+                        () -> MediaStoreDownloader.downloadTemporary("https://media.test/image.jpg", target, transfer));
+                assertEquals(DownloadFailure.INCOMPLETE, DownloadFailure.classify(failure));
+            }
 
             assertFalse(target.exists());
             assertTrue(response.disconnected);
