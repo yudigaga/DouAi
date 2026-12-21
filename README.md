@@ -16,11 +16,11 @@
 
 DouAi 是面向抖音的增强模块，作者 **yudigaga**，使用 libxposed API 102。
 
-当前正式版：**0.3.29 / 231**。
+当前正式版：**0.4.2 / 235**。
 
-[下载 APK](https://github.com/yudigaga/DouAi/releases/download/v0.3.29/DouAi-0.3.29-release.apk) · [LSPosed 下载](https://github.com/Xposed-Modules-Repo/io.github.yudigaga.douai/releases/download/231-0.3.29/DouAi-0.3.29-release.apk)
+[下载 APK](https://github.com/yudigaga/DouAi/releases/download/v0.4.2/DouAi-0.4.2-235-release.apk) · [LSPosed 下载](https://github.com/Xposed-Modules-Repo/io.github.yudigaga.douai/releases/download/235-0.4.2/DouAi-0.4.2-235-release.apk)
 
-本版改进设置搜索与前置设置定位，减少播放、液态玻璃、评论区 AI 和自动回复的重复处理。详见 [0.3.29 发布记录](https://github.com/yudigaga/DouAi/releases/tag/v0.3.29)。
+本版完善抖音 41.3.0 的评论查找、播放和字幕工具，评论区作品分析沿用抖音原有页面和模型。详见 [0.4.2 发布记录](https://github.com/yudigaga/DouAi/releases/tag/v0.4.2)。
 
 ## 核心功能
 
