@@ -38,7 +38,7 @@ public final class AuthorSpeedRules {
  private static String uid(){return PlaybackBookmarks.account();}
  private static boolean alive(Activity a){return a!=null&&!a.isFinishing()&&!a.isDestroyed();}
  public static boolean supports(HostAdaptation.Profile profile){
-  return profile==HostAdaptation.PROFILE_410||profile==HostAdaptation.PROFILE_413;
+  return profile==HostAdaptation.PROFILE_410||HostAdaptation.is413Or417(profile);
  }
  private static boolean eligible(Activity a){return alive(a)&&supports(HostAdaptation.currentProfile())&&PlaybackBookmarkStore.id(uid());}
  private static void toast(Activity a,String t){if(alive(a))Toast.makeText(a,t,Toast.LENGTH_SHORT).show();}

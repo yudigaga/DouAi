@@ -2,8 +2,11 @@ package com.douai.module.feature;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.TextView;
 
 import com.douai.module.config.AutomationHistoryStore;
@@ -527,6 +530,114 @@ public final class AutomationDispatcherTest {
         advance(2);
         assertNull(preparing.getParent());
         assertEquals(0, sends.get());
+    }
+
+    @Test public void commentReplyFollowsStackedHostDialogsAndReturnsToActivityWithoutRestartingPreview() {
+        Map<String, Object> values = base(true, true);
+        values.put(LocalOptions.COMMENT_REPLY_ENABLED, true);
+        dispatcher.setOptions(new LocalOptions(values));
+        AutomationHistoryStore.Entry entry = commentReplyPreparation("stacked-dialogs");
+        dispatcher.trackReply(entry, "waiting", () -> true, () -> { });
+        CommentRingView ring = replyRing();
+        assertNotNull(ring);
+        Dialog first = new Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
+        Dialog second = new Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
+        try {
+            first.show();
+            advance(1);
+            assertSame(first.getWindow().getDecorView(), ring.getParent());
+            assertNull(replyRing());
+            second.show();
+            advance(1);
+            assertSame(second.getWindow().getDecorView(), ring.getParent());
+            dispatcher.trackReply(entry, "speech", () -> true, () -> { });
+            assertEquals("speech", ring.getPhase());
+            dispatcher.prepare(entry, () -> true, done -> {
+                sends.incrementAndGet();
+                done.accept("sent");
+            }, ignored -> { });
+            assertEquals("preview", ring.getPhase());
+            android.os.Handler previousWindow = ring.getHandler();
+            Runnable maintenance = (Runnable) HostTargets.read(HostTargets.read(dispatcher, "replyRing"), "maintenance");
+            assertTrue(previousWindow.hasCallbacks(maintenance));
+            second.dismiss();
+            ShadowLooper.idleMainLooper();
+            assertFalse(previousWindow.hasCallbacks(maintenance));
+            advance(1);
+            assertSame(first.getWindow().getDecorView(), ring.getParent());
+            first.dismiss();
+            advance(1);
+            assertSame(ring, replyRing());
+            worker.runAll();
+            assertEquals(0, sends.get());
+            advance(1);
+            worker.runAll();
+            assertEquals(1, sends.get());
+            assertNull(ring.getParent());
+        } finally {
+            second.dismiss();
+            first.dismiss();
+        }
+    }
+
+    @Test public void commentReplyNeverAttachesToForeignOrNonInteractiveWindowsAndRespectsTipSwitch() {
+        Map<String, Object> values = base(true, true);
+        values.put(LocalOptions.COMMENT_REPLY_ENABLED, true);
+        Activity other = Robolectric.buildActivity(Activity.class).setup().get();
+        dispatcher.onActivityResumed(activity);
+        dispatcher.setOptions(new LocalOptions(values));
+        Dialog unrelated = new Dialog(other, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
+        Dialog disabled = new Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
+        disabled.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        Dialog full = new Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
+        try {
+            unrelated.show();
+            disabled.show();
+            advance(1);
+            dispatcher.trackReply(commentReplyPreparation("owner"), "media", () -> true, () -> { });
+            CommentRingView ring = replyRing();
+            assertNotNull(ring);
+            full.show();
+            advance(1);
+            assertSame(full.getWindow().getDecorView(), ring.getParent());
+            dispatcher.onActivityPaused(activity);
+            advance(1);
+            assertNull(ring.getParent());
+            dispatcher.onActivityResumed(other);
+            advance(1);
+            assertSame(unrelated.getWindow().getDecorView(), ring.getParent());
+            values.put("reply_tip", false);
+            dispatcher.setOptions(new LocalOptions(values));
+            advance(1);
+            assertNull(ring.getParent());
+        } finally {
+            full.dismiss();
+            disabled.dismiss();
+            unrelated.dismiss();
+            other.finish();
+        }
+    }
+
+    @Test public void commentReplyRecoversAfterHostCoversTheDecorWithAnElevatedLayer() {
+        Map<String, Object> values = base(true, true);
+        values.put(LocalOptions.COMMENT_REPLY_ENABLED, true);
+        dispatcher.setOptions(new LocalOptions(values));
+        dispatcher.trackReply(commentReplyPreparation("elevated"), "generating", () -> true, () -> { });
+        CommentRingView ring = replyRing();
+        ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+        View cover = new View(activity);
+        cover.setBackgroundColor(android.graphics.Color.BLACK);
+        cover.setElevation(32);
+        decor.addView(cover, -1, -1);
+        advance(1);
+        assertSame(ring, replyRing());
+        assertTrue("Reply ring should not be covered by a raised host view", ring.getZ() >= cover.getZ());
+        assertSame(ring, decor.getChildAt(decor.getChildCount() - 1));
+        decor.removeView(cover);
+        ring.setAlpha(0);
+        advance(1);
+        assertTrue(ring.getAlpha() > 0);
+        assertEquals(0f, ring.getTranslationZ(), 0f);
     }
 
     @Test public void commentPreparationDoesNotTakeAReadySlotAndFullPreviewStillDefersItsClaim() {

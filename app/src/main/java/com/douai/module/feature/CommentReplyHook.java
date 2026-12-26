@@ -43,6 +43,9 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         default long scannedThrough() { return 0; }
         default long watermarkCeiling() { return Long.MAX_VALUE; }
         List<CommentReplyEvent> scan(long account, long since, BooleanSupplier valid) throws Exception;
+        default List<CommentReplyEvent> poll(long account, long since, BooleanSupplier valid) throws Exception {
+            return scan(account, since, valid);
+        }
         @Override default void close() { }
     }
     interface Sender extends AutoCloseable {
@@ -79,9 +82,10 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         Generated(String text, String model) { this.text = text; this.model = model; }
     }
     private static final String KIND = "comment_reply";
-    private static final long POLL_MILLIS = 60_000;
+    static final long POLL_MILLIS = 15_000;
+    private static final long RECHECK_MILLIS = 5_000;
     private static final int MAX_PENDING = 12;
-    private static final int MAX_THREAD_REPLIES = 3;
+    private static final int MAX_PARENT_REPLIES = 3;
     private final Application application;
     private final AutomationDispatcher dispatcher;
     private final Source source;
@@ -103,7 +107,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     private final Object stateLock = new Object();
     private Task activeGeneratingTask;
     private final AtomicLong generation = new AtomicLong();
-    private boolean scanQueued, scanPending;
+    private boolean scanQueued, scanPending, signalQueued, verifyDelivery;
     private final Map<String, Task> tasks = new ConcurrentHashMap<>();
     private volatile LocalOptions options;
     private volatile boolean foreground, closed;
@@ -112,10 +116,11 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     private volatile WeakReference<Activity> resumed = new WeakReference<>(null);
     private volatile String diagnostic = "未启用";
     private final Runnable scanSignal = this::requestScan;
+    private final Runnable deliveryRecheck = this::requestScan;
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!enabled() || !foregroundSession) return;
-            requestScan();
+            requestScan(true);
             main.postDelayed(this, account() > 0 ? POLL_MILLIS : 5_000);
         }
     };
@@ -175,6 +180,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 @Override public long scannedThrough() { return captured.scannedThrough(); }
                 @Override public long watermarkCeiling() { return captured.scannedThrough(); }
                 @Override public List<CommentReplyEvent> scan(long account, long since, BooleanSupplier valid) throws Exception { return captured.scan(account, since, valid); }
+                @Override public List<CommentReplyEvent> poll(long account, long since, BooleanSupplier valid) throws Exception { return captured.scan(account, since, valid, true); }
                 @Override public void close() { captured.close(); }
             };
             Sender sender = new Sender() {
@@ -203,6 +209,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             };
             installed[0] = new CommentReplyHook(context, options, dispatcher, source, sender, new SharedReplyGenerator(log),
                     account, newWorker("DouAi-comment-reply-scan"), newWorker("DouAi-comment-reply-generate"), log);
+            inbox.bindReplies(installed[0].ledger, new AutomationHistoryStore(context), () -> installed[0].options);
             return installed[0];
         } catch (Exception failure) {
             if (inbox != null) inbox.close();
@@ -312,17 +319,28 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     void signal() {
         synchronized (stateLock) {
             if (!enabled() || !foregroundSession) return;
-            main.removeCallbacks(scanSignal);
-            // The inbox may already have read its last page when a new notice arrives.
-            scanPending = scanQueued || !foreground;
-            if (!scanPending) main.postDelayed(scanSignal, 1_000);
+            verifyDelivery = true;
+            scheduleScan();
         }
     }
 
-    private void finishScan(long epoch) {
+    private void scheduleScan() {
+        synchronized (stateLock) {
+            if (!enabled() || !foregroundSession) return;
+            if (scanQueued || !foreground) { scanPending = true; return; }
+            // Keep the first deadline even if more notifications arrive within the second.
+            if (!signalQueued) signalQueued = main.postDelayed(scanSignal, 1_000);
+        }
+    }
+
+    private void finishScan(long epoch, boolean recheck) {
         synchronized (stateLock) {
             scanQueued = false;
-            if (scanPending || generation.get() != epoch) signal();
+            if (scanPending || generation.get() != epoch) scheduleScan();
+            else if (recheck && enabled() && foregroundSession) {
+                // A push or cold resume can precede the updated inbox by several seconds.
+                main.postDelayed(deliveryRecheck, RECHECK_MILLIS);
+            }
         }
     }
 
@@ -334,8 +352,16 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     }
 
     void requestScan() {
+        requestScan(false);
+    }
+
+    private void requestScan(boolean periodic) {
+        synchronized (stateLock) {
+            main.removeCallbacks(scanSignal);
+            signalQueued = false;
+        }
         if (!enabled() || !foreground) {
-            signal();
+            scheduleScan();
             DouAiLog.event("auto_comment_reply", "scan_eligibility", "disabled_or_background", "enabled=" + enabled() + ";foreground=" + foreground);
             return;
         }
@@ -347,14 +373,18 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         long account = account();
         if (account <= 0) { DouAiLog.event("auto_comment_reply", "scan_eligibility", "account_unavailable", "ready=false"); diagnostic = "等待登录"; return; }
         long epoch;
+        boolean verify;
         synchronized (stateLock) {
             if (sessionAccount != account) {
                 invalidate();
                 sessionAccount = account;
+                verifyDelivery = true;
             }
             if (scanQueued) { scanPending = true; return; }
             // A poll that wins the debounce race already covers earlier notifications.
-            main.removeCallbacks(scanSignal);
+            main.removeCallbacks(deliveryRecheck);
+            verify = verifyDelivery;
+            verifyDelivery = false;
             scanQueued = true;
             scanPending = false;
             epoch = generation.get();
@@ -391,7 +421,9 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                     long since = Math.max(ledger.baseline(account), ledger.watermark(account) - 300);
                     scanTrace.stage("inbox_scan", "watermark_ref=" + DouAiLog.reference(Long.toString(since)));
                     final long scanSince = since;
-                    List<CommentReplyEvent> events = scanTrace.call(() -> source.scan(account, scanSince, () -> scanValid(account, epoch)));
+                    BooleanSupplier stillCurrent = () -> scanValid(account, epoch);
+                    List<CommentReplyEvent> events = scanTrace.call(() -> periodic && !verify
+                            ? source.poll(account, scanSince, stillCurrent) : source.scan(account, scanSince, stillCurrent));
                     scanTrace.stage("inbox_scan_ready", "events=" + events.size());
                     if (!scanValid(account, epoch)) return;
                     long newest = Math.max(ledger.watermark(account), source.scannedThrough());
@@ -406,8 +438,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                                 || !AutomationReplyMedia.hasCommentImages(event.targetComment))) continue;
                         String identity = account + ":" + event.incomingId;
                         if (tasks.containsKey(identity)) { deferred = true; continue; }
-                        int threadLimit = MAX_THREAD_REPLIES;
-                        if (index.threadExhausted(event.rootId, threadLimit)) { DouAiLog.event("auto_comment_reply", "eligibility", "thread_limit", "limit=" + threadLimit); continue; }
+                        if (index.threadExhausted(event.parentId, MAX_PARENT_REPLIES)) { DouAiLog.event("auto_comment_reply", "eligibility", "parent_limit", "limit=" + MAX_PARENT_REPLIES); continue; }
                         String blockingStatus = index.blockingStatus(event.incomingId);
                         if (blockingStatus != null) {
                             DouAiLog.event("auto_comment_reply", "eligibility", "ledger_duplicate_or_not_retryable",
@@ -420,7 +451,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                             continue;
                         }
                         Task task = new Task(account, epoch, identity, event);
-                        if (!ledger.claim(account, event.incomingId, event.rootId, threadLimit, task.id)) {
+                        if (!ledger.claim(account, event.incomingId, event.parentId, MAX_PARENT_REPLIES, task.id)) {
                             task.trace.finish(DouAiLog.Outcome.SKIPPED, "durable_claim_rejected", "native_invoked=false");
                             deferred = true;
                             continue;
@@ -458,10 +489,10 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                     }
                 } finally {
                     if (!completed) scanTrace.finish(DouAiLog.Outcome.CANCELLED, "scan_invalidated", "stage=" + stage + ";admitted=" + admitted);
-                    finishScan(epoch);
+                    finishScan(epoch, verify && admitted == 0 && !"baseline".equals(stage));
                 }
             });
-        } catch (RejectedExecutionException failure) { finishScan(epoch); }
+        } catch (RejectedExecutionException failure) { finishScan(epoch, verify); }
     }
 
     /** Log classification only: callers retain the existing retry, ledger and scheduling decisions. */
@@ -527,7 +558,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 fail(task, "当前抖音版本的评论自动回复仅支持文字");
                 return;
             }
-            if ("ai".equals(task.settings.text("reply_mode", "fixed"))) {
+            boolean aiReply = "ai".equals(task.settings.text("reply_mode", "fixed"));
+            if (aiReply) {
                 task.stage = "media";
                 preparation(task, "media");
             task.trace.stage("media", "submitted=" + task.submitted + ";generated_chars=" + task.generatedChars);
@@ -557,15 +589,24 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 return;
             }
             task.generated = true;
-            if (generated.text.length() > 1000) throw new IllegalArgumentException("Comment reply output is too long");
+            boolean voice = task.settings.enabled(LocalOptions.REPLY_VOICE);
+            if (!(voice && aiReply) && generated.text.length() > 1000) {
+                throw new IllegalArgumentException("Comment reply output is too long");
+            }
             task.text = generated.text.trim();
             task.model = generated.model == null ? "" : generated.model;
             safeLog("Comment reply generated: chars=" + task.generatedChars);
-            if (task.settings.enabled(LocalOptions.REPLY_VOICE)) {
+            if (voice) {
                 task.stage = "speech";
+                String spoken = aiReply ? AiSpeechText.clean(task.text) : task.text;
+                if (spoken.isEmpty()) {
+                    task.trace.stage("speech_skipped", "reason=no_spoken_text");
+                    complete(task, "cancelled");
+                    return;
+                }
                 preparation(task, "speech");
-            task.trace.stage("speech", "submitted=" + task.submitted + ";generated_chars=" + task.generatedChars);
-                SpeechPreparation.Audio audio = speechPreparer.prepare(application, task.text, task.settings, Long.MAX_VALUE, () -> valid(task));
+                task.trace.stage("speech", "submitted=" + task.submitted + ";generated_chars=" + task.generatedChars);
+                SpeechPreparation.Audio audio = speechPreparer.prepare(application, spoken, task.settings, Long.MAX_VALUE, () -> valid(task));
                 task.audio = audio;
                 if (!valid(task)) { audio.delete(); complete(task, "cancelled"); return; }
             }
@@ -667,7 +708,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 || "cancelled".equals(status) && task.deferCancellation;
         if (defer && task.persistedSubmission && !task.submitted) ledger.deferBeforeInvocation(task.account, task.event.incomingId, task.id);
         else if (defer) ledger.defer(task.account, task.event.incomingId, task.id);
-        else ledger.finish(task.account, task.event.incomingId, "submitted".equals(status) ? "unknown" : status, task.id);
+        else ledger.finish(task.account, task.event.incomingId, "submitted".equals(status) ? "unknown" : status,
+                task.id, task.event.aid, task.event.rootId, task.submitted ? task.publishedCommentId : "");
     }
 
     private boolean shouldDeferCancellation(Task task) {
@@ -746,8 +788,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             if (task.audio != null && !task.submitted) task.audio.delete();
             if ("failed".equals(status) && task.submitted) dispatcher.reportFinalFailure(entry(task, "failed"));
             if ("sent".equals(status)) dispatcher.recordOutcome(entry(task, status));
-            signal();
-        }, () -> { tasks.remove(task.identity, task); signal(); });
+            scheduleScan();
+        }, () -> { tasks.remove(task.identity, task); scheduleScan(); });
     }
 
     private AutomationHistoryStore.Entry entry(Task task, String status) {
@@ -764,17 +806,26 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         return input(event, "");
     }
     static String input(CommentReplyEvent event, String mediaSource) {
-        return "我的原评论：" + bounded(event.originalText, 1000)
-                + "\n对方的回复：" + bounded(event.text, 2400)
+        String prefix = "我的原评论：";
+        String incoming = "\n对方的回复：" + bounded(event.text, 2400)
                 + (mediaSource == null || mediaSource.isEmpty() ? "" : "\n实际附带的视觉素材：" + bounded(mediaSource, 200));
+        return prefix + bounded(event.originalText, 4000 - prefix.length() - incoming.length()) + incoming;
     }
-    private static String bounded(String value, int max) { return value == null ? "" : value.substring(0, Math.min(max, value.length())); }
+    private static String bounded(String value, int max) {
+        if (value == null) return "";
+        if (value.length() <= max) return value;
+        return value.substring(0, Character.isHighSurrogate(value.charAt(max - 1)) ? max - 1 : max);
+    }
     private void safeLog(String value) { try { log.accept(value); } catch (RuntimeException ignored) { } }
 
     private void invalidate() {
         synchronized (stateLock) {
             generation.incrementAndGet();
             scanPending = false;
+            signalQueued = false;
+            verifyDelivery = false;
+            main.removeCallbacks(scanSignal);
+            main.removeCallbacks(deliveryRecheck);
             for (Task task : tasks.values()) if (!task.submitted) task.media.cancel();
             generator.cancel();
             dispatcher.cancelKind(KIND);
@@ -790,9 +841,10 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             foreground = true;
             if (!foregroundSession) {
                 foregroundSession = true;
+                verifyDelivery = true;
                 main.removeCallbacks(poll);
                 if (enabled()) main.post(poll);
-            } else if (scanPending) signal();
+            } else if (scanPending) scheduleScan();
         }
     }
     @Override public void onActivityPaused(Activity activity) {
@@ -873,8 +925,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             }
             AiModelSettings models = AiModelSettings.readForAutomation(options, KIND);
             String model = models.selected().modelName;
-            String text = ai.reply("comment_reply:" + account + ':' + event.aid + ':' + event.rootId, prompt,
-                    images, models, options.text("reply_prompt", "自然简洁地回复对方，只输出回复正文。"), false, "", requestSent);
+            String text = ai.reply(conversation(account, event), prompt,
+                    images, models, options.replyPrompt(), false, "", requestSent);
             return new Generated(text, model);
         }
         @Override public void acknowledged(long account, CommentReplyEvent event, LocalOptions options, String text) throws Exception {
@@ -883,9 +935,12 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         @Override public void acknowledged(long account, CommentReplyEvent event, LocalOptions options, String text,
                                             List<ChatImage> images, String prompt) throws Exception {
             if (options == null || !"ai".equals(options.text("reply_mode", "fixed"))) return;
-            ai.rememberReply("comment_reply:" + account + ':' + event.aid + ':' + event.rootId, prompt,
+            ai.rememberReply(conversation(account, event), prompt,
                     images, AiModelSettings.readForAutomation(options, KIND),
-                    options.text("reply_prompt", "自然简洁地回复对方，只输出回复正文。"), text);
+                    options.replyPrompt(), text);
+        }
+        private static String conversation(long account, CommentReplyEvent event) {
+            return "comment_reply:" + account + ':' + event.aid + ':' + event.rootId + ':' + event.senderUid;
         }
         @Override public void cancel() { ai.cancelCurrentRequest(); ai.clearHistory(); }
     }

@@ -52,7 +52,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private final RetainedConfigurationAction.Owner configurationActions=new RetainedConfigurationAction.Owner();
     interface Types { Class<?> get(String name) throws ClassNotFoundException; }
     private final Types types;
-    private final boolean native413;
+    private final boolean native413, host417;
     private final Method service, uid, extract;
     private final Field cid, aid, body, parent, root;
     private volatile boolean enabled,transcripts,closed;
@@ -101,17 +101,17 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     }}};
 
     public static boolean supportsLoadedSearch(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
 
     public static boolean supportsTranscript(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
 
     public static LoadedCommentSearchHook install(XposedInterface framework,ClassLoader loader,Consumer<String> log) throws Exception {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         if (!supportsLoadedSearch(profile)) throw new IllegalStateException("No compatible comment renderer profile");
-        return install(framework,name->Class.forName(name,false,loader),log, profile == HostAdaptation.PROFILE_413);
+        return install(framework,name->Class.forName(name,false,loader),log, HostAdaptation.is413Or417(profile));
     }
     static LoadedCommentSearchHook install(XposedInterface framework,Types types,Consumer<String> log) throws Exception {
         return install(framework,types,log,false);
@@ -133,8 +133,9 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private LoadedCommentSearchHook(Types types, boolean native413) throws Exception {
         this.types=types;
         this.native413=native413;
+        this.host417=native413 && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417;
         Class<?> comment=type(C+"model.Comment");
-        extract=method(type(native413?"X.0fB9":"X.13Tl"),"getComment",comment);
+        extract=method(type(host417 ? "X.0e4y" : native413 ? "X.0fB9" : "X.13Tl"),"getComment",comment);
         cid=field(comment,"cid",String.class); aid=field(comment,"awemeId",String.class);
         parent=field(comment,"replyId",String.class); root=field(comment,"rootCommentId",String.class);
         body=field(comment,"text",String.class);
@@ -281,7 +282,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         Method fragmentView;
         Panel(boolean k)throws Exception {
             kmp=k; fragment=type(C+(k?"commentlist.kmp.KmpCommentListFragment":"ui.CommentListFragment"));
-            id=method(fragment,k?(native413?"mK":"zM"):"getAwemeId",String.class);
+            id=method(fragment,k?(host417 ? "GJ" : native413 ? "mK" : "zM"):"getAwemeId",String.class);
             visible=method(fragment,"isShowing",boolean.class);
         }
         void install(XposedInterface api)throws Exception {
@@ -370,23 +371,23 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         }
 
         private void installKmp413(XposedInterface api) throws Exception {
-            Class<?> bridgeType=type("X.0fe7"), delegateType=type("X.0feU"), lazy=type("kotlin.Lazy");
+            Class<?> bridgeType=type(host417 ? "X.0MD0" : "X.0fe7"), delegateType=type(host417 ? "X.0MD4" : "X.0feU"), lazy=type("kotlin.Lazy");
             Class<?> panelVm=type(K+"KCmtListPanelViewModel"), listVm=type(K+"KCmtListViewModel");
-            Class<?> listManager=type("X.0fbs"), row=type("X.0fc1");
+            Class<?> listManager=type(host417 ? "X.0e8l" : "X.0fbs"), row=type(host417 ? "X.0MEI" : "X.0fc1");
             if (!extract.getDeclaringClass().isAssignableFrom(row)) throw new NoSuchMethodException("KMP comment row");
-            bridge=field(fragment,"U",bridgeType);
-            delegate=field(bridgeType,"LIZJ",type("X.0fBM"));
+            bridge=field(fragment,host417 ? "X" : "U",bridgeType);
+            delegate=field(bridgeType,"LIZJ",type(host417 ? "X.0MDC" : "X.0fBM"));
             slot=field(delegateType,"LIZIZ",lazy);
             lazyReady=method(lazy,"isInitialized",boolean.class);
             lazyValue=method(lazy,"getValue",Object.class);
             vm=field(panelVm,"m",listVm);
-            panelRows=field(panelVm,"D",type("X.0fBV"));
-            manager=field(listVm,"k0",listManager);
+            panelRows=field(panelVm,"D",type(host417 ? "X.0MCk" : "X.0fBV"));
+            manager=field(listVm,host417 ? "H0" : "k0",listManager);
             vmRows=method(listManager,"LIZLLL",List.class);
             hidden=field(row,"z",boolean.class);
             folded=field(row,"u",boolean.class);
             Class<?> listState=type("androidx.compose.foundation.lazy.LazyListState");
-            vmState=method(listVm,"UF",listState);
+            vmState=method(listVm,host417 ? "pI" : "UF",listState);
             scroll=method(listState,"LIZJ",void.class,int.class,int.class);
             fragmentView=fragment.getMethod("getView");
             if (fragmentView.getReturnType()!=android.view.View.class
@@ -396,7 +397,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             afterRender(api,method(listManager,"LJIIIZ",void.class,List.class),(writer,args)->{
                 if (current==this && manager(panel.get())==writer) schedule(false);
             });
-            Class<?> item=type("X.0fGC");
+            Class<?> item=type(host417 ? "X.0cEm" : "X.0fGC");
             for (Method mutation : new Method[]{method(listManager,"LIZ",void.class,int.class,item),
                     method(listManager,"LIZIZ",void.class,int.class,List.class),
                     method(listManager,"LJIIIIZZ",void.class,int.class),
@@ -410,7 +411,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             after(api,method(fragment,"onResume",void.class),(f,args)->{
                 if (Boolean.TRUE.equals(visible.invoke(f))) enter(f);
             });
-            after(api,method(fragment,"ut",void.class,type("X.0fjv")),(f,args)->{
+            after(api,method(fragment,host417 ? "oy" : "ut",void.class,type(host417 ? "X.0cdZ" : "X.0fjv")),(f,args)->{
                 if (panel.get()==f && !work.equals(id.invoke(f))) {
                     clear();
                     if (Boolean.TRUE.equals(visible.invoke(f))) enter(f);
@@ -424,31 +425,31 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
 
         private void installKmp413Paging(Class<?> listVm) {
             try {
-                Class<?> pager=type("X.0S1E"), state=type("X.06OZ");
+                Class<?> pager=type(host417 ? "X.0M2D" : "X.0S1E"), state=type(host417 ? "X.083f" : "X.06OZ");
                 kList=type("com.bytedance.kmp.klist.KListViewModel");
-                kProxy=type("X.0S1D");
+                kProxy=type(host417 ? "X.0M2E" : "X.0S1D");
                 kmpPager=field(listVm,"g",pager);
                 kmpDelegate=field(kProxy,"b",pager);
                 kmpFlow=field(kList,"f",type("kotlinx.coroutines.flow.MutableStateFlow"));
-                kmpPhase=field(state,"LJ",type("X.06OV"));
-                kmpEmptyState=field(state,"LIZLLL",type("X.06Oq"));
+                kmpPhase=field(state,host417 ? "C" : "LJ",type(host417 ? "X.083X" : "X.06OV"));
+                kmpEmptyState=field(state,host417 ? "B" : "LIZLLL",type(host417 ? "X.083i" : "X.06Oq"));
                 kmpValue=method(type("kotlinx.coroutines.flow.StateFlow"),"getValue",Object.class);
                 kmpHasMore=method(pager,"hasMore",boolean.class);
-                kmpNext=method(pager,"tn",void.class);
+                kmpNext=method(pager,host417 ? "kp" : "tn",void.class);
             } catch (Exception | LinkageError unavailable) { kmpNext=null; }
         }
 
         private void installNative413(XposedInterface api) throws Exception {
             Class<?> recyclerType = type("androidx.recyclerview.widget.RecyclerView");
             Class<?> adapterType = type(C + "adapter.CommentAdapter");
-            recycler = method(fragment, "LLLIIII", recyclerType);
+            recycler = method(fragment, host417 ? "LLLFZ" : "LLLIIII", recyclerType);
             adapter = method(recyclerType, "getAdapter", type("androidx.recyclerview.widget.RecyclerView$Adapter"));
             rows = method(adapterType, "getData", List.class);
             scroll = method(recyclerType, "scrollToPosition", void.class, int.class);
             Class<?> renderer = type(C + "commentlist.listcontainer.commentlist.refactor.CommentListRecyclerUiModule");
             nativeFragment = field(renderer, "g", type("androidx.fragment.app.Fragment"));
-            installNativePaging("X.0fR3");
-            afterRender(api, method(renderer, "LJJJJLL", void.class, List.class, boolean.class),
+            installNativePaging(host417 ? "X.0cOD" : "X.0fR3");
+            afterRender(api, method(renderer, host417 ? "LJJL" : "LJJJJLL", void.class, List.class, boolean.class),
                     incoming -> incoming instanceof List<?> && ((List<?>) incoming).isEmpty(), (owner, args) -> {
                         if (current == this && nativeFragment.get(owner) == panel.get()) {
                             emptyRefresh = Boolean.TRUE.equals(args.get(0));
@@ -456,7 +457,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                             schedule(true);
                         }
                     });
-            afterRender(api, method(renderer, "LJJJJL", void.class, List.class, boolean.class), (owner, args) -> {
+            afterRender(api, method(renderer, host417 ? "LJJJLIIL" : "LJJJJL", void.class, List.class, boolean.class), (owner, args) -> {
                 if (current == this && nativeFragment.get(owner) == panel.get()) {
                     if (loadDeadline!=0 && Long.valueOf(pageRequest).equals(args.get(1))) {
                         loadDeadline=0;pageTimedOut=false;

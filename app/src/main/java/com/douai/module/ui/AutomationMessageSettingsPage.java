@@ -250,7 +250,8 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
         showAutomationPanel("回复内容", panel, () -> {
             if ("ai".equals(mode)) {
                 addAutomationModelOption(panel, "reply");
-                addPromptOption(panel, "二级提示词", repository.getString("reply_prompt", "自然简洁地回复对方，只输出回复正文。"),
+                addPromptOption(panel, "二级提示词", repository.getString("reply_prompt",
+                                LocalOptions.defaultReplyPrompt(repository.getBoolean(LocalOptions.REPLY_VOICE, false))),
                         value -> repository.putString("reply_prompt", value));
             } else {
                 addEditableOption(panel, "固定回复内容", "", repository.getString("auto_message_text", ""), false, true,
@@ -487,7 +488,9 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
         showAutomationPanel("评论内容", panel, () -> {
             if (ai) {
                 addAutomationModelOption(panel, "comment");
-                addPromptOption(panel, "二级提示词", repository.getString("comment_prompt", "根据当前作品自然地写一条简短评论，只输出评论正文。"),
+                addPromptOption(panel, "二级提示词", repository.getString("comment_prompt",
+                                repository.getBoolean(LocalOptions.COMMENT_VOICE, false)
+                                        ? LocalOptions.DEFAULT_COMMENT_PROMPT : "根据当前作品自然地写一条简短评论，只输出评论正文。"),
                         value -> repository.putString("comment_prompt", value));
             } else {
                 addEditableOption(panel, "固定评论内容", "", repository.getString("auto_comment_text", ""), false, true,

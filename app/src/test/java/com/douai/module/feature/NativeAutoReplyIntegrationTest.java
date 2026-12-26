@@ -394,16 +394,26 @@ public final class NativeAutoReplyIntegrationTest {
 
     @Test public void voiceReplyUsesAudioOnlyInPrivateAndGroupChatsAndRecordsAfterRemoteAck() throws Throwable {
         for (String conversation : Arrays.asList("thread", "group", "cold-thread")) {
-            try (LimitedReplies fixture = new LimitedReplies("reply_voice", "true")) {
-                if ("cold-thread".equals(conversation))
+            boolean fixed = "cold-thread".equals(conversation);
+            String original = "第一段说完了。👍\n第二段也要保留！✨";
+            try (okhttp3.mockwebserver.MockWebServer server = new okhttp3.mockwebserver.MockWebServer();
+                 LimitedReplies fixture = new LimitedReplies("reply_voice", "true", "reply_mode", fixed ? "fixed" : "ai",
+                         "auto_message_text", original)) {
+                if (fixed) {
                     fixture.database.imSdkContext.localConversations.put(conversation, new Conversation(conversation));
+                } else {
+                    if ("group".equals(conversation)) fixture.values.put("reply_prompt", "按群聊的语气回答。");
+                    server.enqueue(aiResponse(original));
+                    configureAi(fixture, server);
+                }
                 NativeAudioMessageSenderTest.Uploader.count = 0;
                 NativeAudioMessageSenderTest.Uploader.kind = 17;
                 NativeAudioMessageSenderTest.LocalInsert.fail = false;
                 NativeAudioMessageSenderTest.LocalInsert.defer = false;
                 java.util.concurrent.atomic.AtomicReference<SpeechPreparation.Audio> generated = new java.util.concurrent.atomic.AtomicReference<>();
                 fixture.hook.speechPreparer = (context, text, options, maximum, valid) -> {
-                    assertEquals("reply", text); assertEquals(120_000, maximum); assertTrue(valid.getAsBoolean());
+                    assertEquals(fixed ? original : "第一段说完了。\n第二段也要保留！", text);
+                    assertEquals(120_000, maximum); assertTrue(valid.getAsBoolean());
                     SpeechPreparation.Audio audio = NativeAudioMessageSenderTest.audio(); generated.set(audio); return audio;
                 };
                 if ("cold-thread".equals(conversation)) {
@@ -413,6 +423,12 @@ public final class NativeAutoReplyIntegrationTest {
                     ShadowLooper.idleMainLooper();
                 } else fixture.receive(200, conversation);
                 fixture.flush();
+                if (!fixed) {
+                    okhttp3.mockwebserver.RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
+                    assertNotNull(request);
+                    assertTrue(request.getBody().readUtf8().contains("group".equals(conversation)
+                            ? "按群聊的语气回答。" : "自然地回复对方，只输出回复正文。"));
+                }
                 assertEquals(0, fixture.database.imSdkContext.sends);
                 assertEquals(1, NativeAudioMessageSenderTest.Uploader.count);
                 Message message = (Message) NativeAudioMessageSenderTest.Uploader.last;
@@ -434,8 +450,29 @@ public final class NativeAutoReplyIntegrationTest {
                 fixture.framework.invoke(NativeAudioMessageSenderTest.Message.class.getMethod("setMsgId", long.class), message, 900L);
                 fixture.flush();
                 assertEquals("sent", fixture.history().get(0).status);
+                assertEquals(original, fixture.history().get(0).output);
                 assertFalse(generated.get().file.exists());
             }
+        }
+    }
+
+    @Test public void emojiOnlyAiVoiceReplySkipsSynthesisAndNativeSend() throws Throwable {
+        try (okhttp3.mockwebserver.MockWebServer server = new okhttp3.mockwebserver.MockWebServer();
+             LimitedReplies fixture = new LimitedReplies("reply_mode", "ai", "reply_voice", "true")) {
+            server.enqueue(aiResponse("👍🏽🎉"));
+            configureAi(fixture, server);
+            NativeAudioMessageSenderTest.Uploader.count = 0;
+            List<String> prepared = new ArrayList<>();
+            fixture.hook.speechPreparer = (context, text, options, maximum, valid) -> {
+                prepared.add(text);
+                throw new IllegalStateException("No spoken words");
+            };
+            fixture.receive(200, "thread");
+            fixture.flush();
+            assertEquals(1, server.getRequestCount());
+            assertTrue(prepared.isEmpty());
+            assertEquals(0, NativeAudioMessageSenderTest.Uploader.count);
+            assertEquals(0, fixture.database.imSdkContext.sends);
         }
     }
 
@@ -1249,9 +1286,12 @@ public final class NativeAutoReplyIntegrationTest {
     private static void awaitResults() {
         try {
             java.util.concurrent.ThreadPoolExecutor results = resultExecutor();
-            results.prestartCoreThread();
             java.util.concurrent.FutureTask<Void> barrier = new java.util.concurrent.FutureTask<>(() -> null);
-            assertTrue("Reply result queue did not free a barrier slot", results.getQueue().offer(barrier, 2, TimeUnit.SECONDS));
+            try {
+                results.execute(barrier);
+            } catch (java.util.concurrent.RejectedExecutionException full) {
+                assertTrue("Reply result queue did not free a barrier slot", results.getQueue().offer(barrier, 2, TimeUnit.SECONDS));
+            }
             barrier.get(2, TimeUnit.SECONDS);
         } catch (Exception failure) { throw new AssertionError("Reply result persistence did not finish", failure); }
     }

@@ -75,16 +75,19 @@ public class PlaybackReadingHostContractTest {
         assertTrue("chapter display converts milliseconds into seconds",ms);
     }
 
-    @Test public void douyin413ReadsTheCurrentMediaAndSeeksUsingTheNativePercentage() throws Exception {
+    @Test public void supportedHostsReadTheCurrentMediaAndSeekUsingTheNativePercentage() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && !path.isBlank());
         File apk = new File(path);
-        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
-        String eligibility = "LX/0ufE;";
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        String eligibility = host417 ? "LX/10fr;" : "LX/0ufE;";
         Set<String> wanted = new HashSet<>(List.of(INFO, MAN, PANEL, SIM, VH, eligibility, WORK, CH, CL, SUB));
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile zip = new ZipFile(apk)) {
-            for (String dex : List.of("classes13.dex", "classes16.dex", "classes19.dex", "classes24.dex",
+            for (String dex : host417 ? List.of("classes10.dex", "classes24.dex", "classes33.dex", "classes35.dex")
+                    : List.of("classes13.dex", "classes16.dex", "classes19.dex", "classes24.dex",
                     "classes30.dex", "classes39.dex", "classes42.dex")) {
                 try (var in = new BufferedInputStream(zip.getInputStream(zip.getEntry(dex)))) {
                     for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), in).getClasses()) {
@@ -95,8 +98,8 @@ public class PlaybackReadingHostContractTest {
         }
         assertTrue(wanted.toString(), wanted.isEmpty());
         method(types, PANEL, "getCurrentViewHolderP", PREFIX + "feed/adapter/IFeedViewHolder;");
-        method(types, PANEL, "LLJJJJLIIL", MAN);
-        method(types, INFO, "LJJJJZ", SIM);
+        method(types, PANEL, host417 ? "LLJJL" : "LLJJJJLIIL", MAN);
+        method(types, INFO, host417 ? "LJJJJLI" : "LJJJJZ", SIM);
         field(types, SIM, "aid", STR);
         field(types, SIM, "sourceId", STR);
         method(types, INFO, "getCurrentPosition", "J");

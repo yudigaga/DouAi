@@ -18,6 +18,7 @@ import android.widget.AdapterView
 import android.widget.TextView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -79,6 +80,9 @@ object MiuixFormControls {
 
     @JvmStatic
     fun button(context: Context): android.widget.Button = FormButton(context)
+
+    @JvmStatic
+    fun compactButton(context: Context): android.widget.Button = FormButton(context, compact = true)
 
     @JvmStatic
     fun viewFor(view: View): View = (view as? FormControl)?.miuixView ?: view
@@ -472,12 +476,22 @@ private class ButtonState : ControlState("miuix.form.button") {
     var text by mutableStateOf("")
 }
 
-private class FormButton(context: Context) : android.widget.Button(context), FormControl {
+private class FormButton(context: Context, private val compact: Boolean) : android.widget.Button(context), FormControl {
+    constructor(context: Context) : this(context, false)
+
     private var state: ButtonState? = null
     override val miuixView by lazy {
         formView(context, this, state!!) {
             val state = state!!
-            Button(
+            if (compact) {
+                Button(
+                    onClick = { performClick() },
+                    enabled = state.enabled,
+                    minWidth = 0.dp, minHeight = 40.dp, cornerRadius = 12.dp,
+                    insideMargin = PaddingValues(horizontal = 3.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).testTag(state.tag),
+                ) { Text(state.text, fontSize = 13.sp) }
+            } else Button(
                 onClick = { performClick() },
                 enabled = state.enabled,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(state.tag),

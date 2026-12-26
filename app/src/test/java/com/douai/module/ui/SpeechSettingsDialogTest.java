@@ -3,6 +3,7 @@ package com.douai.module.ui;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.media.MediaPlayer;
@@ -34,6 +35,7 @@ import com.douai.module.feature.SpeechSynthesis;
 import com.douai.module.feature.LocalSpeechSynthesis;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.feature.VoiceCatalog;
+import com.douai.module.feature.VoiceCatalogCache;
 import com.douai.module.feature.VoiceCatalogLabels;
 import com.douai.module.feature.VoiceNameTranslationCache;
 
@@ -329,6 +331,7 @@ public final class SpeechSettingsDialogTest {
 
     @Test public void breezeOutputControlsComposeProfilesWithoutDroppingTheOtherParameters() {
         store.putString(SpeechSettings.PROVIDER, SpeechSettings.BREEZE);
+        store.putString(BreezeSpeechSettings.BASE_URL, "https://custom.example.test");
         store.putString(BreezeSpeechSettings.OUTPUT_FORMAT, "mp3_44100_128");
         open(false);
         View advanced = option("Breeze Blue 高级设置").getWindow().getDecorView();
@@ -353,8 +356,21 @@ public final class SpeechSettingsDialogTest {
         assertEquals("opus_48000_64", store.getString(BreezeSpeechSettings.OUTPUT_FORMAT, ""));
     }
 
+    @Test public void breezeOfficialOutputChoicesFollowTheDeliveryMode() {
+        store.putString(SpeechSettings.PROVIDER, SpeechSettings.BREEZE);
+        open(false);
+        View advanced = option("Breeze Blue 高级设置").getWindow().getDecorView();
+        View audio = option(advanced, "音频输出").getWindow().getDecorView();
+        pickLabel(audio, "生成音频格式（API）", "MP3 · 24000 Hz · 128 kbps");
+        assertEquals("mp3_24000_128", speechSettings().breezeSettings.requestOutputFormat());
+        pickLabel(audio, "生成返回方式", "HTTP 流式接收");
+        assertEquals("mp3", speechSettings().breezeSettings.requestOutputFormat());
+        assertEquals(2, option(audio,"生成音频格式（API）").getListView().getCount());
+    }
+
     @Test public void breezeLanguageAndGuidanceValidateTheMergedModelWithoutMiniMaxOnlyFields() {
         store.putString(SpeechSettings.PROVIDER, SpeechSettings.BREEZE);
+        store.putString(BreezeSpeechSettings.SPEAKER_BOOST, "false");
         open(false);
         View advanced = option("Breeze Blue 高级设置").getWindow().getDecorView();
         assertNull(advanced.findViewWithTag("settings.option.混音与声音效果"));
@@ -424,7 +440,7 @@ public final class SpeechSettingsDialogTest {
             RecordedRequest voices = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(voices); assertTrue(voices.getPath().startsWith("/v1/voices?"));
             assertEquals("private-key", voices.getHeader("xi-api-key"));
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("voice-fixture"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "voice-fixture"));
             AlertDialog chooseVoice = (AlertDialog) ShadowDialog.getLatestDialog(); chooseVoice.getListView().performItemClick(null, 0, 0);
             assertEquals("voice-fixture", store.getString(BreezeSpeechSettings.VOICE_ID, ""));
             refreshBreezeList("语音模型"); assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
@@ -443,7 +459,7 @@ public final class SpeechSettingsDialogTest {
             store.putString(BreezeSpeechSettings.API_KEY, "catalog-key");
             store.putString(BreezeSpeechSettings.BASE_URL, server.url("/").toString());
             open(false); refreshBreezeList("音色");
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("first-breeze"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "first-breeze"));
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertTrue(picker.isShowing()); assertTrue(picker.getListView().isShown());
             assertEquals("首屏音色 · first-breeze", picker.getListView().getAdapter().getItem(0));
@@ -465,12 +481,12 @@ public final class SpeechSettingsDialogTest {
             assertNull("Static catalog instructions move to Help; live catalog status must remain",
                     library.findViewWithTag("speech.breeze.voice.filters"));
             startBreezeCatalogRefresh(library);
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("第一页"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "a"));
             AlertDialog first = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(1, server.getRequestCount());
             assertEquals("加载更多", first.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
             first.getButton(Dialog.BUTTON_POSITIVE).performClick(); assertTrue(first.isShowing());
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("第二页"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "b"));
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(2, picker.getListView().getCount());
             assertTrue(breezeCatalogStatus(library).contains("已加载 2 项"));
@@ -497,9 +513,9 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(breezePage(false, 2, "", breezeItem("offset-b", "次屏")));
             prepareBreezeCatalog(server);
             View library = breezeCatalogForm(); startBreezeCatalogRefresh(library);
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("offset-a"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "offset-a"));
             ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(Dialog.BUTTON_POSITIVE).performClick();
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("offset-b"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "offset-b"));
             RecordedRequest page1 = server.takeRequest(2, TimeUnit.SECONDS), page2 = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(page1); assertNotNull(page2);
             assertEquals("1", page1.getRequestUrl().queryParameter("page"));
@@ -517,7 +533,7 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(breezePage(false, 2, "", breezeItem("retry", "重试音色")));
             prepareBreezeCatalog(server); store.putString(BreezeSpeechSettings.VOICE_ID, "saved-voice");
             View library = breezeCatalogForm(); startBreezeCatalogRefresh(library);
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("kept"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "kept"));
             String cached = store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "");
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
@@ -530,7 +546,7 @@ public final class SpeechSettingsDialogTest {
             assertEquals(2, server.getRequestCount());
             assertEquals("加载更多", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
             picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("重试音色"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "retry"));
             RecordedRequest first = server.takeRequest(2, TimeUnit.SECONDS), failed = server.takeRequest(2, TimeUnit.SECONDS), retried = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(first); assertNotNull(failed); assertNotNull(retried);
             assertEquals("retry-cursor", failed.getRequestUrl().queryParameter("next_page_token"));
@@ -545,7 +561,7 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(breezePage(true, 2, "same-cursor", breezeItem("new-but-stalled", "游标重复")));
             prepareBreezeCatalog(server); store.putString(BreezeSpeechSettings.VOICE_ID, "saved-voice");
             View library = breezeCatalogForm(); startBreezeCatalogRefresh(library);
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("kept"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "kept"));
             String cached = store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "");
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog(); picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
             await(() -> breezeCatalogStatus(library).contains("游标未前进"));
@@ -572,8 +588,8 @@ public final class SpeechSettingsDialogTest {
             RecordedRequest next = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(next); assertEquals("personal", next.getRequestUrl().queryParameter("voice_type"));
             assertEquals("1", next.getRequestUrl().queryParameter("page"));
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("new-personal"));
-            assertFalse(store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("old-all"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "new-personal"));
+            assertFalse(hasCachedVoice(SpeechSettings.BREEZE, "old-all"));
             assertEquals("saved-voice", store.getString(BreezeSpeechSettings.VOICE_ID, ""));
             assertEquals("[\"breeze-tts-2\"]", store.getString(BreezeSpeechSettings.MODEL_SAMPLE, ""));
             assertEquals("fish-cache", store.getString(FishSpeechSettings.VOICE_SAMPLE, ""));
@@ -603,7 +619,7 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
             prepareBreezeCatalog(server); store.putString(BreezeSpeechSettings.VOICE_ID, "saved-voice");
             View library = breezeCatalogForm(); startBreezeCatalogRefresh(library);
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("kept"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "kept"));
             String cached = store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "");
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
@@ -615,7 +631,9 @@ public final class SpeechSettingsDialogTest {
             assertEquals(cached, store.getString(BreezeSpeechSettings.VOICE_SAMPLE, ""));
             assertEquals("saved-voice", store.getString(BreezeSpeechSettings.VOICE_ID, ""));
             AlertDialog reopened = option(root, "音色");
-            assertTrue(reopened.isShowing()); assertEquals(1, reopened.getListView().getCount());
+            assertTrue(reopened.isShowing());
+            await(() -> reopened.getListView().getCount() == 1);
+            assertEquals("kept", cachedEntries(activity, store, SpeechSettings.BREEZE).get(0).id);
             assertEquals("加载更多", reopened.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
             assertEquals(2, server.getRequestCount());
         }
@@ -630,9 +648,9 @@ public final class SpeechSettingsDialogTest {
         }
     }
 
-    @Test public void breezeCatalogBudgetRetains200FilteredVoicesWithoutRequestingAnotherPage() throws Exception {
+    @Test public void breezeCachesEveryLoadedPageAndSelectsTheLastVoice() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
-            for (int page = 0; page < 10; page++) {
+            for (int page = 0; page < 11; page++) {
                 org.json.JSONObject[] entries = new org.json.JSONObject[20];
                 for (int row = 0; row < entries.length; row++) entries[row] = breezeItem("breeze-" + (page * 20 + row), "音色 " + (page * 20 + row));
                 server.enqueue(breezePage(true, page + 1, "", entries));
@@ -641,20 +659,22 @@ public final class SpeechSettingsDialogTest {
             View library = breezeCatalogForm(); startBreezeCatalogRefresh(library);
             for (int page = 1; page <= 10; page++) {
                 int expected = page * 20;
-                await(() -> {
-                    try { return new org.json.JSONArray(store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "[]")).length() == expected; }
-                    catch (Exception invalid) { return false; }
-                });
+                await(() -> cachedEntries(activity, store, SpeechSettings.BREEZE).size() == expected);
                 if (page < 10) ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(Dialog.BUTTON_POSITIVE).performClick();
             }
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertTrue(picker.isShowing()); assertEquals(200, picker.getListView().getCount());
-            assertEquals("刷新", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
-            assertTrue(breezeCatalogStatus(library).contains("200 项预算"));
+            assertEquals("加载更多", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
+            picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
+            await(() -> picker.getListView().getCount() == 220);
+            assertSame(picker, ShadowDialog.getLatestDialog());
+            List<VoiceCatalog.Entry> cached = cachedEntries(activity, store, SpeechSettings.BREEZE);
+            assertEquals(220, cached.size());
+            assertEquals("breeze-219", cached.get(219).id);
             assertEquals("saved-voice", store.getString(BreezeSpeechSettings.VOICE_ID, ""));
-            assertEquals(10, server.getRequestCount());
-            picker.getListView().performItemClick(null, 199, 199);
-            assertEquals("breeze-199", store.getString(BreezeSpeechSettings.VOICE_ID, ""));
+            assertEquals(11, server.getRequestCount());
+            picker.getListView().performItemClick(null, 219, 219);
+            assertEquals("breeze-219", store.getString(BreezeSpeechSettings.VOICE_ID, ""));
         }
     }
 
@@ -666,6 +686,21 @@ public final class SpeechSettingsDialogTest {
     }
 
     private SpeechSettings speechSettings() { return new SpeechSettings(new LocalOptions(store.values)); }
+
+    private static List<VoiceCatalog.Entry> cachedEntries(Context context, MemoryStore store, String provider) {
+        String sample = store.getString(SpeechSettings.FISH.equals(provider)
+                ? FishSpeechSettings.VOICE_SAMPLE : BreezeSpeechSettings.VOICE_SAMPLE, "");
+        if (!VoiceCatalogCache.isPaged(sample)) return List.of();
+        SpeechSettings settings = new SpeechSettings(new LocalOptions(store.values)
+                .withOverrides(Map.of(SpeechSettings.PROVIDER, provider)));
+        String query = VoiceCatalogLabels.queryKey(settings);
+        assertEquals(query, store.getString(VoiceCatalogLabels.queryStorageKey(settings), ""));
+        return VoiceCatalogCache.readEntries(context, query, sample);
+    }
+
+    private boolean hasCachedVoice(String provider, String id) {
+        return cachedEntries(activity, store, provider).stream().anyMatch(voice -> id.equals(voice.id));
+    }
 
     private void cacheVoiceSample(String sample) {
         SpeechSettings speech = speechSettings();
@@ -737,18 +772,75 @@ public final class SpeechSettingsDialogTest {
         }
     }
 
-    @Test public void fishAndBreezeRequireACatalogFilterBeforeStartingAnyRequest() throws Exception {
+    @Test public void unfilteredFishAndBreezeBothLoadTheFirstPage() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
-            prepareFishCatalog(server); store.putString(FishSpeechSettings.VOICE_LANGUAGE, "");
-            startFishCatalogRefresh(fishCatalogForm()); ShadowLooper.idleMainLooper();
-            assertEquals(0, server.getRequestCount());
-            assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().toString().contains("先选择"));
-            chooseProvider(3); store.putString(BreezeSpeechSettings.API_KEY, "key");
+            server.enqueue(fishPage(1, false, false, true, fishItem("fish-id", "Fish Voice")));
+            server.enqueue(breezePage(false, 1, "", breezeItem("breeze-id", "Breeze Voice")));
+            prepareFishCatalog(server);
+            startFishCatalogRefresh(fishCatalogForm());
+            RecordedRequest fish = server.takeRequest(3, TimeUnit.SECONDS);
+            assertNotNull(fish);
+            assertNull(fish.getRequestUrl().queryParameter("language"));
+            assertNull(fish.getRequestUrl().queryParameter("title"));
+            assertEquals("1", fish.getRequestUrl().queryParameter("page_number"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "fish-id"));
+            chooseProvider(3);
+            store.putString(BreezeSpeechSettings.API_KEY, "fixture");
             store.putString(BreezeSpeechSettings.BASE_URL, server.url("/").toString());
-            store.putString(BreezeSpeechSettings.VOICE_LANGUAGE, "");
-            startBreezeCatalogRefresh(breezeCatalogForm()); ShadowLooper.idleMainLooper();
+            startBreezeCatalogRefresh(breezeCatalogForm());
+            RecordedRequest breeze = server.takeRequest(3, TimeUnit.SECONDS);
+            assertNotNull(breeze);
+            assertNull(breeze.getRequestUrl().queryParameter("language_code"));
+            assertNull(breeze.getRequestUrl().queryParameter("search"));
+            assertEquals("1", breeze.getRequestUrl().queryParameter("page"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "breeze-id"));
+        }
+    }
+
+    @Test public void filterShortcutsAndResetKeepTheChosenVoiceAndReadingLanguage() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            prepareBreezeCatalog(server);
+            store.putString(BreezeSpeechSettings.VOICE_ID, "preserved");
+            store.putString(BreezeSpeechSettings.LANGUAGE_CODE, "ja");
+            store.putString(FishSpeechSettings.VOICE_SEARCH, "keep");
+            View filters = breezeCatalogForm();
+            View language = filters.findViewWithTag("settings.option.音色语言");
+            filters.findViewWithTag("voice.filter.language.zh").performClick();
+            filters.findViewWithTag("voice.filter.gender.female").performClick();
+            assertEquals("zh", speechSettings().breezeSettings.voiceLanguage);
+            assertEquals(List.of("female"), speechSettings().breezeSettings.voiceGenders);
+            assertSame(language, filters.findViewWithTag("settings.option.音色语言"));
+            filterSheet(filters).getButton(Dialog.BUTTON_NEUTRAL).performClick();
+            assertTrue(filterSheet(filters).isShowing());
+            assertFalse(speechSettings().breezeSettings.hasCatalogFilter());
+            assertEquals("preserved", store.getString(BreezeSpeechSettings.VOICE_ID, ""));
+            assertEquals("ja", store.getString(BreezeSpeechSettings.LANGUAGE_CODE, ""));
+            assertEquals("keep", store.getString(FishSpeechSettings.VOICE_SEARCH, ""));
             assertEquals(0, server.getRequestCount());
-            assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().toString().contains("先选择"));
+        }
+    }
+
+    @Test public void fishPublicAndWorkspaceFiltersAreScopedAndReversible() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            prepareFishCatalog(server);
+            View filters = fishCatalogForm();
+            filters.findViewWithTag("voice.filter.language.zh").performClick();
+            filters.findViewWithTag("voice.filter.language.en").performClick();
+            assertEquals(List.of("zh", "en"), speechSettings().fishSettings.voiceLanguages);
+            AlertDialog types = option(filters, "音色来源类型");
+            types.getListView().performItemClick(null, 0, 0);
+            types.getListView().performItemClick(null, 2, 2);
+            save(types);
+            assertEquals(List.of("pvc","voice_design"), speechSettings().fishSettings.voiceSources);
+            pickLabel(filters, "音色范围", "我的音色");
+            assertNull(filters.findViewWithTag("settings.option.作者 ID"));
+            pickLabel(filters, "可见范围", "私有");
+            assertEquals("private", speechSettings().fishSettings.voiceVisibility);
+            filterSheet(filters).getButton(Dialog.BUTTON_NEUTRAL).performClick();
+            assertEquals("public", speechSettings().fishSettings.voiceScope);
+            assertTrue(speechSettings().fishSettings.voiceSources.isEmpty());
+            assertTrue(speechSettings().fishSettings.voiceLanguages.isEmpty());
+            assertEquals("", speechSettings().fishSettings.voiceVisibility);
         }
     }
 
@@ -761,7 +853,7 @@ public final class SpeechSettingsDialogTest {
             AlertDialog picker = fishSingleVoice();
             picker.getWindow().getDecorView().findViewWithTag("voice.catalog.filters").performClick();
             assertFalse(picker.isShowing()); View filters = fishCatalogForm();
-            assertEquals("中文 · zh", value(filters, "音色语言"));
+            assertEquals("不限（可多选）", value(filters, "音色语言"));
             AlertDialog tags = option(filters, "自定义标签");
             input(tags, "自定义标签（每行一个）").setText("a\nb\nc\nd\ne\nf"); save(tags);
             assertTrue(tags.isShowing()); assertNotNull(input(tags, "自定义标签（每行一个）").getError());
@@ -781,6 +873,7 @@ public final class SpeechSettingsDialogTest {
         try (MockWebServer server = new MockWebServer()) {
             server.enqueue(breezePage(false, 2, "", breezeItem("matched", "Alice")));
             prepareBreezeCatalog(server);
+            store.putString(BreezeSpeechSettings.VOICE_LANGUAGE, "zh");
             store.putString(BreezeSpeechSettings.VOICE_GENDER, "female"); store.putString(BreezeSpeechSettings.VOICE_TONE, "warm");
             store.putString(BreezeSpeechSettings.VOICE_TAGS, "[\"gentle\"]");
             cacheVoiceSample("[{\"id\":\"cached\",\"name\":\"Local\"}]");
@@ -794,7 +887,7 @@ public final class SpeechSettingsDialogTest {
             assertEquals("warm", sent.getRequestUrl().queryParameter("tone"));
             assertEquals("gentle", sent.getRequestUrl().queryParameter("tags"));
             assertEquals("20", sent.getRequestUrl().queryParameter("page_size"));
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("matched"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "matched"));
             assertEquals(VoiceCatalogLabels.queryKey(speechSettings()), store.getString(VoiceCatalogLabels.BREEZE_QUERY_KEY, ""));
             assertEquals(1, ((AlertDialog) ShadowDialog.getLatestDialog()).getListView().getCount());
         }
@@ -926,6 +1019,7 @@ public final class SpeechSettingsDialogTest {
     @Test public void fishLanguageAndTitleLanguageSelectionsAreIndependentAndAcceptCustomCodes() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             prepareFishCatalog(server); store.putString(FishSpeechSettings.VOICE_LICENSED, "false");
+            store.putString(FishSpeechSettings.VOICE_LANGUAGE, "zh");
             View filters = fishCatalogForm(); assertEquals("关闭", value(filters, "仅许可标记音色"));
             AlertDialog languages = option(filters, "音色语言");
             languages.getListView().performItemClick(null, 1, 1); save(languages);
@@ -974,9 +1068,14 @@ public final class SpeechSettingsDialogTest {
         return option(advanced, "音色列表").getWindow().getDecorView();
     }
 
-    private static void startBreezeCatalogRefresh(View library) {
-        View refresh = library.findViewWithTag("settings.option.刷新音色");
-        assertNotNull(refresh); assertTrue(refresh.performClick()); ShadowLooper.idleMainLooper();
+    private AlertDialog filterSheet(View library) {
+        for (Dialog child : children) if (child.getWindow().getDecorView() == library) return (AlertDialog) child;
+        throw new AssertionError("Missing catalog filters");
+    }
+
+    private void startBreezeCatalogRefresh(View library) {
+        assertTrue(filterSheet(library).getButton(Dialog.BUTTON_POSITIVE).performClick());
+        ShadowLooper.idleMainLooper();
     }
 
     private static String breezeCatalogStatus(View library) {
@@ -1006,7 +1105,7 @@ public final class SpeechSettingsDialogTest {
             open(false); refreshBreezeList("语音模型"); assertNotNull(old.takeRequest(2, TimeUnit.SECONDS));
             AlertDialog endpoint = option("API 地址"); input(endpoint, "API 地址").setText(current.url("/").toString()); save(endpoint);
             refreshBreezeList("音色"); assertNotNull(current.takeRequest(2, TimeUnit.SECONDS));
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("current"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "current"));
             assertEquals("", store.getString(BreezeSpeechSettings.MODEL_SAMPLE, ""));
             assertEquals("mini-cache", store.getString(SpeechSettings.MINIMAX_VOICE_SAMPLE, ""));
         }
@@ -1170,7 +1269,7 @@ public final class SpeechSettingsDialogTest {
             store.putString(FishSpeechSettings.BASE_URL, server.url("/").toString());
             open(false);
             AlertDialog engines = option(root, "语音引擎");
-            assertEquals(5, engines.getListView().getCount());
+            assertEquals(7, engines.getListView().getCount());
             assertFalse(engines.getButton(Dialog.BUTTON_POSITIVE).isShown());
             assertFalse(engines.getButton(Dialog.BUTTON_NEUTRAL).isShown());
             assertEquals(0, server.getRequestCount()); engines.dismiss();
@@ -1178,7 +1277,7 @@ public final class SpeechSettingsDialogTest {
             RecordedRequest references = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(references); assertTrue(references.getPath().startsWith("/model"));
             assertEquals("Bearer fish-private-key", references.getHeader("Authorization"));
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("11111111111111111111111111111111"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "11111111111111111111111111111111"));
             AlertDialog voices = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals("接口默认音色", voices.getListView().getAdapter().getItem(0));
             voices.getListView().performItemClick(null, 1, 1);
@@ -1210,7 +1309,7 @@ public final class SpeechSettingsDialogTest {
         store.putString(SpeechSettings.PROVIDER, SpeechSettings.FISH);
         open(false);
         AlertDialog engines = option(root, "语音引擎");
-        assertEquals(5, engines.getListView().getCount());
+        assertEquals(7, engines.getListView().getCount());
         page.close(); engines.getListView().performItemClick(null, 1, 1);
         assertEquals("", store.getString(FishSpeechSettings.ENGINE, ""));
     }
@@ -1223,14 +1322,14 @@ public final class SpeechSettingsDialogTest {
             RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(sent); assertEquals("false", sent.getRequestUrl().queryParameter("self"));
             assertNull(sent.getHeader("Authorization")); assertEquals("1", sent.getRequestUrl().queryParameter("page_number"));
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("public-a"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "public-a"));
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertTrue(picker.isShowing()); assertTrue(picker.getListView().isShown());
             assertEquals(2, picker.getListView().getCount());
             assertEquals("加载更多", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
             assertTrue(fishCatalogStatus(library).contains("已加载 1 项"));
             assertTrue(fishCatalogStatus(library).contains("搜索窗口"));
-            assertTrue(fishCatalogStatus(library).contains("总数估计"));
+            assertFalse(fishCatalogStatus(library).contains("100000"));
             assertEquals(1, server.getRequestCount());
             picker.getListView().performItemClick(null, 1, 1);
             assertEquals("public-a", store.getString(FishSpeechSettings.REFERENCE_ID, ""));
@@ -1244,11 +1343,11 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(fishPage(3, false, true, false, fishItem("b", "重复音色"), fishItem("c", "第三音色")));
             prepareFishCatalog(server);
             View library = fishCatalogForm(); startFishCatalogRefresh(library);
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("第一音色"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "a"));
             AlertDialog first = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(1, server.getRequestCount());
             first.getButton(Dialog.BUTTON_POSITIVE).performClick(); assertTrue(first.isShowing());
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("第三音色"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "c"));
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(4, picker.getListView().getCount());
             assertEquals("第二音色 · b", picker.getListView().getAdapter().getItem(2));
@@ -1271,7 +1370,7 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(new MockResponse().setResponseCode(503).setBody("private-provider-body"));
             prepareFishCatalog(server); store.putString(FishSpeechSettings.REFERENCE_ID, "saved-reference");
             View library = fishCatalogForm(); startFishCatalogRefresh(library);
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("first"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "first"));
             String cached = store.getString(FishSpeechSettings.VOICE_SAMPLE, "");
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
@@ -1291,7 +1390,7 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(fishPage(10000, true, true, false, fishItem("same", "重复行")));
             prepareFishCatalog(server); store.putString(FishSpeechSettings.REFERENCE_ID, "saved-reference");
             View library = fishCatalogForm(); startFishCatalogRefresh(library);
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("same"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "same"));
             String cached = store.getString(FishSpeechSettings.VOICE_SAMPLE, "");
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
@@ -1317,8 +1416,8 @@ public final class SpeechSettingsDialogTest {
             RecordedRequest next = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(next); assertEquals("new & title", next.getRequestUrl().queryParameter("title"));
             assertEquals("1", next.getRequestUrl().queryParameter("page_number"));
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("new-query"));
-            assertFalse(store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("old-query"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "new-query"));
+            assertFalse(hasCachedVoice(SpeechSettings.FISH, "old-query"));
             assertEquals("saved-reference", store.getString(FishSpeechSettings.REFERENCE_ID, ""));
             assertEquals(2, server.getRequestCount());
         }
@@ -1326,15 +1425,21 @@ public final class SpeechSettingsDialogTest {
 
     @Test public void aFishPageCannotWriteItsCacheAfterTheProviderChanges() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
-            server.enqueue(fishPage(10000, true, true, false, fishItem("late-fish", "迟到音色"))
-                    .setBodyDelay(250, TimeUnit.MILLISECONDS));
+            java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+            MockResponse late = fishPage(10000, true, true, false, fishItem("late-fish", "迟到音色"));
+            server.setDispatcher(new okhttp3.mockwebserver.Dispatcher() {
+                @Override public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Provider switch timed out");
+                    return late;
+                }
+            });
             prepareFishCatalog(server); store.putString(FishSpeechSettings.REFERENCE_ID, "saved-reference");
             store.putString(BreezeSpeechSettings.VOICE_SAMPLE, "breeze-cache");
             View library = fishCatalogForm(); startFishCatalogRefresh(library);
             assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
-            chooseProvider(3);
-            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400);
-            while (System.nanoTime() < until) { ShadowLooper.idleMainLooper(); LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10)); }
+            try { chooseProvider(3); }
+            finally { release.countDown(); }
+            drainMainFor(400);
             assertEquals("", store.getString(FishSpeechSettings.VOICE_SAMPLE, ""));
             assertEquals("saved-reference", store.getString(FishSpeechSettings.REFERENCE_ID, ""));
             assertEquals("breeze-cache", store.getString(BreezeSpeechSettings.VOICE_SAMPLE, ""));
@@ -1360,12 +1465,13 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(fishPage(10000, null, true, false, fishItem("ready", "可用音色")));
             prepareFishCatalog(server);
             View library = fishCatalogForm(); startFishCatalogRefresh(library);
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "missing").equals("[]"));
+            await(() -> VoiceCatalogCache.isPaged(store.getString(FishSpeechSettings.VOICE_SAMPLE, "")));
+            assertTrue(cachedEntries(activity, store, SpeechSettings.FISH).isEmpty());
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(1, picker.getListView().getCount());
             assertEquals("加载更多", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
             picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("ready"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "ready"));
             picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(2, picker.getListView().getCount());
             assertEquals("刷新", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
@@ -1380,7 +1486,7 @@ public final class SpeechSettingsDialogTest {
             server.enqueue(fishPage(3, null, false, true));
             prepareFishCatalog(server);
             View library = fishCatalogForm(); startFishCatalogRefresh(library);
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("first"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "first"));
             String cached = store.getString(FishSpeechSettings.VOICE_SAMPLE, "");
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
@@ -1392,9 +1498,9 @@ public final class SpeechSettingsDialogTest {
         }
     }
 
-    @Test public void fishCatalogBudgetKeepsTheLoadedWindowSelectable() throws Exception {
+    @Test public void fishCachesEveryLoadedPageAndSelectsTheLastVoice() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
-            for (int page = 0; page < 10; page++) {
+            for (int page = 0; page < 11; page++) {
                 org.json.JSONObject[] entries = new org.json.JSONObject[20];
                 for (int row = 0; row < entries.length; row++) entries[row] = fishItem("voice-" + (page * 20 + row), "音色 " + (page * 20 + row));
                 server.enqueue(fishPage(100000, true, true, false, entries));
@@ -1403,20 +1509,22 @@ public final class SpeechSettingsDialogTest {
             View library = fishCatalogForm(); startFishCatalogRefresh(library);
             for (int page = 1; page <= 10; page++) {
                 int expected = page * 20;
-                await(() -> {
-                    try { return new org.json.JSONArray(store.getString(FishSpeechSettings.VOICE_SAMPLE, "[]")).length() == expected; }
-                    catch (Exception invalid) { return false; }
-                });
+                await(() -> cachedEntries(activity, store, SpeechSettings.FISH).size() == expected);
                 if (page < 10) ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(Dialog.BUTTON_POSITIVE).performClick();
             }
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertTrue(picker.isShowing()); assertEquals(201, picker.getListView().getCount());
-            assertEquals("刷新", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
-            assertTrue(fishCatalogStatus(library).contains("200 项预算"));
+            assertEquals("加载更多", picker.getButton(Dialog.BUTTON_POSITIVE).getText().toString());
+            picker.getButton(Dialog.BUTTON_POSITIVE).performClick();
+            await(() -> picker.getListView().getCount() == 221);
+            assertSame(picker, ShadowDialog.getLatestDialog());
+            List<VoiceCatalog.Entry> cached = cachedEntries(activity, store, SpeechSettings.FISH);
+            assertEquals(220, cached.size());
+            assertEquals("voice-219", cached.get(219).id);
             assertEquals("saved-reference", store.getString(FishSpeechSettings.REFERENCE_ID, ""));
-            assertEquals(10, server.getRequestCount());
-            picker.getListView().performItemClick(null, 200, 200);
-            assertEquals("voice-199", store.getString(FishSpeechSettings.REFERENCE_ID, ""));
+            assertEquals(11, server.getRequestCount());
+            picker.getListView().performItemClick(null, 220, 220);
+            assertEquals("voice-219", store.getString(FishSpeechSettings.REFERENCE_ID, ""));
         }
     }
 
@@ -1432,9 +1540,9 @@ public final class SpeechSettingsDialogTest {
         return option(fishVoiceForm(), "音色库").getWindow().getDecorView();
     }
 
-    private static void startFishCatalogRefresh(View library) {
-        View refresh = library.findViewWithTag("settings.option.刷新音色");
-        assertNotNull(refresh); assertTrue(refresh.performClick()); ShadowLooper.idleMainLooper();
+    private void startFishCatalogRefresh(View library) {
+        assertTrue(filterSheet(library).getButton(Dialog.BUTTON_POSITIVE).performClick());
+        ShadowLooper.idleMainLooper();
     }
 
     private static String fishCatalogStatus(View library) {
@@ -1467,7 +1575,7 @@ public final class SpeechSettingsDialogTest {
         View language = option(advanced, "语言与发音").getWindow().getDecorView();
         assertNull(language.findViewWithTag("settings.option.归一化语言"));
         assertEquals("zh-CN", store.getString(FishSpeechSettings.LANGUAGE, ""));
-        AlertDialog engines = option(root, "语音引擎"); engines.getListView().performItemClick(null, 0, 0);
+        AlertDialog engines = option(root, "语音引擎"); engines.getListView().performItemClick(null, 2, 2);
         assertNotNull(reading.findViewWithTag("settings.option.响度归一化"));
         assertEquals("false", store.getString(FishSpeechSettings.NORMALIZE_LOUDNESS, ""));
         pickLabel(language, "文本归一化", "开启");
@@ -1490,7 +1598,7 @@ public final class SpeechSettingsDialogTest {
         assertEquals("saved-single", store.getString(FishSpeechSettings.REFERENCE_ID, ""));
         assertEquals("多说话人 · 2 位", value("音色"));
         AlertDialog engines = option(root, "语音引擎");
-        engines.getListView().performItemClick(null, 3, 3);
+        engines.getListView().performItemClick(null, 5, 5);
         assertTrue(engines.isShowing()); assertEquals("", store.getString(FishSpeechSettings.ENGINE, ""));
     }
 
@@ -2506,7 +2614,7 @@ public final class SpeechSettingsDialogTest {
             assertEquals("/voices", server.takeRequest(2, TimeUnit.SECONDS).getPath());
             await(() -> store.getString(SpeechSettings.VOICE_SAMPLE, "").contains("Third voice"));
             assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
-            await(() -> store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "").contains("breeze-one"));
+            await(() -> hasCachedVoice(SpeechSettings.BREEZE, "breeze-one"));
             assertEquals(SpeechSettings.MINIMAX, store.getString(SpeechSettings.PROVIDER, ""));
             assertEquals("manual-voice", store.getString(SpeechSettings.MINIMAX_VOICE_ID, ""));
             TextView status = manager.getWindow().getDecorView().findViewWithTag("speech.random.catalog.breeze");
@@ -2578,7 +2686,7 @@ public final class SpeechSettingsDialogTest {
             RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(request);
             assertEquals("1", request.getRequestUrl().queryParameter("page_number"));
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("fish-one"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "fish-one"));
             TextView status = manager.getWindow().getDecorView().findViewWithTag("speech.random.catalog.fish");
             assertTrue(status.getText().toString().contains("首屏"));
             assertTrue(status.getText().toString().contains("更多"));
@@ -2655,7 +2763,7 @@ public final class SpeechSettingsDialogTest {
             manager.getButton(Dialog.BUTTON_POSITIVE).performClick();
             TextView breeze = manager.getWindow().getDecorView().findViewWithTag("speech.random.catalog.breeze");
             await(() -> breeze.getText().toString().contains("分页未前进"));
-            await(() -> store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("fish-valid"));
+            await(() -> hasCachedVoice(SpeechSettings.FISH, "fish-valid"));
             assertEquals("old-breeze-cache", store.getString(BreezeSpeechSettings.VOICE_SAMPLE, ""));
             assertEquals("old-marker", store.getString(VoiceCatalogLabels.BREEZE_QUERY_KEY, ""));
             assertEquals(2, server.getRequestCount());
@@ -2692,9 +2800,10 @@ public final class SpeechSettingsDialogTest {
             AlertDialog manager = option("音色列表管理");
             manager.getButton(Dialog.BUTTON_POSITIVE).performClick();
             TextView status = manager.getWindow().getDecorView().findViewWithTag("speech.random.catalog.fish");
-            await(() -> status.getText().toString().contains("已刷新"));
+            await(() -> status.getText().toString().contains("1 个有效音色"));
+            assertTrue(status.getText().toString().contains("已刷新"));
             assertTrue(status.getText().toString().contains("还有更多"));
-            assertTrue(status.getText().toString().contains("1 个有效音色"));
+            assertTrue(hasCachedVoice(SpeechSettings.FISH, "fish-one"));
         }
     }
 
@@ -3203,7 +3312,7 @@ public final class SpeechSettingsDialogTest {
             scrollToOption(advanced, "音频输出");
             ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("settings.option.音频输出"), false));
             Dialog audio = children.get(children.size() - 1);
-            for (String title : new String[]{"生成音频格式（API）", "采样率", "MP3 码率", "手动填写输出格式"}) {
+            for (String title : new String[]{"生成音频格式（API）", "生成返回方式"}) {
                 scrollToOption(audio, title);
                 AssertionsKt.assertIsDisplayed(compose.onNode(FiltersKt.hasTestTag("settings.option." + title), false));
             }
@@ -3212,7 +3321,7 @@ public final class SpeechSettingsDialogTest {
             scrollToOption(advanced, "语言与表达");
             ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("settings.option.语言与表达"), false));
             Dialog expression = children.get(children.size() - 1);
-            for (String title : new String[]{"语音指令", "语言代码", "指导强度", "说话人增强"}) {
+            for (String title : new String[]{"语音指令", "语言代码", "说话人增强"}) {
                 scrollToOption(expression, title);
                 AssertionsKt.assertIsDisplayed(compose.onNode(FiltersKt.hasTestTag("settings.option." + title), false));
             }
@@ -3325,18 +3434,21 @@ public final class SpeechSettingsDialogTest {
                 scrollToOption(voice, "音色库");
                 ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("settings.option.音色库"), false));
                 Dialog library = children.get(children.size() - 1);
-                scrollToOption(library, "刷新音色");
-                ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("settings.option.刷新音色"), false));
+                savePreview(library, "speech-fish-filters");
+                ActionsKt.performClick(compose.onNode(FiltersKt.hasText("查看音色", false, false), false));
                 RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
                 assertNotNull(sent); assertNull(sent.getHeader("Authorization"));
                 long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (!store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("miuix-public") && System.nanoTime() < until) {
+                while (!VoiceCatalogCache.isPaged(store.getString(FishSpeechSettings.VOICE_SAMPLE, "")) && System.nanoTime() < until) {
                     compose.waitForIdle(); LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
                 }
                 compose.waitForIdle();
-                assertTrue(store.getString(FishSpeechSettings.VOICE_SAMPLE, "").contains("miuix-public"));
+                List<VoiceCatalog.Entry> cached = cachedEntries(compose.getActivity(), store, SpeechSettings.FISH);
+                assertEquals(1, cached.size());
+                assertEquals("miuix-public", cached.get(0).id);
                 AlertDialog picker = (AlertDialog) children.get(children.size() - 1);
                 assertEquals("catalog rows after one page", 2, picker.getListView().getCount());
+                savePreview(picker, "speech-fish-results");
                 ActionsKt.performScrollToIndex(compose.onNode(FiltersKt.hasTestTag("miuix.dialog.choices"), false), 1);
                 AssertionsKt.assertIsDisplayed(compose.onNode(FiltersKt.hasTestTag("miuix.dialog.choice.1"), false));
                 AssertionsKt.assertIsDisplayed(compose.onNode(FiltersKt.hasText("加载更多", false, false), false));
@@ -3387,7 +3499,7 @@ public final class SpeechSettingsDialogTest {
             }
         }
 
-        @Test public void allBreezeCatalogFiltersAndMultipleSelectionsAreReachableInMiuix() {
+        @Test public void allBreezeCatalogFiltersAndMultipleSelectionsAreReachableInMiuix() throws Exception {
             MemoryStore store = new MemoryStore(); store.putString(SpeechSettings.PROVIDER, SpeechSettings.BREEZE);
             compose.runOnUiThread(() -> {
                 page = new SpeechSettingsDialog(compose.getActivity(), store, true, (dialog, cleanup) -> {
@@ -3401,14 +3513,15 @@ public final class SpeechSettingsDialogTest {
             Dialog advanced = children.get(children.size() - 1); scrollToOption(advanced, "音色列表");
             ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("settings.option.音色列表"), false));
             Dialog filters = children.get(children.size() - 1);
+            savePreview(filters, "speech-breeze-filters");
             for (String title : new String[]{"音色范围", "音色搜索", "音色语言", "音色分类", "音色性别", "音色年龄", "音色语气",
-                    "音色口音", "口音标记范围", "音色来源类型", "仅收藏音色", "音色排序", "排序方向", "自定义标签", "刷新音色"}) {
+                    "音色口音", "口音标记范围", "音色来源类型", "仅收藏音色", "音色排序", "排序方向", "自定义标签"}) {
                 scrollToOption(filters, title); AssertionsKt.assertIsDisplayed(compose.onNode(FiltersKt.hasTestTag("settings.option." + title), false));
             }
             scrollToOption(filters, "音色性别"); ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("settings.option.音色性别"), false));
             ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("miuix.dialog.choice.0"), false));
             ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("miuix.dialog.choice.1"), false));
-            ActionsKt.performClick(compose.onNode(FiltersKt.hasTestTag("miuix.dialog.button.-1"), false));
+            ActionsKt.performClick(compose.onNode(FiltersKt.hasText("保存", false, false), false));
             assertEquals(List.of("male", "female"), new SpeechSettings(new LocalOptions(store.values)).breezeSettings.voiceGenders);
         }
 

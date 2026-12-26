@@ -120,19 +120,28 @@ public final class AiMessageEntryHookTest {
     }
 
     @Test public void douyin413KeepsNativeRowsWhenOneContactNeedsTheLocalFallback() throws Exception {
+        checkNativeRows(HostAdaptation.PROFILE_413, 0x7f0d1b3e, 0x7f0aa6fa, 0x7f0a10e4, 0x7f0ab833);
+    }
+
+    @Test public void douyin417BindsTheNewRowAndHidesItsUnboundTimestamp() throws Exception {
+        checkNativeRows(HostAdaptation.PROFILE_417, 0x7f0d1b14, 0x7f0aa683, 0x7f0a10f3, 0x7f0ab77b);
+    }
+
+    private void checkNativeRows(HostAdaptation.Profile profile, int layout, int rowId, int avatar, int timestamp)
+            throws Exception {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
-        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        HostAdaptation.setCurrentProfile(profile);
         MessageActivity activity = activity();
         try {
             View list = list(activity, root(activity));
             AiMessageEntryHook.InlineContacts insertion = AiMessageEntryHook.InlineContacts.attach(activity, list);
             assertNotNull(insertion);
-            FrameLayout nativeRow = nativeContactRow(activity);
+            FrameLayout nativeRow = nativeContactRow(activity, rowId, avatar, timestamp);
             AtomicInteger count = new AtomicInteger();
             activity.rowInflater = new LayoutInflater(activity) {
                 @Override public LayoutInflater cloneInContext(Context context) { return this; }
                 @Override public View inflate(int resource, ViewGroup root, boolean attach) {
-                    assertEquals(0x7f0d1b3e, resource);
+                    assertEquals(layout, resource);
                     assertFalse(attach);
                     if (count.getAndIncrement() == 0) return nativeRow;
                     throw new IllegalStateException("Invalid fixture row");
@@ -142,6 +151,7 @@ public final class AiMessageEntryHookTest {
             insertion.bind(List.of(model("native", true, "原生行"), model("local", true, "备用行")), opened::set);
             assertEquals(2, insertion.rows.getChildCount());
             assertTrue("The successfully bound native row stays attached", nativeRow == insertion.rows.getChildAt(0));
+            assertEquals(View.GONE, nativeRow.findViewById(timestamp).getVisibility());
             assertTrue(insertion.rows.getChildAt(0).performClick());
             assertEquals("native", opened.get());
             assertTrue(insertion.rows.getChildAt(1).performClick());
@@ -153,17 +163,21 @@ public final class AiMessageEntryHookTest {
     }
 
     private static FrameLayout nativeContactRow(Context context) {
+        return nativeContactRow(context, 0x7f0aa6fa, 0x7f0a10e4, 0x7f0ab833);
+    }
+
+    private static FrameLayout nativeContactRow(Context context, int rowId, int avatarId, int timestamp) {
         FrameLayout row = new FrameLayout(context);
-        row.setId(0x7f0aa6fa);
+        row.setId(rowId);
         row.setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1, 72));
-        for (int id : new int[]{0x7f0a9fa0, 0x7f0a9f1c, 0x7f0ab833}) {
+        for (int id : new int[]{0x7f0a9fa0, 0x7f0a9f1c, timestamp}) {
             IMLightTextView text = new IMLightTextView(context);
             text.setId(id);
-            text.setUseBoringLayout(id == 0x7f0ab833);
+            text.setUseBoringLayout(id == timestamp);
             row.addView(text, new FrameLayout.LayoutParams(-2, -2));
         }
         ImageView avatar = new ImageView(context);
-        avatar.setId(0x7f0a10e4);
+        avatar.setId(avatarId);
         row.addView(avatar);
         return row;
     }

@@ -9,16 +9,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ConnectException;
+import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
 import java.net.UnknownHostException;
-import java.security.cert.Certificate;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLHandshakeException;
 
 import static org.junit.Assert.*;
@@ -27,6 +26,14 @@ public final class AiExtensionHttpCatalogueFailureTest {
     private static final String ENDPOINT = "https://catalogue-fixture.example.test/v1/models";
     private static final String KEY = "catalogue-fixture-key";
     private static final String RAW = "sensitive diagnostic " + ENDPOINT + " " + KEY;
+
+    @Test public void cleartextEndpointIsRejectedBeforeOpeningTheTransport() {
+        Fixture fixture = new Fixture(200, null, null);
+        assertThrows(IllegalArgumentException.class, () -> AiExtensionHttp.request(
+                "http://catalogue-fixture.example.test/v1/models", "GET", Map.of(), null,
+                deadline(), 256, (status, headers, body) -> status, null, fixture::open));
+        assertEquals(0, fixture.opens.get());
+    }
 
     @Test public void dnsFailureBeforeHttpStatusRemainsOneGet() {
         assertWaitingFailure(new UnknownHostException(RAW), TransportReason.DNS, AiExtensionHttp.Kind.TRANSPORT);
@@ -134,7 +141,7 @@ public final class AiExtensionHttpCatalogueFailureTest {
                     deadline, 256, reader, null, this::open);
         }
 
-        private HttpsURLConnection open(URI endpoint) throws IOException {
+        private HttpURLConnection open(URI endpoint) throws IOException {
             assertEquals(ENDPOINT, endpoint.toString());
             opens.incrementAndGet();
             connection = new FixtureConnection(endpoint.toURL(), status, statusFailure, bodyFailure);
@@ -142,7 +149,7 @@ public final class AiExtensionHttpCatalogueFailureTest {
         }
     }
 
-    private static final class FixtureConnection extends HttpsURLConnection {
+    private static final class FixtureConnection extends HttpURLConnection {
         final AtomicInteger statusReads = new AtomicInteger();
         final AtomicInteger bodyOpens = new AtomicInteger();
         private final int status;
@@ -174,8 +181,5 @@ public final class AiExtensionHttpCatalogueFailureTest {
         @Override public void connect() { throw new AssertionError("No real network is allowed"); }
         @Override public void disconnect() { }
         @Override public boolean usingProxy() { return false; }
-        @Override public String getCipherSuite() { return "fixture"; }
-        @Override public Certificate[] getLocalCertificates() { return null; }
-        @Override public Certificate[] getServerCertificates() { return null; }
     }
 }

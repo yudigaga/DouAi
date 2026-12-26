@@ -45,7 +45,7 @@ final class HostAiFileViewer implements AutoCloseable {
     }
 
     boolean show(Uri source, String label, BooleanSupplier allowed) {
-        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413 || Looper.myLooper() != main.getLooper()
+        if (!HostAdaptation.is413Or417() || Looper.myLooper() != main.getLooper()
                 || owner.isFinishing() || owner.isDestroyed() || source == null || allowed == null
                 || !allowed.getAsBoolean() || !("content".equalsIgnoreCase(source.getScheme())
                 || "file".equalsIgnoreCase(source.getScheme()))) return false;
@@ -87,20 +87,21 @@ final class HostAiFileViewer implements AutoCloseable {
             this.allowed = allowed;
             this.binding = binding;
             LayoutInflater inflater = owner.getLayoutInflater();
-            View chrome = inflater.inflate(0x7f0d00f8, null);
-            View content = inflater.inflate(0x7f0d13cd, null);
+            boolean host417 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417;
+            View chrome = inflater.inflate(host417 ? 0x7f0d00f3 : 0x7f0d00f8, null);
+            View content = inflater.inflate(host417 ? 0x7f0d13ad : 0x7f0d13cd, null);
             mountContent(chrome, content, owner);
             heading = require(chrome, 0x7f0a3d6c, TextView.class);
             heading.setText(label);
-            require(chrome, 0x7f0a68bb, View.class).setOnClickListener(ignored -> dismiss());
-            require(chrome, 0x7f0a7ba8, View.class).setVisibility(View.GONE);
+            require(chrome, host417 ? 0x7f0a6844 : 0x7f0a68bb, View.class).setOnClickListener(ignored -> dismiss());
+            require(chrome, host417 ? 0x7f0a7b5a : 0x7f0a7ba8, View.class).setVisibility(View.GONE);
             readerMount = require(content, 0x7f0a89b8, ViewGroup.class);
-            tabs = require(content, 0x7f0a9108, View.class);
+            tabs = require(content, host417 ? 0x7f0a90ab : 0x7f0a9108, View.class);
             if (!binding.tabType.isInstance(tabs)) throw new IllegalStateException("Unexpected reader tabs");
             loading = require(content, 0x7f0a5636, View.class);
-            passwordPane = require(content, 0x7f0a8722, View.class);
-            password = require(content, 0x7f0a56d0, EditText.class);
-            require(content, 0x7f0a95d3, View.class).setOnClickListener(ignored -> submitPassword());
+            passwordPane = require(content, host417 ? 0x7f0a86c5 : 0x7f0a8722, View.class);
+            password = require(content, host417 ? 0x7f0a5668 : 0x7f0a56d0, EditText.class);
+            require(content, host417 ? 0x7f0a956e : 0x7f0a95d3, View.class).setOnClickListener(ignored -> submitPassword());
             showLoading();
             setContentView(chrome);
             setOwnerActivity(owner);

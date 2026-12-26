@@ -7,12 +7,14 @@ import android.view.SurfaceView;
 
 import androidx.annotation.RequiresApi;
 
+import com.douai.module.scan.HostAdaptation;
+
 import java.lang.ref.Reference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Reads the existing Douyin 41.3 parent-to-player-buffer mapping without changing playback. */
+/** Reads the existing Douyin parent-to-player-buffer mapping without changing playback. */
 final class FeedPlaybackSurface {
     private final Field bindings, parent, visibleAttachment, hidden, surface, width, height;
 
@@ -27,7 +29,8 @@ final class FeedPlaybackSurface {
 
     @RequiresApi(29)
     private FeedPlaybackSurface(ClassLoader loader) throws ReflectiveOperationException {
-        Class<?> registry = Class.forName("X.1U7Q", false, loader);
+        Class<?> registry = Class.forName(HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417
+                ? "X.0HDA" : "X.1U7Q", false, loader);
         Class<?> container = Class.forName(
                 "com.ss.android.ugc.aweme.player.sdk.util.SurfaceControlContainer", false, loader);
         bindings = field(registry, "LJFF", ConcurrentHashMap.class, true);

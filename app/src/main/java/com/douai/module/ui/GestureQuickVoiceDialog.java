@@ -24,6 +24,7 @@ import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SettingsStore;
 import com.douai.module.config.SpeechSettings;
 import com.douai.module.feature.VoiceCatalog;
+import com.douai.module.feature.VoiceCatalogCache;
 import com.douai.module.feature.VoiceCatalogLabels;
 import com.douai.module.feature.VoiceNameTranslationCache;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
@@ -34,6 +35,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -47,6 +51,7 @@ public final class GestureQuickVoiceDialog {
                                      Consumer<AlertDialog> show) {
         SpeechSettings speech;
         String provider;
+        String sample = "";
         List<VoiceCatalog.Entry> entries = Collections.emptyList();
         try {
             Map<String, ?> values = store.snapshot();
@@ -55,17 +60,11 @@ public final class GestureQuickVoiceDialog {
             provider = snapshot.text(SpeechSettings.PROVIDER, SpeechSettings.LOCAL);
             if (speech.minimax) {
                 entries = VoiceCatalog.parse(store.getString(SpeechSettings.MINIMAX_VOICE_SAMPLE, ""), "", "", "");
-            } else if (speech.breeze) {
-                String sample = snapshot.text(BreezeSpeechSettings.VOICE_SAMPLE, "");
-                if (!sample.trim().isEmpty() && VoiceCatalogLabels.queryKey(speech).equals(
-                        snapshot.text(VoiceCatalogLabels.BREEZE_QUERY_KEY, ""))) {
-                    entries = VoiceCatalog.parse(sample, "", "", "");
-                }
-            } else if (speech.fish) {
-                String sample = snapshot.text(FishSpeechSettings.VOICE_SAMPLE, "");
-                if (!sample.trim().isEmpty() && VoiceCatalogLabels.queryKey(speech).equals(
-                        snapshot.text(VoiceCatalogLabels.FISH_QUERY_KEY, ""))) {
-                    entries = VoiceCatalog.parse(sample, "", "", "");
+            } else if (speech.breeze || speech.fish) {
+                String queryKey = VoiceCatalogLabels.queryKey(speech);
+                sample = matchingSample(snapshot, speech, queryKey);
+                if (!sample.trim().isEmpty() && !VoiceCatalogCache.isPaged(sample)) {
+                    entries = VoiceCatalogCache.readEntries(activity, queryKey, sample);
                 }
             } else if (speech.thirdParty) {
                 entries = VoiceCatalog.parse(store.getString(THIRD_PARTY_SAMPLE, ""), speech);
@@ -87,7 +86,7 @@ public final class GestureQuickVoiceDialog {
         String nameKey = speech.fish ? FishSpeechSettings.VOICE_NAME : speech.breeze ? BreezeSpeechSettings.VOICE_NAME
                 : speech.minimax ? SpeechSettings.MINIMAX_VOICE_NAME : SpeechSettings.SELECTED_VOICE_NAME;
         List<VoiceCatalog.Entry> availableEntries = entries;
-        if (entries.isEmpty() && !speech.fish) {
+        if (entries.isEmpty() && !speech.fish && !VoiceCatalogCache.isPaged(sample)) {
             return new MiuixDialogBuilder(activity, true).setTitle("切换音色")
                     .setMessage("尚无缓存音色列表，请先到文本转语音设置获取音色。")
                     .setNegativeButton("关闭", null)
@@ -100,8 +99,7 @@ public final class GestureQuickVoiceDialog {
         }
 
         if (speech.fish || speech.breeze) {
-            if (entries.size() > 200) entries = new ArrayList<>(entries.subList(0, 200));
-            return new CachedProviderPicker(activity, store, speech, provider, entries,
+            return new CachedProviderPicker(activity, store, speech, provider, sample, entries,
                     key, nameKey, openSettings, show).create();
         }
 
@@ -142,15 +140,27 @@ public final class GestureQuickVoiceDialog {
         return builder.create();
     }
 
+    private static String matchingSample(LocalOptions options, SpeechSettings speech, String queryKey) {
+        if (!queryKey.equals(options.text(VoiceCatalogLabels.queryStorageKey(speech), ""))) return "";
+        return options.text(speech.fish ? FishSpeechSettings.VOICE_SAMPLE : BreezeSpeechSettings.VOICE_SAMPLE, "");
+    }
+
     /** A cached-only search; the full settings screen owns directory and translation requests. */
     private static final class CachedProviderPicker {
+        private static final ExecutorService READER = Executors.newSingleThreadExecutor(work -> {
+            Thread thread = new Thread(work, "DouAi-quick-voices");
+            thread.setDaemon(true);
+            return thread;
+        });
         private final Activity activity;
         private final SettingsStore store;
         private final SpeechSettings speech;
-        private final String provider, scope, queryKey, key, nameKey;
-        private final List<VoiceCatalog.Entry> entries;
+        private final String provider, scope, queryKey, key, nameKey, sample;
+        private List<VoiceNameTranslationCache.Row> rows;
+        private VoiceNameTranslationCache names;
+        private Future<?> loading;
+        private int generation;
         private final List<VoiceCatalog.Entry> visible = new ArrayList<>();
-        private final VoiceNameTranslationCache names;
         private final Runnable openSettings;
         private final Consumer<AlertDialog> show;
         private final EditText search;
@@ -158,14 +168,17 @@ public final class GestureQuickVoiceDialog {
         private AlertDialog picker;
 
         CachedProviderPicker(Activity activity, SettingsStore store, SpeechSettings speech, String provider,
-                             List<VoiceCatalog.Entry> entries, String key, String nameKey,
+                             String sample, List<VoiceCatalog.Entry> entries, String key, String nameKey,
                              Runnable openSettings, Consumer<AlertDialog> show) {
             this.activity = activity; this.store = store; this.speech = speech; this.provider = provider;
-            this.entries = entries; this.key = key; this.nameKey = nameKey;
+            this.key = key; this.nameKey = nameKey; this.sample = sample;
             this.openSettings = openSettings; this.show = show;
             scope = VoiceNameTranslationCache.scope(speech);
             queryKey = VoiceCatalogLabels.queryKey(speech);
-            names = VoiceNameTranslationCache.read(store);
+            if (!VoiceCatalogCache.isPaged(sample)) {
+                names = VoiceNameTranslationCache.read(store);
+                rows = index(entries, names);
+            }
             search = new EditText(ModuleTheme.themedContext(activity));
             search.setTag("speech.quick.voice.search");
             search.setContentDescription("搜索音色");
@@ -200,7 +213,15 @@ public final class GestureQuickVoiceDialog {
             });
             builder.setPositiveButton("文本转语音设置", (dialog, which) -> openSettings.run());
             picker = builder.create();
-            picker.setOnShowListener(ignored -> update());
+            picker.setOnShowListener(ignored -> {
+                if (rows == null) loadPages();
+                else update();
+            });
+            picker.setOnDismissListener(ignored -> {
+                generation++;
+                if (loading != null) loading.cancel(true);
+                loading = null;
+            });
             search.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
                 @Override public void onTextChanged(CharSequence value, int start, int before, int count) { update(); }
@@ -209,12 +230,49 @@ public final class GestureQuickVoiceDialog {
             return picker;
         }
 
+        private List<VoiceNameTranslationCache.Row> index(List<VoiceCatalog.Entry> entries, VoiceNameTranslationCache aliases) {
+            List<VoiceNameTranslationCache.Row> indexed = new ArrayList<>(entries.size());
+            for (VoiceCatalog.Entry entry : entries) indexed.add(aliases.row(scope, entry));
+            return indexed;
+        }
+
+        private void loadPages() {
+            if (!current()) { picker.dismiss(); return; }
+            status.setText("正在读取本机音色…");
+            int ticket = ++generation;
+            Handler main = new Handler(Looper.getMainLooper());
+            loading = READER.submit(() -> {
+                try {
+                    List<VoiceCatalog.Entry> entries = VoiceCatalogCache.readEntries(activity.getApplicationContext(), queryKey, sample);
+                    if (Thread.currentThread().isInterrupted()) return;
+                    VoiceNameTranslationCache aliases = VoiceNameTranslationCache.read(store);
+                    List<VoiceNameTranslationCache.Row> indexed = index(entries, aliases);
+                    main.post(() -> {
+                        if (ticket != generation || !picker.isShowing()) return;
+                        loading = null;
+                        names = aliases;
+                        rows = indexed;
+                        update();
+                    });
+                } catch (IllegalArgumentException invalid) {
+                    main.post(() -> {
+                        if (ticket != generation || !picker.isShowing()) return;
+                        loading = null;
+                        if (!current()) { picker.dismiss(); return; }
+                        status.setText("本机音色缓存无法读取，请到文本转语音设置重新获取。");
+                    });
+                }
+            });
+        }
+
         private boolean current() {
-            if (!sameProvider(store, provider)) return false;
+            if (activity.isFinishing() || activity.isDestroyed()) return false;
             try {
-                SpeechSettings current = new SpeechSettings(new LocalOptions(store.snapshot()));
-                return scope.equals(VoiceNameTranslationCache.scope(current))
-                        && queryKey.equals(VoiceCatalogLabels.queryKey(current));
+                LocalOptions snapshot = new LocalOptions(store.snapshot());
+                if (!provider.equals(snapshot.text(SpeechSettings.PROVIDER, SpeechSettings.LOCAL))) return false;
+                SpeechSettings current = new SpeechSettings(snapshot);
+                return queryKey.equals(VoiceCatalogLabels.queryKey(current))
+                        && sample.equals(matchingSample(snapshot, current, queryKey));
             }
             catch (RuntimeException invalid) { return false; }
         }
@@ -222,27 +280,31 @@ public final class GestureQuickVoiceDialog {
         private void update() {
             if (picker == null || !picker.isShowing()) return;
             if (!current()) { picker.dismiss(); return; }
+            if (rows == null) return;
             String query = search.getText().toString().trim();
             visible.clear();
-            if (speech.fish && (query.isEmpty() || "接口默认音色".contains(query))) visible.add(null);
-            int matched = 0;
-            for (VoiceCatalog.Entry entry : entries) if (names.matches(scope, entry, query)) {
-                visible.add(entry); matched++;
-            }
-            String[] labels = new String[visible.size()]; int selected = -1;
+            List<String> labels = new ArrayList<>();
             String selectedId = store.getString(key, "");
-            for (int index = 0; index < visible.size(); index++) {
-                VoiceCatalog.Entry entry = visible.get(index);
-                labels[index] = entry == null ? "接口默认音色" : names.displayName(scope, entry) + " · " + entry.id
-                        + (entry.labels.isEmpty() ? "" : "\n" + String.join(" · ", entry.labels));
-                if (entry == null ? selectedId.isEmpty() : entry.id.equals(selectedId)) selected = index;
+            int selected = -1;
+            if (speech.fish && (query.isEmpty() || "接口默认音色".contains(query))) {
+                visible.add(null); labels.add("接口默认音色");
+                if (selectedId.isEmpty()) selected = 0;
+            }
+            String[] terms = VoiceNameTranslationCache.searchTerms(query);
+            int matched = 0;
+            for (VoiceNameTranslationCache.Row row : rows) if (row.matches(terms)) {
+                if (row.entry.id.equals(selectedId)) selected = visible.size();
+                visible.add(row.entry);
+                labels.add(row.label);
+                matched++;
             }
             String emptyStatus = visible.isEmpty() ? activity.getString(R.string.voice_quick_catalog_empty) : "";
-            status.setText(activity.getString(R.string.voice_quick_catalog_status, entries.size(), matched, emptyStatus));
-            MiuixDialogBuilder.updateSingleChoiceItems(picker, labels, selected, (dialog, index) -> choose(index));
+            status.setText(activity.getString(R.string.voice_quick_catalog_status, rows.size(), matched, emptyStatus));
+            MiuixDialogBuilder.updateSingleChoiceItems(picker, labels.toArray(new String[0]), selected, (dialog, index) -> choose(index));
         }
 
         private void choose(int index) {
+            if (!picker.isShowing()) return;
             if (!current()) { picker.dismiss(); return; }
             if (index < 0 || index >= visible.size()) return;
             VoiceCatalog.Entry entry = visible.get(index);

@@ -55,6 +55,33 @@ public final class HostAdaptationTest {
         assertEquals("d5w", HostAdaptation.PROFILE_408.getFeedResources().get(2131369833));
     }
 
+    @Test public void version417ExtendsThePreviousFeatureSetWithIndependentVerifiedRules() throws Exception {
+        HostAdaptation.Profile profile = HostAdaptation.PROFILE_417;
+        assertEquals("douyin-host-rules-41.7.0.tsv", profile.rulesAsset);
+        assertFalse(profile.matchesRules(HostAdaptation.PROFILE_413.fingerprint));
+        Set<String> previous = new HashSet<>(), current = new HashSet<>();
+        try (FileInputStream oldRules = new FileInputStream(HostApkTestProfile.assetFile(HostAdaptation.PROFILE_413.rulesAsset));
+             FileInputStream newRules = new FileInputStream(HostApkTestProfile.assetFile(profile.rulesAsset))) {
+            for (HostRule rule : HostRuleSet.parse(oldRules).getRules()) previous.add(rule.getId());
+            HostRuleSet rules = HostRuleSet.parse(newRules);
+            assertTrue(profile.matchesRules(rules.getFingerprint()));
+            assertTrue(HostAdaptation.matchesRules(rules.getFingerprint()));
+            for (HostRule rule : rules.getRules()) current.add(rule.getId());
+        }
+        assertTrue(current.containsAll(previous));
+        for (HostFeatureCatalog.Feature feature : HostFeatureCatalog.getFeatures()) {
+            for (String id : feature.rulesFor(profile)) {
+                assertTrue(feature.id + " references " + id, current.contains(id));
+            }
+        }
+        assertTrue(current.containsAll(Set.of("digg_core_presenter_bind", "digg_view_model_like",
+                "digg_view_model_state", "adv_ui_publish_attach", "adv_profile_render", "adv_profile_own",
+                "adv_profile_root", "adv_profile_number", "adv_ui_hidden_recall_task",
+                "adv_ui_hidden_background_task", "adv_ui_hidden_list_recall_task", "adv_im_cell_bind",
+                "adv_im_cell_message", "adv_im_cell_recycle", "media_video_control", "comment_reply_notice_is_reply",
+                "comment_request_factory")));
+    }
+
     @Test public void version413BindsItsOwnRulesToItsProfile() throws Exception {
         HostAdaptation.Profile profile = HostAdaptation.forVersion("41.3.0", 410301L);
         assertNotNull(profile);

@@ -67,7 +67,7 @@ final class HostPlaybackSpeedAccess {
         return readEffective(player, false);
     }
 
-    /** 41.3 reports -1 until the engine's speed callback has supplied a measurement. */
+    /** 41.3 and 41.7 report -1 until the engine's speed callback has supplied a measurement. */
     float readEffectiveOrPending(Object player) throws ReflectiveOperationException {
         return readEffective(player, true);
     }

@@ -1,5 +1,7 @@
 package com.douai.module.feature;
 
+import android.content.Context;
+
 import com.douai.module.config.BreezeSpeechSettings;
 import com.douai.module.config.FishSpeechSettings;
 import com.douai.module.config.LocalOptions;
@@ -11,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CancellationException;
 
 /** Chooses one provider and one cached voice for an individual synthesis request. */
 public final class RandomSpeechVoice {
@@ -31,11 +34,12 @@ public final class RandomSpeechVoice {
         }
     }
 
-    /**
-     * Assesses one configured source without selecting a voice, writing settings, logging, or doing I/O.
-     * The catalog sample and query marker are read from the supplied immutable options snapshot.
-     */
     public static Assessment assess(LocalOptions options, String source) {
+        return assess(null, options, source);
+    }
+
+    /** Resolves the snapshot's local voice catalog without selecting a voice or contacting the provider. */
+    public static Assessment assess(Context context, LocalOptions options, String source) {
         if (options == null || source == null || !SpeechSettings.PROVIDERS.contains(source)) {
             return assessment(false, 0, "invalid_config_or_error");
         }
@@ -45,10 +49,12 @@ public final class RandomSpeechVoice {
         try {
             SpeechSettings settings = new SpeechSettings(options.withOverrides(Map.of(SpeechSettings.PROVIDER, source)));
             if (incompatible(settings)) return assessment(false, 0, "incompatible_mode");
-            Catalog catalog = voices(options, settings);
+            Catalog catalog = voices(context, options, settings);
             return catalog.voices.isEmpty()
                     ? assessment(false, 0, catalog.reason)
                     : new Assessment(true, catalog.voices.size(), "eligible", "可参与大随机");
+        } catch (CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException invalid) {
             return assessment(false, 0, "invalid_config_or_error");
         }
@@ -73,6 +79,10 @@ public final class RandomSpeechVoice {
     }
 
     static LocalOptions select(LocalOptions options, Random random, boolean systemAvailable) {
+        return select(null, options, random, systemAvailable);
+    }
+
+    static LocalOptions select(Context context, LocalOptions options, Random random, boolean systemAvailable) {
         SpeechSettings current = new SpeechSettings(options);
         if (SpeechSettings.RANDOM_OFF.equals(current.randomMode)) return options;
         String currentSource = source(current);
@@ -90,7 +100,7 @@ public final class RandomSpeechVoice {
                 noCandidates();
                 throw new IllegalArgumentException("当前语音来源使用混音或多说话人模式，请先切换单音色模式");
             }
-            Catalog catalog = voices(options, current);
+            Catalog catalog = voices(context, options, current);
             List<VoiceCatalog.Entry> voices = catalog.voices;
             candidate(currentSource, catalog.reason, voices.size());
             if (voices.isEmpty()) {
@@ -111,7 +121,7 @@ public final class RandomSpeechVoice {
             }
             SpeechSettings candidate = new SpeechSettings(options.withOverrides(Map.of(SpeechSettings.PROVIDER, source)));
             if (incompatible(candidate)) { candidate(source, "incompatible_mode", 0); continue; }
-            Catalog catalog = voices(options, candidate);
+            Catalog catalog = voices(context, options, candidate);
             List<VoiceCatalog.Entry> voices = catalog.voices;
             candidate(source, catalog.reason, voices.size());
             if (!voices.isEmpty()) { available.add(source); catalogs.add(voices); }
@@ -196,7 +206,7 @@ public final class RandomSpeechVoice {
                 || settings.fish && !"single".equals(settings.fishSettings.voiceMode);
     }
 
-    private static Catalog voices(LocalOptions options, SpeechSettings settings) {
+    private static Catalog voices(Context context, LocalOptions options, SpeechSettings settings) {
         try {
             if (settings.thirdParty) {
                 if (!settings.getTemplate.contains("{voice}")) return empty("invalid_config");
@@ -216,17 +226,20 @@ public final class RandomSpeechVoice {
                 if (settings.fishSettings.apiKey.isEmpty()) return empty("missing_key");
             }
             String marker = VoiceCatalogLabels.queryStorageKey(settings);
-            if (!VoiceCatalogLabels.queryKey(settings).equals(options.text(marker, ""))) return empty("stale_or_missing_catalog");
+            String queryKey = VoiceCatalogLabels.queryKey(settings);
+            if (!queryKey.equals(options.text(marker, ""))) return empty("stale_or_missing_catalog");
             String sample = options.text(settings.fish ? FishSpeechSettings.VOICE_SAMPLE
                     : settings.breeze ? BreezeSpeechSettings.VOICE_SAMPLE
                     : settings.minimax ? SpeechSettings.MINIMAX_VOICE_SAMPLE : SpeechSettings.VOICE_SAMPLE, "");
             List<VoiceCatalog.Entry> parsed;
             try {
-                parsed = settings.thirdParty ? VoiceCatalog.parse(sample, settings)
-                        : VoiceCatalog.parse(sample, "", "", "");
-            } catch (RuntimeException invalidCatalog) {
+                if (settings.fish || settings.breeze) parsed = VoiceCatalogCache.readEntries(context, queryKey, sample);
+                else if (settings.thirdParty) parsed = VoiceCatalog.parse(sample, settings);
+                else parsed = VoiceCatalog.parse(sample, "", "", "");
+            } catch (IllegalArgumentException invalidCatalog) {
                 return empty("invalid_or_empty_catalog");
             }
+            if (parsed.isEmpty()) return empty("invalid_or_empty_catalog");
             List<VoiceCatalog.Entry> valid = new ArrayList<>();
             for (VoiceCatalog.Entry entry : parsed) {
                 try {
@@ -243,7 +256,8 @@ public final class RandomSpeechVoice {
                 else if (settings.fish) chosen.validateFish();
             }
             return new Catalog(valid, valid.isEmpty() ? "no_valid_voices" : "eligible");
-        } catch (RuntimeException invalid) { return empty("invalid_config_or_error"); }
+        } catch (CancellationException cancelled) { throw cancelled; }
+        catch (RuntimeException invalid) { return empty("invalid_config_or_error"); }
     }
 
     private static LocalOptions selected(LocalOptions options, String source, VoiceCatalog.Entry voice) {

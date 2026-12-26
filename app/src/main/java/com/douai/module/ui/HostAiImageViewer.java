@@ -55,7 +55,7 @@ final class HostAiImageViewer {
                         BooleanSupplier stillValid, Runnable fallback) {
         if (Looper.myLooper() != Looper.getMainLooper() || owner == null || images == null
                 || selectedIndex < 0 || selectedIndex >= images.size() || images.get(selectedIndex) == null
-                || HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413
+                || !HostAdaptation.is413Or417()
                 || !HostAdaptation.TARGET_PACKAGE.equals(owner.getPackageName()) || !hasSameProcessActivity(owner)) return false;
         try {
             List<ChatImage> gallery = images.size() <= MAX_GALLERY_IMAGES

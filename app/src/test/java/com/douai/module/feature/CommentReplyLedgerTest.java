@@ -645,6 +645,107 @@ public final class CommentReplyLedgerTest {
         assertFalse(ledger.submitted(100, "unclaimed"));
     }
 
+    @Test public void publishedRepliesSurviveRestartAndKeepTheirRootSeparateFromTheQuota() {
+        assertTrue(ledger.claim(100, "question", "parent", 1, "try1"));
+        assertTrue(ledger.submitted(100, "question", "try1"));
+        ledger.finish(100, "question", "sent", "try1", "work", "root", "answer");
+        Map<String, ?> saved = preferences.getAll();
+        ledger.finish(100, "question", "sent", "try1", "work", "root", "answer");
+        ledger.finish(100, "question", "sent", "try1", "work", "other-root", "other-answer");
+        ledger.finish(100, "question", "unknown", "try1");
+
+        CommentReplyLedger restarted = recreate();
+        assertEquals("root", restarted.publishedRoot(100, "work", "answer"));
+        assertEquals("", restarted.publishedRoot(100, "other-work", "answer"));
+        assertEquals("", restarted.publishedRoot(101, "work", "answer"));
+        assertEquals("", restarted.publishedRoot(100, "work", "other-answer"));
+        assertEquals(saved, preferences.getAll());
+        assertEquals(1, restarted.health().total);
+        assertTrue(restarted.threadExhausted(100, "parent", 1));
+        assertFalse(restarted.threadExhausted(100, "root", 1));
+        assertTrue(restarted.claim(100, "follow-up", "answer", 1, "try2"));
+        assertFalse(restarted.claim(100, "question", "answer", 1, "try3"));
+    }
+
+    @Test public void onlyTheCurrentSubmittedAttemptCanProvideLateEvidence() {
+        assertTrue(ledger.claim(100, "question", "parent", 3, "old"));
+        ledger.finish(100, "question", "failed", "old", "work", "root", "answer");
+        clock.advance(CommentReplyLedger.RETRY_DELAY_MILLIS);
+        assertTrue(ledger.claim(100, "question", "parent", 3, "active"));
+        assertTrue(ledger.submitted(100, "question", "active"));
+        ledger.finish(100, "question", "unknown", "active", "work", "root", "answer");
+        assertEquals("", ledger.publishedRoot(100, "work", "answer"));
+        CommentReplyLedger restarted = recreate();
+        restarted.finish(100, "question", "sent", "old", "work", "root", "answer");
+        assertEquals("", restarted.publishedRoot(100, "work", "answer"));
+        assertEquals("unknown", restarted.diagnosticStatus(100, "question"));
+        restarted.finish(100, "question", "sent", "active", "work", "root", "answer");
+        assertEquals("root", ledger.publishedRoot(100, "work", "answer"));
+        assertEquals("sent", ledger.diagnosticStatus(100, "question"));
+    }
+
+    @Test public void ambiguousOrUnprovenReceiptsCannotAuthorizeFollowUps() {
+        for (String id : new String[]{null, "", "0", "-1", " ", " bad ", "x".repeat(513),
+                "question", "work", "root", "parent"}) {
+            reset();
+            assertTrue(ledger.claim(100, "question", "parent", 3, "try"));
+            assertTrue(ledger.submitted(100, "question", "try"));
+            ledger.finish(100, "question", "sent", "try", "work", "root", id);
+            assertEquals("", ledger.publishedRoot(100, "work", id));
+            assertEquals("sent", ledger.diagnosticStatus(100, "question"));
+        }
+        reset();
+        assertTrue(ledger.claim(100, "unsent", "parent", 3, "current"));
+        ledger.finish(100, "unsent", "sent", "current", "work", "root", "unsent-cid");
+        assertEquals("", ledger.publishedRoot(100, "work", "unsent-cid"));
+        for (String root : List.of("one", "two")) {
+            assertTrue(ledger.claim(100, "question-" + root, root, 3, "current"));
+            assertTrue(ledger.submitted(100, "question-" + root, "current"));
+            ledger.finish(100, "question-" + root, "sent", "current", "work", root, "collision");
+        }
+        assertEquals("", recreate().publishedRoot(100, "work", "collision"));
+    }
+
+    @Test public void lookupCannotRecoverOtherPendingClaimsOrAcceptMissingOwnerTokens() {
+        assertTrue(ledger.claim(100, "active", "parent", 3, "still-working"));
+        assertTrue(ledger.claim(100, "question", "parent", 3, "current"));
+        assertTrue(ledger.submitted(100, "question", "current"));
+        ledger.finish(100, "question", "sent", null, "work", "root", "answer");
+        assertEquals("", ledger.publishedRoot(100, "work", "answer"));
+        assertEquals("submitted", ledger.diagnosticStatus(100, "question"));
+        ledger.finish(100, "question", "sent", "current", "work", "root", "answer");
+        assertEquals("root", ledger.publishedRoot(100, "work", "answer"));
+        assertEquals("pending", ledger.diagnosticStatus(100, "active"));
+        assertTrue(ledger.submitted(100, "active", "still-working"));
+    }
+
+    @Test public void receiptAndSentStatusUseOneCommitAndFailedPersistenceCannotAuthorizeReplies() {
+        assertTrue(ledger.claim(100, "question", "parent", 3, "current"));
+        assertTrue(ledger.submitted(100, "question", "current"));
+        int[] writes = {0};
+        CommentReplyLedger writer = new CommentReplyLedger(preferences, clock, editor -> {
+            writes[0]++;
+            return editor.commit();
+        });
+        writer.finish(100, "question", "sent", "current", "work", "root", "answer");
+        assertEquals(1, writes[0]);
+        assertEquals("root", writer.publishedRoot(100, "work", "answer"));
+        assertEquals(1, writes[0]);
+        assertTrue(preferences.edit().putString("incoming.100.question", "broken").commit());
+        assertEquals("", writer.publishedRoot(100, "work", "answer"));
+
+        reset();
+        assertTrue(ledger.claim(100, "question", "parent", 3, "current"));
+        assertTrue(ledger.submitted(100, "question", "current"));
+        CommentReplyLedger failed = new CommentReplyLedger(preferences, clock, editor -> {
+            editor.commit();
+            return false;
+        });
+        failed.finish(100, "question", "sent", "current", "work", "root", "answer");
+        assertTrue(failed.health().persistenceFailed);
+        assertEquals("", failed.publishedRoot(100, "work", "answer"));
+    }
+
     private CommentReplyLedger recreate() {
         return new CommentReplyLedger(preferences, clock, SharedPreferences.Editor::commit);
     }

@@ -22,8 +22,11 @@ final class NativeCommentAudioModel {
         try {
             return new NativeCommentAudioModel(type, type.getConstructor(File.class, List.class, Long.class));
         } catch (NoSuchMethodException missing) {
-            if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413
-                    || !"X.0foa".equals(type.getName()) || type.getSuperclass() != Object.class
+            boolean host417 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417;
+            if (!HostAdaptation.is413Or417()
+                    || !(host417 ? "X.0chD" : "X.0foa").equals(type.getName())
+                    || (host417 ? !"com.ss.android.ugc.bytex.kt_intermediate.runtime.CompactDataClassBase"
+                            .equals(type.getSuperclass().getName()) : type.getSuperclass() != Object.class)
                     || type.getModifiers() != (Modifier.PUBLIC | Modifier.FINAL)
                     || type.getInterfaces().length != 0 || type.getDeclaredConstructors().length != 0
                     || type.getDeclaredFields().length != 4) throw missing;

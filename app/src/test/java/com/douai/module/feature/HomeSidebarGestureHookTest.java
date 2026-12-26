@@ -10,9 +10,10 @@ import static org.junit.Assert.*;
 public final class HomeSidebarGestureHookTest {
     private final LocalOptions enabled = new LocalOptions(Map.of(SidebarSettings.ENABLED, true));
 
-    @Test public void bothReviewedPagerProfilesAreSupported() {
+    @Test public void reviewedPagerProfilesAreSupported() {
         assertTrue(HomeSidebarGestureHook.supports(HostAdaptation.PROFILE_410));
         assertTrue(HomeSidebarGestureHook.supports(HostAdaptation.PROFILE_413));
+        assertTrue(HomeSidebarGestureHook.supports(HostAdaptation.PROFILE_417));
         assertFalse(HomeSidebarGestureHook.supports(HostAdaptation.PROFILE_408));
         assertFalse(HomeSidebarGestureHook.supports(null));
     }

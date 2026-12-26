@@ -30,11 +30,13 @@ public final class FishSpeechSettingsTest {
         assertEquals(1, fish.speed, 0); assertEquals(0, fish.volumeDb, 0); assertTrue(fish.normalizeLoudness);
         assertEquals("mp3", fish.format); assertEquals(0, fish.sampleRate); assertEquals(128, fish.mp3Bitrate);
         assertEquals(-1000, fish.opusBitrate); assertEquals(0.7, fish.temperature, 0); assertEquals(0.7, fish.topP, 0);
-        assertTrue(fish.normalize); assertEquals("", fish.language); assertEquals("normal", fish.latency);
+        assertTrue(fish.normalize); assertEquals("", fish.language); assertEquals("balanced", fish.latency);
         assertEquals(300, fish.chunkLength); assertEquals(50, fish.minChunkLength); assertEquals(1024, fish.maxNewTokens);
         assertEquals(1.2, fish.repetitionPenalty, 0); assertTrue(fish.conditionOnPreviousChunks);
         assertEquals(1, fish.earlyStopThreshold, 0); assertFalse(fish.qualityGuard); assertEquals("public", fish.voiceScope);
-        assertEquals("zh", fish.voiceLanguage); assertTrue(fish.voiceTags.isEmpty()); assertTrue(fish.hasCatalogFilter());
+        assertEquals("", fish.voiceLanguage); assertTrue(fish.voiceTags.isEmpty()); assertFalse(fish.hasCatalogFilter());
+        assertEquals("", fish.voiceVisibility); assertTrue(fish.voiceSources.isEmpty());
+        fish.validateCatalog();
         assertEquals("minimax-fixture", all.minimaxApiKey); assertEquals("breeze-fixture", all.breezeSettings.apiKey);
         assertEquals("breeze-voice", all.breezeSettings.voiceId); assertEquals("third-voice", all.selectedVoice);
         assertEquals(SpeechSettings.FISH, SpeechSettings.validateProvider(SpeechSettings.FISH));
@@ -48,6 +50,14 @@ public final class FishSpeechSettingsTest {
     @Test public void enginesAreNotVoiceReferencesAndUnknownEngineFallbackIsPrevented() {
         assertEquals("s2.1-pro-free", FishSpeechSettings.validateValue(FishSpeechSettings.ENGINE, "fish-audio/s2.1-pro-free"));
         assertEquals("s2.1-pro-free", settings(Map.of(FishSpeechSettings.ENGINE, "fish-audio/s2.1-pro-free")).engine);
+        for (String modern : List.of("s3-pro", "s3-pro-free")) {
+            FishSpeechSettings selected = settings(Map.of(FishSpeechSettings.ENGINE, modern, FishSpeechSettings.LATENCY, "normal"));
+            selected.validateOptions();
+            assertEquals(modern, selected.engine);
+            assertEquals("normal", selected.latency);
+            assertFalse(selected.supportsNormalizeLoudness());
+        }
+        assertTrue(settings(Map.of()).supportsNormalizeLoudness());
         for (String engine : FishSpeechSettings.ENGINES) assertEquals(engine, FishSpeechSettings.validateValue(FishSpeechSettings.ENGINE, engine));
         for (String invalid : new String[]{"", "fish-audio/unknown", "s2.1-pro-fre", "reference-voice-id", "s2.1-pro\nprivate"}) {
             assertThrows(invalid, IllegalArgumentException.class, () -> FishSpeechSettings.validateValue(FishSpeechSettings.ENGINE, invalid));
@@ -265,10 +275,10 @@ public final class FishSpeechSettingsTest {
         }
     }
 
-    @Test public void onlyTheCatalogRequiresAnExplicitFilterAndOwnedScopeCanNarrowIt() {
+    @Test public void unfilteredCatalogAndExplicitScopeCanBothBeBrowsed() {
         Map<String, Object> values = new LinkedHashMap<>(); values.put(FishSpeechSettings.VOICE_LANGUAGE, "");
         FishSpeechSettings unfiltered = settings(values); unfiltered.validateOptions(); assertFalse(unfiltered.hasCatalogFilter());
-        assertEquals("请先设置 Fish Audio 音色筛选条件", assertThrows(IllegalArgumentException.class, unfiltered::validateCatalog).getMessage());
+        unfiltered.validateCatalog();
         for (Map.Entry<String, String> filter : Map.of(FishSpeechSettings.VOICE_SCOPE, "self", FishSpeechSettings.VOICE_SEARCH, "女声",
                 FishSpeechSettings.VOICE_TAGS, "[\"温柔\"]").entrySet()) {
             Map<String, Object> filtered = new LinkedHashMap<>(values); filtered.put(filter.getKey(), filter.getValue());
@@ -282,6 +292,8 @@ public final class FishSpeechSettingsTest {
         source.putString(FishSpeechSettings.VOICE_TITLE_LANGUAGE, "[\"zh\",\"en\"]");
         source.putString(FishSpeechSettings.VOICE_AUTHOR_ID, "author-fixture"); source.putString(FishSpeechSettings.VOICE_LICENSED, "true");
         source.putString(FishSpeechSettings.VOICE_SORT, "task_count");
+        source.putString(FishSpeechSettings.VOICE_SOURCE, "[\"voice_design\",\"pvc\"]");
+        source.putString(FishSpeechSettings.VOICE_VISIBILITY, "unlist");
         String backup = ConfigTransfer.export(source, true);
         assertEquals("ja", new JSONObject(backup).getJSONObject("values").getJSONObject(FishSpeechSettings.VOICE_LANGUAGE).getString("value"));
         ConfigTransfer.apply(target, ConfigTransfer.inspect(target, backup)); assertEquals(source.values, target.values);
@@ -289,7 +301,9 @@ public final class FishSpeechSettingsTest {
         assertEquals(List.of("zh", "en"), settings(target.values).voiceTitleLanguages);
         assertEquals("author-fixture", settings(target.values).voiceAuthorId); assertEquals("true", settings(target.values).voiceLicensed);
         assertEquals("task_count", settings(target.values).voiceSort);
-        assertEquals("zh", settings(Map.of()).voiceLanguage);
+        assertEquals(List.of("voice_design", "pvc"), settings(target.values).voiceSources);
+        assertEquals("unlist", settings(target.values).voiceVisibility);
+        assertEquals("", settings(Map.of()).voiceLanguage);
     }
 
     @Test public void fishLanguageFiltersSupportMultipleCodesAndKeepTheOldFirstProjection() {
@@ -314,7 +328,7 @@ public final class FishSpeechSettingsTest {
         for (String sort : FishSpeechSettings.VOICE_SORTS) {
             base.put(FishSpeechSettings.VOICE_SORT, sort); base.put(FishSpeechSettings.VOICE_LICENSED, "false");
             FishSpeechSettings sorted = settings(base); sorted.validateOptions(); assertFalse(sorted.hasCatalogFilter());
-            assertThrows(IllegalArgumentException.class, sorted::validateCatalog);
+            sorted.validateCatalog();
         }
         for (Map.Entry<String, String> filter : Map.of(FishSpeechSettings.VOICE_AUTHOR_ID, "creator ?&/",
                 FishSpeechSettings.VOICE_LICENSED, "true", FishSpeechSettings.VOICE_TITLE_LANGUAGE, "[\"zh\"]").entrySet()) {
@@ -327,6 +341,34 @@ public final class FishSpeechSettingsTest {
                 {FishSpeechSettings.VOICE_SORT, "name"}, {FishSpeechSettings.VOICE_LICENSED, "yes"}, {FishSpeechSettings.VOICE_LICENSED, "TRUE"}};
         for (String[] value : invalid) assertThrows(IllegalArgumentException.class,
                 () -> settings(Map.of(value[0], value[1])).validateCatalog());
+    }
+
+    @Test public void sourceAndWorkspaceVisibilityValidateThePublishedEnums() {
+        FishSpeechSettings selected = settings(Map.of(FishSpeechSettings.VOICE_SOURCE,
+                "[\"voice_design\",\"pvc\",\"normal\",\"pvc\"]", FishSpeechSettings.VOICE_VISIBILITY, "private"));
+        selected.validateCatalog();
+        assertTrue(selected.hasCatalogFilter());
+        assertEquals(List.of("voice_design", "pvc", "normal"), selected.voiceSources);
+        assertThrows(UnsupportedOperationException.class, selected.voiceSources::clear);
+        for (String raw : List.of("null", "{}", "[\"private\"]", "[null]", "[true]", "[\"licensed\"] trailing")) {
+            assertThrows(IllegalArgumentException.class, () -> settings(Map.of(FishSpeechSettings.VOICE_SOURCE, raw)).validateCatalog());
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> settings(Map.of(FishSpeechSettings.VOICE_VISIBILITY, "unlisted")).validateCatalog());
+    }
+
+    @Test public void inlinePronunciationSupportsPhonemesAndLiteralAliases() throws Exception {
+        JSONObject item = new JSONObject().put("key", "APP").put("value", "应用程序").put("type", "alias");
+        JSONArray dict = new JSONArray().put(new JSONObject().put("items", new JSONArray().put(item)));
+        FishSpeechSettings.validatePronunciationDictionary(dict.toString());
+        item.put("type", "phoneme");
+        FishSpeechSettings.validatePronunciationDictionary(dict.toString());
+        item.put("type", "unrecognized");
+        assertThrows(IllegalArgumentException.class, () -> FishSpeechSettings.validatePronunciationDictionary(dict.toString()));
+        item.put("type", "alias").put("key", "[APP]");
+        assertThrows(IllegalArgumentException.class, () -> FishSpeechSettings.validatePronunciationDictionary(dict.toString()));
+        item.put("key", "APP").put("value", "<|speaker:1|>");
+        assertThrows(IllegalArgumentException.class, () -> FishSpeechSettings.validatePronunciationDictionary(dict.toString()));
     }
 
     private static final class CatalogStore implements SettingsStore {

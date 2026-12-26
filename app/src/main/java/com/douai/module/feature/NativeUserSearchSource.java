@@ -191,7 +191,7 @@ final class NativeUserSearchSource implements NativeUserSearch.Source {
     private static IllegalStateException changed() { return new IllegalStateException("Native user search contract changed"); }
 
     private RequestFactory resolveRequestFactory(Class<?> base) throws ReflectiveOperationException {
-        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) {
+        if (!HostAdaptation.is413Or417()) {
             Class<?> request = types.resolve(ROOT + "search.op.standard.SearchUserListRequest");
             if (request.getSuperclass() != base) throw changed();
             Constructor<?> constructor = request.getConstructor(String.class);
@@ -208,7 +208,8 @@ final class NativeUserSearchSource implements NativeUserSearch.Source {
         Method createModule = method(factory, "create", types.resolve(modules + "IModule"), Object.class);
         Object userModule = createModule.invoke(instance.invoke(null), (Object) null);
         if (!module.isInstance(userModule)) throw changed();
-        Method build = method(module, "LLLLZLLIL", defaultRequest, String.class);
+        Method build = method(module, HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417
+                ? "LLLLZLLLI" : "LLLLZLLIL", defaultRequest, String.class);
         Method niceType = method(base, "LJIJJLI", void.class, String.class);
         return keyword -> {
             Object request = build.invoke(userModule, keyword);

@@ -39,40 +39,45 @@ public final class LiquidGlassCommentsHostContractTest {
     @Test public void originalLayoutsKeepTheSheetAndListAsSeparateSurfaces() throws Exception {
         File original = originalApk();
         HostAdaptation.Profile profile = HostApkTestProfile.profile(original);
-        boolean current = profile == HostAdaptation.PROFILE_413;
+        boolean is417 = profile == HostAdaptation.PROFILE_417;
+        boolean current = HostAdaptation.is413Or417(profile);
         assumeTrue(current || profile == HostAdaptation.PROFILE_410);
         try (ZipFile apk = new ZipFile(original)) {
-            int sheet = current ? 0x7f0a4211 : 0x7f0a42dc;
-            int content = current ? 0x7f0a70f7 : 0x7f0a7204;
+            int sheet = is417 ? 0x7f0a41d5 : current ? 0x7f0a4211 : 0x7f0a42dc;
+            int content = is417 ? 0x7f0a7087 : current ? 0x7f0a70f7 : 0x7f0a7204;
             int nested = 0x7f0a795e;
             int outer = 0x7f0a1cfb;
             int header = current ? 0x7f0a28dd : 0x7f0a2973;
-            int pager = current ? 0x7f0a9d99 : 0x7f0a9ef4;
-            Map<Integer, Node> page = layout(apk, current ? "r/wq0.xml" : "r/wuw.xml");
+            int pager = is417 ? 0x7f0a9d29 : current ? 0x7f0a9d99 : 0x7f0a9ef4;
+            Map<Integer, Node> page = layout(apk, is417 ? "r/wks.xml" : current ? "r/wq0.xml" : "r/wuw.xml");
             assertEquals(new Node("FrameLayout", 0, 0), page.get(outer));
             assertEquals(new Node("View", outer, 0x7f060261), page.get(0x7f0a552a));
             assertEquals(new Node(NESTED, outer, 0), page.get(nested));
-            assertEquals(new Node("FrameLayout", nested, current ? 0x7f080abd : 0x7f080ac9),
+            assertEquals(new Node("FrameLayout", nested, is417 ? 0x7f080ae7 : current ? 0x7f080abd : 0x7f080ac9),
                     page.get(sheet));
             assertEquals(new Node("LinearLayout", sheet, 0), page.get(content));
             assertEquals(new Node("FrameLayout", content, 0), page.get(header));
             assertEquals(new Node(PAGER, content, 0), page.get(pager));
 
-            int listContainer = current ? 0x7f0a4212 : 0x7f0a42dd;
-            int input = current ? 0x7f0a567f : 0x7f0a5735;
-            Map<Integer, Node> list = layout(apk, current ? "r/wqz.xml" : "r/wuv.xml");
+            int listContainer = is417 ? 0x7f0a41d6 : current ? 0x7f0a4212 : 0x7f0a42dd;
+            int input = is417 ? 0x7f0a5617 : current ? 0x7f0a567f : 0x7f0a5735;
+            Map<Integer, Node> list = layout(apk, is417 ? "r/wkr.xml" : current ? "r/wqz.xml" : "r/wuv.xml");
             assertEquals(new Node("FrameLayout", 0, 0), list.get(sheet));
             assertEquals(new Node("LinearLayout", sheet, 0), list.get(content));
             assertEquals(new Node("FrameLayout", content, 0), list.get(listContainer));
             assertEquals(new Node(RECYCLER, listContainer, 0x7f061597), list.get(VIEW_RECYCLER));
-            assertEquals(new Node("FrameLayout", content, current ? 0x7f080ac2 : 0x7f080acd),
+            assertEquals(new Node("FrameLayout", content, is417 ? 0x7f080aeb : current ? 0x7f080ac2 : 0x7f080acd),
                     list.get(input));
         }
     }
 
-    @Test public void douyin413BindsExactPanelAndComposerHostsInTheirOwnLifecycles() throws Exception {
+    @Test public void bindsExactPanelAndComposerHostsInTheirOwnLifecycles() throws Exception {
         File original = originalApk();
-        assumeTrue(HostApkTestProfile.profile(original) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(original);
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean is417 = profile == HostAdaptation.PROFILE_417;
+        String inflate = is417 ? "jJ" : "RJ";
+        String bind = is417 ? "kJ" : "SJ";
         String page = descriptor(COMMENT + "ui.CommentListPageFragment");
         String list = descriptor(COMMENT + "ui.CommentListFragment");
         String pageLifecycle = descriptor(COMMENT + "arch.LifecycleDispatchFragment");
@@ -84,7 +89,7 @@ public final class LiquidGlassCommentsHostContractTest {
                 inputModule, descriptor(NESTED), descriptor(RECYCLER));
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile apk = new ZipFile(original);
-             var input = new BufferedInputStream(apk.getInputStream(apk.getEntry("classes16.dex")))) {
+             var input = new BufferedInputStream(apk.getInputStream(apk.getEntry(is417 ? "classes21.dex" : "classes16.dex")))) {
             for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
                 if (wanted.contains(type.getType())) types.put(type.getType(), type);
             }
@@ -94,17 +99,17 @@ public final class LiquidGlassCommentsHostContractTest {
         assertEquals(listLifecycle, types.get(list).getSuperclass());
         assertEquals("Landroid/widget/LinearLayout;", types.get(descriptor(NESTED)).getSuperclass());
         assertEquals("Lcom/ss/android/ugc/aweme/views/FpsRecyclerView;", types.get(descriptor(RECYCLER)).getSuperclass());
-        assertInflates(types.get(page), 0x7f0d04db);
-        assertInflates(types.get(list), 0x7f0d04da);
-        assertViewDispatch(types.get(pageLifecycle));
-        assertViewDispatch(types.get(listLifecycle));
-        assertNotNull(method(types.get(page), "SJ", "V", VIEW).getImplementation());
+        assertInflates(types.get(page), inflate, is417 ? 0x7f0d04c8 : 0x7f0d04db);
+        assertInflates(types.get(list), inflate, is417 ? 0x7f0d04c7 : 0x7f0d04da);
+        assertViewDispatch(types.get(pageLifecycle), bind);
+        assertViewDispatch(types.get(listLifecycle), bind);
+        assertNotNull(method(types.get(page), bind, "V", VIEW).getImplementation());
         assertNotNull(method(types.get(page), "onDestroyView", "V").getImplementation());
-        assertTrue(hasLiteral(method(types.get(list), "SJ", "V", VIEW), VIEW_RECYCLER));
+        assertTrue(hasLiteral(method(types.get(list), bind, "V", VIEW), VIEW_RECYCLER));
         assertNotNull(method(types.get(list), "onDestroyView", "V").getImplementation());
-        assertTrue(hasLiteral(method(types.get(pageModule), "LJJIIZ", "V", VIEW), 0x7f0a4211));
+        assertTrue(hasLiteral(method(types.get(pageModule), "LJJIIZ", "V", VIEW), is417 ? 0x7f0a41d5 : 0x7f0a4211));
         assertTrue(hasLiteral(method(types.get(headerModule), "LJJIIZ", "V", VIEW), 0x7f0a28dd));
-        assertTrue(hasLiteral(method(types.get(inputModule), "LJJIIZ", "V", VIEW), 0x7f0a567f));
+        assertTrue(hasLiteral(method(types.get(inputModule), "LJJIIZ", "V", VIEW), is417 ? 0x7f0a5617 : 0x7f0a567f));
     }
 
     private static File originalApk() {
@@ -117,21 +122,21 @@ public final class LiquidGlassCommentsHostContractTest {
         return "L" + binaryName.replace('.', '/') + ";";
     }
 
-    private static void assertInflates(ClassDef type, int layout) {
-        assertTrue(hasLiteral(method(type, "RJ", VIEW, "Landroid/view/LayoutInflater;",
+    private static void assertInflates(ClassDef type, String inflate, int layout) {
+        assertTrue(hasLiteral(method(type, inflate, VIEW, "Landroid/view/LayoutInflater;",
                 "Landroid/view/ViewGroup;", "Landroid/os/Bundle;"), layout));
     }
 
-    private static void assertViewDispatch(ClassDef lifecycle) {
+    private static void assertViewDispatch(ClassDef lifecycle, String bind) {
         Method created = method(lifecycle, "onViewCreated", "V", VIEW, "Landroid/os/Bundle;");
         for (var instruction : created.getImplementation().getInstructions()) {
             if (instruction instanceof ReferenceInstruction reference
                     && reference.getReference() instanceof MethodReference invoke
                     && lifecycle.getType().equals(invoke.getDefiningClass())
-                    && "SJ".equals(invoke.getName()) && "V".equals(invoke.getReturnType())
+                    && bind.equals(invoke.getName()) && "V".equals(invoke.getReturnType())
                     && List.of(VIEW).equals(invoke.getParameterTypes())) return;
         }
-        throw new AssertionError(lifecycle.getType() + " no longer dispatches native SJ(View)");
+        throw new AssertionError(lifecycle.getType() + " no longer dispatches native " + bind + "(View)");
     }
 
     private static Method method(ClassDef type, String name, String returns, String... params) {

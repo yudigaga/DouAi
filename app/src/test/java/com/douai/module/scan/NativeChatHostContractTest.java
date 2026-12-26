@@ -91,7 +91,7 @@ public final class NativeChatHostContractTest {
                 AUTO_RTL, ACCOUNT_PROXY, ACCOUNT_USER_SERVICE, USER, FRESCO_HELPER, "LX/0uok;", "LX/0XZk;",
                 "LX/0vK4;", "LX/0Yjd;",
                 "LX/0YVa;", "LX/0vMA;", "LX/0vM9;", "LX/0vJL;", "LX/0uuG;"));
-        if (profile != HostAdaptation.PROFILE_413) {
+        if (!HostAdaptation.is413Or417(profile)) {
             required.addAll(Arrays.asList(ALBUM_ACTIVITY, ALBUM_PARAMETERS, ALBUM_RESULT, ALBUM_MODEL,
                     "LX/1U1r;", "LX/1U1O;", "LX/1U1z;", "LX/0vUA;"));
         }
@@ -156,7 +156,7 @@ public final class NativeChatHostContractTest {
         assertCallable("LX/0vJL;", "LIZIZ", "I", true);
         assertCallable("LX/0vK4;", "LIZ", "I", true, "Landroid/content/Context;", "I", "Z");
         assertCallable("LX/0Yjd;", "LJIIJ", "Z", true);
-        assertCallable("LX/0uuG;", "LJII", "V", true, "Landroid/graphics/drawable/GradientDrawable;");
+        assertCallable("LX/0uuG;", profile == HostAdaptation.PROFILE_417 ? "LJI" : "LJII", "V", true, "Landroid/graphics/drawable/GradientDrawable;");
         assertCallable("LX/0vMA;", "LIZ", "LX/0vM9;", true, "Z");
         ClassDef background = type("LX/0vM9;");
         boolean resourceField = false;
@@ -172,7 +172,9 @@ public final class NativeChatHostContractTest {
 
     @Test public void everyRootLayoutRetainsTypedHeaderMessageAndInputSlots() throws Exception {
         try (ZipFile archive = new ZipFile(apk)) {
-            for (String path : profile == HostAdaptation.PROFILE_413
+            for (String path : profile == HostAdaptation.PROFILE_417
+                    ? new String[]{"r/zsn.xml", "r/zso.xml", "r/zsp.xml"}
+                    : profile == HostAdaptation.PROFILE_413
                     ? new String[]{"r/zzl.xml", "r/zzm.xml", "r/zzn.xml"}
                     : HostResourceProfile.legacy(profile)
                     ? new String[]{"r/zw5.xml", "r/zw6.xml", "r/zw7.xml"}
@@ -209,7 +211,7 @@ public final class NativeChatHostContractTest {
         Method profileView = assertCallable(PROFILE_FACTORY, HostResourceProfile.viewFactory(profile), "Landroid/view/View;", false,
                 "Landroid/content/Context;", "Landroid/view/ViewGroup;");
         assertTrue("Profile view factory must retain its native layout", literals(profileView).contains(rid(0x7f0d1b57)));
-        assertCallable("LX/0uok;", "LIZJ", "Landroid/widget/FrameLayout;", true,
+        assertCallable("LX/0uok;", profile == HostAdaptation.PROFILE_417 ? "LIZIZ" : "LIZJ", "Landroid/widget/FrameLayout;", true,
                 "Landroid/content/Context;");
         assertCallable("LX/0XZk;", "LIZIZ", "Landroidx/constraintlayout/widget/ConstraintLayout;", true,
                 "Landroid/view/ViewGroup;");
@@ -226,7 +228,8 @@ public final class NativeChatHostContractTest {
 
     @Test public void nativeProfileLayoutRetainsTheOfficialLargeAvatarAndNameWidgets() throws Exception {
         try (ZipFile archive = new ZipFile(apk)) {
-            ZipEntry entry = archive.getEntry(profile == HostAdaptation.PROFILE_413 ? "r/z-z.xml"
+            ZipEntry entry = archive.getEntry(profile == HostAdaptation.PROFILE_417 ? "r/z58.xml"
+                    : profile == HostAdaptation.PROFILE_413 ? "r/z-z.xml"
                     : HostResourceProfile.legacy(profile) ? "r/z9=.xml"
                     : profile.versionCode == 410001L ? "r/0c3.xml" : "r/z_=.xml");
             assertNotNull("Missing original host profile layout", entry);
@@ -238,18 +241,19 @@ public final class NativeChatHostContractTest {
         }
     }
 
-    @Test public void douyin413NativeSessionRowRetainsTheLocalContactSlots() throws Exception {
-        Assume.assumeTrue(profile == HostAdaptation.PROFILE_413);
+    @Test public void nativeSessionRowRetainsTheLocalContactSlots() throws Exception {
+        Assume.assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean is417 = profile == HostAdaptation.PROFILE_417;
         try (ZipFile archive = new ZipFile(apk)) {
-            ZipEntry entry = archive.getEntry("r/z+h.xml");
-            assertNotNull("Missing 41.3 native session-row layout", entry);
+            ZipEntry entry = archive.getEntry(is417 ? "r/z6q.xml" : "r/z+h.xml");
+            assertNotNull("Missing native session-row layout", entry);
             byte[] xml;
             try (InputStream input = archive.getInputStream(entry)) { xml = input.readAllBytes(); }
             Map<Integer, String> elements = elementsById(xml);
-            assertEquals("com.ss.android.ugc.aweme.im.utils.checkdraw.DrawChildOptConstraintLayout", elements.get(0x7f0aa6fa));
+            assertEquals("com.ss.android.ugc.aweme.im.utils.checkdraw.DrawChildOptConstraintLayout", elements.get(is417 ? 0x7f0aa683 : 0x7f0aa6fa));
             assertEquals("com.ss.android.ugc.aweme.im.widget.IMLightTextView", elements.get(0x7f0a9fa0));
             assertEquals("com.ss.android.ugc.aweme.im.widget.IMLightTextView", elements.get(0x7f0a9f1c));
-            assertEquals("com.ss.android.ugc.aweme.im.sdk.chat.view.WorkAroundAvatarImageView2", elements.get(0x7f0a10e4));
+            assertEquals("com.ss.android.ugc.aweme.im.sdk.chat.view.WorkAroundAvatarImageView2", elements.get(is417 ? 0x7f0a10f3 : 0x7f0a10e4));
         }
     }
 
@@ -484,7 +488,7 @@ public final class NativeChatHostContractTest {
 
     private static void assumeOlderAlbumContract() {
         Assume.assumeTrue("This album contract uses the original 40.6–41.0 parameter types",
-                profile != HostAdaptation.PROFILE_413);
+                !HostAdaptation.is413Or417(profile));
     }
 
     private static String completionMethod() {

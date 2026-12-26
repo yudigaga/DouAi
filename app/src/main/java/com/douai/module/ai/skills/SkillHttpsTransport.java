@@ -2,6 +2,7 @@ package com.douai.module.ai.skills;
 
 import com.douai.module.ai.AiCredentialVault;
 import com.douai.module.ai.AiExtensionHttp;
+import com.douai.module.network.ProviderNetwork;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -49,7 +50,7 @@ import okio.BufferedSource;
 
 /** One guarded HTTPS request. Callers own authorization and response interpretation. */
 final class SkillHttpsTransport {
-    private static final int MAX_REQUEST_BYTES = 64 * 1024;
+    static final int MAX_REQUEST_BYTES = 64 * 1024;
     private static final int MAX_RESPONSE_BYTES = 6 * 1024 * 1024;
     static final int MAX_VIDEO_BYTES = 16 * 1024 * 1024;
     private static final int MAX_RESOLVED = 32;
@@ -57,10 +58,10 @@ final class SkillHttpsTransport {
     private static final long MAX_IMAGE_CALL_NANOS = TimeUnit.SECONDS.toNanos(60);
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
 
-    // The platform DNS resolver can block despite interruption. Do not queue or grow unbounded.
-    private static final ThreadPoolExecutor DNS_WORKERS = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
+    // Both platform DNS and registry admission can block past the request deadline.
+    private static final ThreadPoolExecutor GUARD_WORKERS = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
             new SynchronousQueue<>(), task -> {
-                Thread worker = new Thread(task, "DouAi-skill-dns");
+                Thread worker = new Thread(task, "DouAi-skill-guard");
                 worker.setDaemon(true);
                 return worker;
             });
@@ -79,7 +80,7 @@ final class SkillHttpsTransport {
 
     enum Kind { ENDPOINT, REQUEST, ADDRESS, DEADLINE, CANCELLED, ADMISSION, TRANSPORT, RESPONSE_LIMIT }
     enum Method { POST, GET, DELETE }
-    private enum Format { JSON, MP4, IMAGE_RESULT, TEXT_RESULT, OPENAPI_DOCUMENT }
+    enum Format { JSON, MP4, IMAGE_RESULT, TEXT_RESULT, OPENAPI_DOCUMENT }
     private enum Dispatch { READY, SENT, CLOSED }
 
     static final class Failure extends IOException {
@@ -162,20 +163,23 @@ final class SkillHttpsTransport {
                                  int maxResponseBytes, boolean image, boolean imageBearer, Admission admission,
                                  Dns resolver, Predicate<InetAddress> policy, SSLSocketFactory fixtureTls,
                                  X509TrustManager fixtureTrust) throws Failure {
-        if (imageBearer && !image) throw new Failure(Kind.REQUEST, false);
         return exchange(Method.POST, image ? Format.IMAGE_RESULT : Format.TEXT_RESULT, imageBearer, exactEndpoint,
                 bearer, utf8Json, deadlineNanos, maxResponseBytes, admission, resolver, policy, fixtureTls, fixtureTrust);
     }
 
-    private static Response exchange(Method method, Format format, boolean imageBearer, String exactEndpoint,
-                                     String bearer, byte[] utf8Json, long deadlineNanos, int maxResponseBytes,
-                                     Admission admission, Dns resolver, Predicate<InetAddress> policy,
-                                     SSLSocketFactory fixtureTls, X509TrustManager fixtureTrust) throws Failure {
+    static Response exchange(Method method, Format format, boolean imageBearer, String exactEndpoint,
+                             String bearer, byte[] utf8Json, long deadlineNanos, int maxResponseBytes,
+                             Admission admission, Dns resolver, Predicate<InetAddress> policy,
+                             SSLSocketFactory fixtureTls, X509TrustManager fixtureTrust) throws Failure {
         Endpoint target = endpoint(exactEndpoint);
         HttpUrl url = target.url();
         if (bearer == null || !bearer.isEmpty() && !(imageBearer
                 ? AiCredentialVault.validImageBearer(bearer) : AiCredentialVault.validBearer(bearer))
-                || method == null || format == Format.MP4 && method != Method.GET || method != Method.POST && utf8Json != null
+                || method == null || imageBearer && format != Format.IMAGE_RESULT
+                || format == Format.MP4 && method != Method.GET
+                || format == Format.OPENAPI_DOCUMENT && (method != Method.GET || !bearer.isEmpty())
+                || (format == Format.IMAGE_RESULT || format == Format.TEXT_RESULT) && method != Method.POST
+                || method != Method.POST && utf8Json != null
                 || method == Method.POST && (utf8Json == null || utf8Json.length == 0 || utf8Json.length > MAX_REQUEST_BYTES)
                 || maxResponseBytes <= 0 || maxResponseBytes > (format == Format.MP4 ? MAX_VIDEO_BYTES : MAX_RESPONSE_BYTES)
                 || admission == null
@@ -187,6 +191,10 @@ final class SkillHttpsTransport {
         long allowance = Math.min(deadlineNanos - now, format == Format.IMAGE_RESULT ? MAX_IMAGE_CALL_NANOS : MAX_CALL_NANOS);
         if (allowance <= 0) throw new Failure(Kind.DEADLINE, false);
         long deadline = now + allowance;
+        if (ProviderNetwork.isHost()) {
+            return SkillNetwork.request(method, format, imageBearer, exactEndpoint, bearer, utf8Json,
+                    deadline, maxResponseBytes, admission);
+        }
         List<InetAddress> vetted = resolve(target, resolver, policy, deadline);
 
         Request.Builder builder = new Request.Builder().url(url)
@@ -304,7 +312,7 @@ final class SkillHttpsTransport {
         long timeLeft = remaining(deadline);
         Future<List<InetAddress>> lookup;
         try {
-            lookup = DNS_WORKERS.submit(() -> resolver.lookup(target.url().host()));
+            lookup = GUARD_WORKERS.submit(() -> resolver.lookup(target.url().host()));
         } catch (RejectedExecutionException unavailable) {
             throw new Failure(Kind.ADDRESS, false);
         }
@@ -328,6 +336,29 @@ final class SkillHttpsTransport {
             throw new Failure(Kind.ADDRESS, false);
         } finally {
             lookup.cancel(true);
+        }
+    }
+
+    static void admit(long deadline, Admission admission) throws Failure {
+        Future<Void> check;
+        long timeLeft = remaining(deadline);
+        try {
+            check = GUARD_WORKERS.submit(() -> { admission.check(); return null; });
+        } catch (RejectedExecutionException busy) {
+            throw new Failure(Kind.TRANSPORT, false);
+        }
+        try {
+            check.get(timeLeft, TimeUnit.NANOSECONDS);
+            remaining(deadline);
+        } catch (TimeoutException expired) {
+            throw new Failure(Kind.DEADLINE, false);
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            throw new Failure(Kind.CANCELLED, false);
+        } catch (ExecutionException refused) {
+            throw new Failure(Kind.ADMISSION, false);
+        } finally {
+            check.cancel(true);
         }
     }
 

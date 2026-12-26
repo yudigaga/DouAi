@@ -90,11 +90,11 @@ public final class SpeechSynthesis implements AutoCloseable {
                         }
                     }
                     if (request.finished.get()) return;
-                    LocalOptions chosen = RandomSpeechVoice.select(options, new Random(), systemAvailable);
+                    LocalOptions chosen = RandomSpeechVoice.select(context, options, new Random(), systemAvailable);
                     timeoutFailure.set(timeoutMessage(new SpeechSettings(chosen)));
                     if (!request.finished.get()) request.start(context, text, chosen, true);
-                } catch (InterruptedException cancelled) {
-                    Thread.currentThread().interrupt();
+                } catch (InterruptedException | CancellationException cancelled) {
+                    if (cancelled instanceof InterruptedException) Thread.currentThread().interrupt();
                     request.complete(null, "语音生成已停止");
                 } catch (IllegalArgumentException invalid) {
                     request.complete(null, invalid.getMessage());

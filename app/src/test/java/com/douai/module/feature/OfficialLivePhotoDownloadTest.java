@@ -217,12 +217,14 @@ public final class OfficialLivePhotoDownloadTest {
         var api = OfficialLivePhotoDownload.EncoderApi.forProfile(profile);
         String albumType = "L" + api.albumClass().replace('.', '/') + ";";
         String romType = "L" + api.romClass().replace('.', '/') + ";";
-        String resultType = profile == HostAdaptation.PROFILE_413 ? "LX/10AH;"
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        String implementation = host417 ? "LX/05lN;" : "LX/10Lw;";
+        String resultType = host417 ? "LX/1LLy;" : profile == HostAdaptation.PROFILE_413 ? "LX/10AH;"
                 : profile == HostAdaptation.PROFILE_410 ? "LX/1DS6;"
                 : profile == HostAdaptation.PROFILE_406 ? "LX/15De;" : "LX/1WiA;";
         Set<String> required = new HashSet<>(Arrays.asList("Lcom/ss/android/ugc/aweme/services/IExternalService;",
                 "Lcom/ss/android/ugc/aweme/services/IExternalService$Companion;", albumType, resultType, romType));
-        if (profile == HostAdaptation.PROFILE_413) required.add("LX/10Lw;");
+        if (HostAdaptation.is413Or417(profile)) required.add(implementation);
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile archive = new ZipFile(apk)) {
             java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = archive.entries();
@@ -248,15 +250,15 @@ public final class OfficialLivePhotoDownloadTest {
         assertMethod(types.get(albumType), api.encodeMethod() + "(Ljava/lang/String;Ljava/lang/String;J)" + resultType, false);
         assertMethod(types.get(albumType), "isLivePhoto(Ljava/lang/String;)Z", false);
         assertMethod(types.get(romType), "LIZLLL()Z", true);
-        assertField(types.get(resultType), "LIZ", "Ljava/util/List;", false);
-        assertField(types.get(resultType), "LIZIZ", "Z", false);
-        assertField(types.get(resultType), "LIZJ", "I", false);
-        if (profile == HostAdaptation.PROFILE_413) {
-            assertTrue(references(types.get("LX/10Lw;"), api.encodeMethod())
-                    .contains("LX/10Lw;->LJ(JLjava/lang/String;Ljava/lang/String;)LX/10AH;"));
-            Set<String> encoding = references(types.get("LX/10Lw;"), "LJ");
+        assertField(types.get(resultType), api.pathsField(), "Ljava/util/List;", false);
+        assertField(types.get(resultType), api.savedField(), "Z", false);
+        assertField(types.get(resultType), api.codeField(), "I", false);
+        if (HostAdaptation.is413Or417(profile)) {
+            assertTrue(references(types.get(implementation), api.encodeMethod())
+                    .contains(implementation + "->LJ(JLjava/lang/String;Ljava/lang/String;)" + resultType));
+            Set<String> encoding = references(types.get(implementation), "LJ");
             assertTrue(encoding.contains(romType + "->LIZLLL()Z"));
-            assertTrue(encoding.contains(resultType + "->LIZIZ:Z"));
+            assertTrue(encoding.contains(resultType + "->" + api.savedField() + ":Z"));
             assertTrue(references(types.get(romType), "LIZLLL")
                     .contains("Lcom/ss/android/ugc/aweme/utils/imm/RomUtils;->isVivoRom()Z"));
         }

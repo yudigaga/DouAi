@@ -449,7 +449,7 @@ final class AiTestChatDialog extends Dialog {
         this.thumbnailLoader = thumbnailLoader;
         this.useMiuix = useMiuix;
         this.nativeViews = nativeViews;
-        nativeContactMedia = messageContact && nativeViews != null && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        nativeContactMedia = messageContact && nativeViews != null && HostAdaptation.is413Or417();
         fullScreenModuleContact = messageContact && nativeViews == null && !useMiuix;
         this.searchVideoCards = new AiSearchVideoCards(context);
         this.skillVideoJobs = videoJobs;

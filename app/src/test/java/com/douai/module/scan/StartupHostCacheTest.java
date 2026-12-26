@@ -23,6 +23,7 @@ public final class StartupHostCacheTest {
         assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_408));
         assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_410));
         assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_413));
+        assertTrue(StartupHostCache.hasEarlyBehavior(HostAdaptation.PROFILE_417));
         assertFalse(StartupHostCache.hasEarlyBehavior(null));
     }
 

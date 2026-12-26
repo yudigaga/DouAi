@@ -18,6 +18,7 @@ public final class LocalOptions {
     public static final String REPLY_RECOGNIZE_IMAGES = "reply_recognize_images";
     public static final String REPLY_RECOGNIZE_VIDEO = "reply_recognize_video";
     public static final String COMMENT_VOICE = "comment_voice";
+    public static final String DEFAULT_COMMENT_PROMPT = "根据当前作品自然地写一条评论。";
     public static final String DEBUG_LOGGING = "debug_logging";
     public static final String HASH_LONG_PRESS_VOICE = "hash_long_press_voice";
     /** Receives comment replies as a channel of native_auto_reply, like private/group chat reception. */
@@ -26,11 +27,29 @@ public final class LocalOptions {
     public String downloadSaveTree() { return text(DOWNLOAD_SAVE_TREE, "").trim(); }
     public boolean officialDownloadDirect() { return enabled(OFFICIAL_DOWNLOAD_DIRECT); }
 
+    public static String defaultReplyPrompt(boolean voice) {
+        return voice ? "自然地回复对方，只输出回复正文。" : "自然简洁地回复对方，只输出回复正文。";
+    }
+
+    public String replyPrompt() {
+        return text("reply_prompt", defaultReplyPrompt(enabled(REPLY_VOICE)));
+    }
+
     public boolean samePrefix(LocalOptions other, String prefix) {
         Map<String, Object> left = new HashMap<>();
         Map<String, Object> right = new HashMap<>();
         values.forEach((key, value) -> { if (key.startsWith(prefix)) left.put(key, value); });
         other.values.forEach((key, value) -> { if (key.startsWith(prefix)) right.put(key, value); });
+        // Appending cached voices must not cancel an in-flight synthesis with an already chosen voice.
+        if ("tts_".equals(prefix)) {
+            for (String key : new String[]{FishSpeechSettings.VOICE_SAMPLE, BreezeSpeechSettings.VOICE_SAMPLE}) {
+                if (com.douai.module.feature.VoiceCatalogCache.isPaged(text(key, ""))
+                        && com.douai.module.feature.VoiceCatalogCache.isPaged(other.text(key, ""))) {
+                    left.remove(key);
+                    right.remove(key);
+                }
+            }
+        }
         return left.equals(right);
     }
 

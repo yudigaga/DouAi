@@ -26,15 +26,23 @@ final class PlaybackPositionAccess {
         position=info.getMethod("getCurrentPosition");
         duration=info.getMethod("getDuration");
         seek=manager.getMethod("seek",float.class);
-        String mediaGetter = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413
-                ? "LJJJJZ" : "LJIILLIIL";
-        media=info.getMethod(mediaGetter);
+        media=mediaGetter(info);
         if(!info.isAssignableFrom(manager) || holder.getDeclaringClass()!=player.getDeclaringClass()
                 || !Modifier.isStatic(eligible.getModifiers()) || eligible.getReturnType()!=boolean.class
                 || position.getReturnType()!=long.class || duration.getReturnType()!=long.class
                 || seek.getReturnType()!=void.class || !media.getReturnType().getName().equals(
                         "com.ss.android.ugc.playerkit.simapicommon.model.SimVideoUrlModel"))
             throw new NoSuchMethodException("41 playback position contract");
+    }
+    static Method mediaGetter(Class<?> info) throws NoSuchMethodException {
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        return info.getMethod(profile == HostAdaptation.PROFILE_417 ? "LJJJJLI"
+                : profile == HostAdaptation.PROFILE_413 ? "LJJJJZ" : "LJIILLIIL");
+    }
+    static boolean matchesMedia(Object model, String aid) {
+        Object mediaId=HostTargets.read(model,"aid");
+        if(mediaId==null || "".equals(mediaId)) mediaId=HostTargets.read(model,"sourceId");
+        return aid != null && !aid.isEmpty() && aid.equals(mediaId);
     }
     Snapshot snapshot(Object panel,Object selected,Object aweme,String aid) throws ReflectiveOperationException {
         if(panel==null || selected==null || !PlaybackBookmarkStore.id(aid) || !holder.getDeclaringClass().isInstance(panel)
@@ -46,9 +54,7 @@ final class PlaybackPositionAccess {
         if(playing==null) return null;
         Object model=media.invoke(playing);
         // The panel may already point to the new holder while its player still serves the previous item.
-        Object mediaId=HostTargets.read(model,"aid");
-        if(mediaId==null || "".equals(mediaId)) mediaId=HostTargets.read(model,"sourceId");
-        if(!aid.equals(mediaId)) return null;
+        if(!matchesMedia(model,aid)) return null;
         long total=(long)duration.invoke(playing), at=(long)position.invoke(playing);
         if(total<=0 || at<0 || at>total) return null;
         return new Snapshot(aid,at,total,playing);

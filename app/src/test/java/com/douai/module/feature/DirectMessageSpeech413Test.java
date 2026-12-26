@@ -3,6 +3,8 @@ package com.douai.module.feature;
 import android.view.View;
 import android.widget.EditText;
 
+import com.douai.module.scan.HostAdaptation;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -17,10 +19,21 @@ public final class DirectMessageSpeech413Test {
     @Test public void clickMustBeTheBoundNativeSendControlAndBranch() {
         View send = new View(RuntimeEnvironment.getApplication());
         View other = new View(RuntimeEnvironment.getApplication());
-        assertTrue(DirectMessageSpeech413.isPrimarySendClick(316, send, send));
-        assertFalse(DirectMessageSpeech413.isPrimarySendClick(315, send, send));
-        assertFalse(DirectMessageSpeech413.isPrimarySendClick(316, send, other));
-        assertFalse(DirectMessageSpeech413.isPrimarySendClick(316, null, null));
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+            assertTrue(DirectMessageSpeech413.isPrimarySendClick(316, send, send));
+            assertFalse(DirectMessageSpeech413.isPrimarySendClick(295, send, send));
+            assertFalse(DirectMessageSpeech413.isPrimarySendClick(315, send, send));
+            assertFalse(DirectMessageSpeech413.isPrimarySendClick(316, send, other));
+            assertFalse(DirectMessageSpeech413.isPrimarySendClick(316, null, null));
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            assertTrue(DirectMessageSpeech413.isPrimarySendClick(295, send, send));
+            assertFalse(DirectMessageSpeech413.isPrimarySendClick(316, send, send));
+            assertFalse(DirectMessageSpeech413.isPrimarySendClick(295, send, other));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
     }
 
     @Test public void onlyTheMatchingSynchronousSendCanConsumeTheClickOnce() {

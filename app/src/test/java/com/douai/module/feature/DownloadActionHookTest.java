@@ -86,6 +86,7 @@ public final class DownloadActionHookTest {
     public static final class DownloadModule413Fixture {
         public String moduleName() { return "LppDownloadModule"; }
         public View LJIL(Context context, ViewGroup parent) { return new View(context); }
+        public View LJIJJLI(Context context, ViewGroup parent) { return new View(context); }
         public void LJJIJ(View view) { }
         public AwemeFixture LJIIIZ() { return new AwemeFixture(); }
     }
@@ -253,12 +254,17 @@ public final class DownloadActionHookTest {
         } catch (IllegalArgumentException expected) { assertFalse(registered.get()); }
     }
 
-    @Test public void version413InstallsItsVerifiedFactoryAndClick() throws Exception {
-        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+    @Test public void versions413And417InstallTheirVerifiedFactoriesAndClick() throws Exception {
+        assertDownloadMenu(HostAdaptation.PROFILE_413, "LJIL");
+        assertDownloadMenu(HostAdaptation.PROFILE_417, "LJIJJLI");
+    }
+
+    private void assertDownloadMenu(HostAdaptation.Profile profile, String factory) throws Exception {
+        HostAdaptation.setCurrentProfile(profile);
         Class<?> owner = DownloadModule413Fixture.class;
         AtomicReference<XposedInterface.Hooker> installed = new AtomicReference<>();
         try (DownloadActionHook ignored = DownloadActionHook.install(createFramework(installed, new AtomicBoolean()),
-                owner.getMethod("moduleName"), owner.getMethod("LJIL", Context.class, ViewGroup.class),
+                owner.getMethod("moduleName"), owner.getMethod(factory, Context.class, ViewGroup.class),
                 owner.getMethod("LJJIJ", View.class), true, value -> { })) {
             assertNotNull(installed.get());
         }
@@ -314,12 +320,14 @@ public final class DownloadActionHookTest {
         assertTrue(apk.isFile());
         boolean legacy = com.douai.module.scan.HostApkTestProfile.is406(apk);
         boolean latest = com.douai.module.scan.HostApkTestProfile.is410(apk);
-        boolean next = com.douai.module.scan.HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413;
+        HostAdaptation.Profile profile = com.douai.module.scan.HostApkTestProfile.profile(apk);
+        boolean next = HostAdaptation.is413Or417(profile);
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
         String awemeOwner = "Lcom/ss/android/ugc/aweme/feed/model/Aweme;";
         java.util.Set<String> required = new java.util.HashSet<>(Arrays.asList("moduleName()Ljava/lang/String;",
-                (legacy ? "LJJIFFI" : next ? "LJIL" : "LJJI") + "(Landroid/content/Context;Landroid/view/ViewGroup;)Landroid/view/View;",
+                (legacy ? "LJJIFFI" : host417 ? "LJIJJLI" : next ? "LJIL" : "LJJI") + "(Landroid/content/Context;Landroid/view/ViewGroup;)Landroid/view/View;",
                 (latest ? "LJJIJIIJIL" : next ? "LJJIJ" : "LJJIJIL") + "(Landroid/view/View;)V"));
-        String awemeGetter = (latest ? "LJIIJ" : next ? "LJIIIZ" : "LJIIJJI") + "()" + awemeOwner;
+        String awemeGetter = (latest ? "LJIIJ" : host417 ? "LJIIIIZZ" : next ? "LJIIIZ" : "LJIIJJI") + "()" + awemeOwner;
         java.util.Set<String> parentRequired = new java.util.HashSet<>(Arrays.asList(awemeGetter));
         if (latest) parentRequired.add("LJIIJJI()Ljava/lang/String;");
         String owner = "Lcom/ss/android/ugc/aweme/feed/long_press_panel/modules/business/homepage/LppDownloadModule;";

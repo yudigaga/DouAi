@@ -13,11 +13,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Durable, account-scoped claims for incoming comment IDs. Never evicts uncertain sends. */
 final class CommentReplyLedger {
     private static final String FILE = "douai_comment_reply_ledger";
     private static final String PREFIX = "incoming.";
+    private static final String PUBLISHED = "published.";
+    private static final Pattern RECEIPT_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,511}");
     private static final String WATERMARK = "watermark.";
     private static final String BASELINE = "baseline.";
     private static final String INBOX_MODEL = "inbox_model.";
@@ -211,6 +214,12 @@ final class CommentReplyLedger {
     }
 
     void finish(long account, String incomingId, String status, String attempt) {
+        finish(account, incomingId, status, attempt, null, null, null);
+    }
+
+    void finish(long account, String incomingId, String status, String attempt,
+                String aid, String rootId, String publishedCid) {
+        if ((aid != null || rootId != null || publishedCid != null) && (attempt == null || attempt.isEmpty())) return;
         if (!"sent".equals(status) && !"failed".equals(status) && !"cancelled".equals(status)
                 && !"unknown".equals(status) && !"sending".equals(status)) return;
         synchronized (LOCK) {
@@ -221,9 +230,49 @@ final class CommentReplyLedger {
                     || retryable(previous.status)) return;
             // A timeout may later resolve to success, but cannot become a definite failure accidentally.
             if ("unknown".equals(previous.status) && !"sent".equals(status)) return;
-            save(key, new Record(previous.rootId, "sending".equals(status) ? "unknown" : status,
-                    previous.attempts, clock.millis(), previous.attempt));
+            Record next = new Record(previous.rootId, "sending".equals(status) ? "unknown" : status,
+                    previous.attempts, clock.millis(), previous.attempt);
+            SharedPreferences.Editor editor = preferences.edit().putString(key, encode(next));
+            if ("sent".equals(status) && ("submitted".equals(previous.status) || "unknown".equals(previous.status))
+                    && account > 0 && receiptId(aid) && !aid.equals(publishedCid)
+                    && validReceipt(incomingId, previous.rootId, rootId, publishedCid)) {
+                String receipt = publishedKey(account, aid, publishedCid);
+                // Distinct sends cannot both own a CID. A collision permanently invalidates the lookup.
+                editor.putString(receipt, preferences.contains(receipt) ? "" : incomingId + "." + attempt + "." + rootId);
+            }
+            commit(editor);
         }
+    }
+
+    String publishedRoot(long account, String aid, String publishedCid) {
+        if (account <= 0 || !receiptId(aid) || !receiptId(publishedCid) || aid.equals(publishedCid)) return "";
+        synchronized (LOCK) {
+            if (persistenceFailed) return "";
+            try {
+                String receipt = preferences.getString(publishedKey(account, aid, publishedCid), "");
+                if (receipt.isEmpty()) return "";
+                String[] parts = receipt.split("\\.", 3);
+                if (parts.length != 3 || parts[1].isEmpty()) return "";
+                Record source = record(preferences.getString(key(account, parts[0]), null));
+                return matches(source, parts[1]) && "sent".equals(source.status)
+                        && validReceipt(parts[0], source.rootId, parts[2], publishedCid) ? parts[2] : "";
+            } catch (ClassCastException corrupt) {
+                return "";
+            }
+        }
+    }
+
+    private static String publishedKey(long account, String aid, String publishedCid) {
+        return PUBLISHED + account + "." + aid + "." + publishedCid;
+    }
+
+    private static boolean validReceipt(String incomingId, String quotaKey, String rootId, String publishedCid) {
+        return receiptId(incomingId) && receiptId(quotaKey) && receiptId(rootId) && receiptId(publishedCid)
+                && !publishedCid.equals(incomingId) && !publishedCid.equals(rootId) && !publishedCid.equals(quotaKey);
+    }
+
+    private static boolean receiptId(String id) {
+        return id != null && !"0".equals(id) && RECEIPT_ID.matcher(id).matches();
     }
 
     /** True also for failed IDs: claim, rather than contains, decides whether a retry is due. */

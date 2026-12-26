@@ -10,11 +10,12 @@ import android.widget.LinearLayout;
 import com.douai.module.scan.HostAdaptation;
 
 import static com.douai.module.feature.LiquidGlassSurfaces.child;
+import static com.douai.module.feature.LiquidGlassSurfaces.surfaceId;
 import static com.douai.module.feature.LiquidGlassSurfaces.parent;
 import static com.douai.module.feature.LiquidGlassSurfaces.typed;
 
-/** Background anchors for the 41.3 sidebar panes and their verified card shells. */
-@SuppressLint("ResourceType") // IDs are from the original Douyin 41.3 APK.
+/** Background anchors for the sidebar panes and their verified card shells. */
+@SuppressLint("ResourceType") // Surface IDs are normalized to the 41.3 layout.
 final class LiquidGlassSidebarSurfaces {
     private static final String SIDEBAR_SCROLL =
             "com.ss.android.ugc.aweme.sidebar.panel.ui.SideBarNestedScrollView";
@@ -64,11 +65,11 @@ final class LiquidGlassSidebarSurfaces {
     }
 
     private static boolean supported() {
-        return HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        return HostAdaptation.is413Or417();
     }
 
     private static boolean sharedPanel(View view) {
-        if (!(view instanceof LinearLayout) || view.getId() != PANEL) return false;
+        if (!(view instanceof LinearLayout) || surfaceId(view) != PANEL) return false;
         View content = child(view, FRAME);
         if (!(content instanceof FrameLayout)) return false;
         View scroll = child(content, SCROLL);
@@ -93,26 +94,27 @@ final class LiquidGlassSidebarSurfaces {
         View scroll = parent(list);
         View frame = parent(scroll);
         View panel = parent(frame);
-        if (list.getId() == LIST) {
+        if (surfaceId(list) == LIST) {
             return sharedPanel(panel) && child(panel, FRAME) == frame
                     && child(frame, SCROLL) == scroll && child(scroll, LIST) == list;
         }
-        if (list.getId() != PROFILE_STRETCH_LIST && list.getId() != PROFILE_NESTED_LIST) return false;
-        int scrollId = list.getId() == PROFILE_STRETCH_LIST ? PROFILE_STRETCH : PROFILE_NESTED;
+        if (surfaceId(list) != PROFILE_STRETCH_LIST && surfaceId(list) != PROFILE_NESTED_LIST) return false;
+        int scrollId = surfaceId(list) == PROFILE_STRETCH_LIST ? PROFILE_STRETCH : PROFILE_NESTED;
         return legacyProfilePanel(panel) && child(panel, FRAME) == frame
-                && child(frame, scrollId) == scroll && child(scroll, list.getId()) == list;
+                && child(frame, scrollId) == scroll && child(scroll, surfaceId(list)) == list;
     }
 
     private static boolean nativeCard(View view) {
         if (!(view.getTag() instanceof String tag)) return false;
-        // X.0m7x.LJFF tags the returned native container, not the rows/buttons inside it.
+        // The host tags the returned native container, not the rows/buttons inside it.
         return switch (tag) {
             case "grid_list" -> typed(view, ROUNDED_LINEAR) && child(view, CARD_ITEMS) instanceof GridLayout;
             case "vertical_list" -> typed(view, ROUNDED_LINEAR);
             case "more_function_view_module" -> typed(view, ROUNDED_FRAME);
             case "custom_view_module" -> notificationCard(view);
             case "profile_grid_list" -> view instanceof LinearLayout && child(view, CARD_ITEMS) instanceof GridLayout;
-            case "profile_vertical_list" -> typed(view, "X.0m78") && child(view, CARD_ITEMS) instanceof LinearLayout;
+            case "profile_vertical_list" -> typed(view, HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417
+                    ? "X.0hO2" : "X.0m78") && child(view, CARD_ITEMS) instanceof LinearLayout;
             default -> false;
         };
     }

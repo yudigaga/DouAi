@@ -167,7 +167,7 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
             Field panel = HostTargets.field(paramsType, "mFeedContext");
             Method panelContext = HostTargets.method(report, "auto_slide_panel_context", loader);
             Method current = HostTargets.method(report, "auto_slide_current_holder", loader);
-            String pagerContextName = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413 ? "o3" : "B3";
+            String pagerContextName = HostAdaptation.is413Or417() ? "o3" : "B3";
             Field pagerContext = HostTargets.field(panelContext.getDeclaringClass(), pagerContextName);
             Field pager = HostTargets.field(panelContext.getDeclaringClass(), "f");
             Field dialogs = HostTargets.field(panelContext.getDeclaringClass(), "L0");
@@ -286,7 +286,7 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         if (!usesPanelDispatcher(profile)) return;
         try {
-            Class<?> info = hostRenderType(loader, profile == HostAdaptation.PROFILE_413 ? "X.1U5H" : "X.0Gf4");
+            Class<?> info = hostRenderType(loader, FeedVideoFraming.renderInfoClass(profile));
             Method first=dispatcher.getDeclaredMethod("onRenderFirstFrame",String.class,info);
             if(first.isSynthetic()||first.getReturnType()!=void.class)return;
             watchFirstFrame(framework,first);
@@ -295,7 +295,7 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
     }
 
     private static boolean usesPanelDispatcher(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
 
     private static boolean ownsDispatcher(Object panel,Object dispatcher){

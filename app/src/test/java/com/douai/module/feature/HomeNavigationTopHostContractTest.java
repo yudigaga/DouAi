@@ -94,15 +94,18 @@ public class HomeNavigationTopHostContractTest {
         assertTrue("The metadata consumer must handle native text and native image content",text && image);
     }
 
-    @Test public void douyin413NativeRemeasureWritesTheOwnedTopTitleInPixels() throws Exception {
+    @Test public void nativeRemeasureWritesTheOwnedTopTitleInPixels() throws Exception {
         String configured = System.getenv("DOUAI_TEST_APK");
         assumeTrue(configured != null && !configured.isBlank());
         File apk = new File(configured);
-        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean is417 = profile == HostAdaptation.PROFILE_417;
         Map<String, ClassDef> types = new HashMap<>();
-        String delegate = "LX/0lmV;", measurer = "LX/0lis;";
+        String delegate = is417 ? "LX/0gnp;" : "LX/0lmV;";
+        String measurer = is417 ? "LX/0gki;" : "LX/0lis;";
         try (ZipFile zip = new ZipFile(apk);
-             BufferedInputStream input = new BufferedInputStream(zip.getInputStream(zip.getEntry("classes19.dex")))) {
+             BufferedInputStream input = new BufferedInputStream(zip.getInputStream(zip.getEntry(is417 ? "classes23.dex" : "classes19.dex")))) {
             for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
                 if (type.getType().equals(delegate) || type.getType().equals(measurer)) types.put(type.getType(), type);
             }
@@ -113,7 +116,7 @@ public class HomeNavigationTopHostContractTest {
         assertTrue(reads(writer, "Landroid/widget/TextView;->getTextSize()F"));
         assertTrue(reads(writer, "Landroidx/appcompat/widget/AppCompatTextView;->setTextSize(IF)V"));
         Method remeasure = method(types.get(measurer), "LJII", "V");
-        assertEquals(List.of("LX/0lil;", "Z"), remeasure.getParameterTypes());
+        assertEquals(List.of(is417 ? "LX/0gka;" : "LX/0lil;", "Z"), remeasure.getParameterTypes());
         assertTrue(reads(remeasure, delegate + "->LJJIIZ(I)V"));
     }
 

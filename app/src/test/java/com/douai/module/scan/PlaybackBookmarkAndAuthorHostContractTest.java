@@ -21,11 +21,11 @@ import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
 public final class PlaybackBookmarkAndAuthorHostContractTest {
-    @Test public void douyin413HasTheOrdinaryDetailRouteAndReadableAuthorAndSpeed() throws Exception {
+    @Test public void supportedHostsHaveTheOrdinaryDetailRouteAndReadableAuthorAndSpeed() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
         File apk = new File(path);
-        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        assumeTrue(HostAdaptation.is413Or417(HostApkTestProfile.profile(apk)));
         String prefix = "Lcom/ss/android/ugc/aweme/";
         String work = prefix + "feed/model/Aweme;";
         String player = prefix + "video/IPlayerManager;";

@@ -11,6 +11,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
 import static com.douai.module.feature.LiquidGlassSurfaces.child;
+import static com.douai.module.feature.LiquidGlassSurfaces.surfaceId;
 import static com.douai.module.feature.LiquidGlassSurfaces.parent;
 import static com.douai.module.feature.LiquidGlassSurfaces.typed;
 
@@ -37,7 +38,7 @@ final class LiquidGlassCommentSurfaces {
     private LiquidGlassCommentSurfaces() { }
 
     static boolean isSheet(View view) {
-        return switch (view.getId()) {
+        return switch (surfaceId(view)) {
             case 0x7f0a4211 -> sheet(view, true);
             case 0x7f0a42dc -> sheet(view, false);
             default -> false;
@@ -46,7 +47,7 @@ final class LiquidGlassCommentSurfaces {
 
     static boolean matches(View view, boolean newer) {
         if (newer) {
-            return switch (view.getId()) {
+            return switch (surfaceId(view)) {
                 case 0x7f0a4211 -> sheet(view, true);
                 case COMPOSER_WRAPPER -> wrapper(view, true);
                 case COMPOSER_MOUNT -> mount(view) && row(child(view, COMPOSER_ROW));
@@ -57,7 +58,7 @@ final class LiquidGlassCommentSurfaces {
                 default -> false;
             };
         }
-        return switch (view.getId()) {
+        return switch (surfaceId(view)) {
             case 0x7f0a42dc -> sheet(view, false);
             case 0x7f0a5735 -> wrapper(view, false);
             default -> false;
@@ -119,8 +120,8 @@ final class LiquidGlassCommentSurfaces {
         View outer = parent(view);
         View column = child(view, newer ? 0x7f0a70f7 : 0x7f0a7204);
         if (!(column instanceof LinearLayout)) return false;
-        if (outer != null && outer.getId() == 0x7f0a795e && typed(outer, COMMENT_NESTED)) {
-            return parent(outer) instanceof FrameLayout root && root.getId() == 0x7f0a1cfb
+        if (outer != null && surfaceId(outer) == 0x7f0a795e && typed(outer, COMMENT_NESTED)) {
+            return parent(outer) instanceof FrameLayout root && surfaceId(root) == 0x7f0a1cfb
                     && child(column, newer ? 0x7f0a28dd : 0x7f0a2973) instanceof FrameLayout
                     && typed(child(column, newer ? 0x7f0a9d99 : 0x7f0a9ef4), COMMENT_PAGER);
         }
@@ -128,16 +129,16 @@ final class LiquidGlassCommentSurfaces {
     }
 
     private static boolean wrapper(View view, boolean newer) {
-        return view instanceof FrameLayout && view.getId() == (newer ? COMPOSER_WRAPPER : 0x7f0a5735)
+        return view instanceof FrameLayout && surfaceId(view) == (newer ? COMPOSER_WRAPPER : 0x7f0a5735)
                 && listColumn(parent(view), newer);
     }
 
     private static boolean mount(View view) {
-        return view instanceof FrameLayout && view.getId() == COMPOSER_MOUNT;
+        return view instanceof FrameLayout && surfaceId(view) == COMPOSER_MOUNT;
     }
 
     private static boolean row(View view) {
-        if (!constraint(view) || view.getId() != COMPOSER_ROW) return false;
+        if (!constraint(view) || surfaceId(view) != COMPOSER_ROW) return false;
         View host = parent(view);
         boolean v2 = capsule(child(view, COMPOSER_CAPSULE));
         if (mount(host)) return v2 && wrapper(parent(host), true);
@@ -145,12 +146,12 @@ final class LiquidGlassCommentSurfaces {
     }
 
     private static boolean capsule(View view) {
-        return constraint(view) && view.getId() == COMPOSER_CAPSULE
+        return constraint(view) && surfaceId(view) == COMPOSER_CAPSULE
                 && typed(child(view, EDITOR), COMMENT_EDITOR);
     }
 
     private static boolean externalRow(View view) {
-        if (!constraint(view) || view.getId() != EXTERNAL_COMPOSER_ROW || !wrapper(parent(view), true)) return false;
+        if (!constraint(view) || surfaceId(view) != EXTERNAL_COMPOSER_ROW || !wrapper(parent(view), true)) return false;
         View surface = child(view, EXTERNAL_COMPOSER_CAPSULE);
         return surface != null && surface.getClass() == View.class && typed(child(view, EXTERNAL_LABEL), DMT_TEXT);
     }
@@ -162,14 +163,14 @@ final class LiquidGlassCommentSurfaces {
     private static boolean listColumn(View column, boolean newer) {
         int rootId = newer ? 0x7f0a4211 : 0x7f0a42dc;
         int columnId = newer ? 0x7f0a70f7 : 0x7f0a7204;
-        return column instanceof LinearLayout && column.getId() == columnId
-                && parent(column) instanceof FrameLayout root && root.getId() == rootId
+        return column instanceof LinearLayout && surfaceId(column) == columnId
+                && parent(column) instanceof FrameLayout root && surfaceId(root) == rootId
                 && typed(child(child(column, newer ? 0x7f0a4212 : 0x7f0a42dd), 0x7f0a74f1), COMMENT_LIST);
     }
 
     private static boolean insideSheet(View view) {
         for (int depth = 0; view != null && depth < 20; depth++, view = parent(view)) {
-            if (view.getId() == 0x7f0a795e && typed(view, COMMENT_NESTED)) return true;
+            if (surfaceId(view) == 0x7f0a795e && typed(view, COMMENT_NESTED)) return true;
         }
         return false;
     }

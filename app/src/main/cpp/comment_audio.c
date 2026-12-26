@@ -37,7 +37,7 @@ Java_com_douai_module_feature_NativeCommentThreadBuilder_allocate413(
     if (name == NULL || (*env)->ExceptionCheck(env)) return NULL;
     const char *chars = (*env)->GetStringUTFChars(env, name, NULL);
     if (chars == NULL) return NULL;
-    int matching_type = strcmp(chars, "X.0fVv") == 0;
+    int matching_type = strcmp(chars, "X.0fVv") == 0 || strcmp(chars, "X.0cU0") == 0;
     (*env)->ReleaseStringUTFChars(env, name, chars);
     return matching_type ? (*env)->AllocObject(env, type) : NULL;
 }

@@ -3,6 +3,8 @@ package com.douai.module.feature;
 import android.content.Context;
 import android.view.View;
 
+import com.douai.module.scan.HostAdaptation;
+
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.function.Consumer;
@@ -22,24 +24,27 @@ final class FeedRenderScaleHooks implements AutoCloseable {
         hostLayout = new BehaviorHookGroup("hide_video_black_edges.scale_host_layout", log);
     }
 
-    static FeedRenderScaleHooks install(XposedInterface api, ClassLoader loader, boolean host413, Consumer<String> log,
+    static FeedRenderScaleHooks install(XposedInterface api, ClassLoader loader, HostAdaptation.Profile profile, Consumer<String> log,
                                         Recovery prepareRecovery) {
         FeedRenderScaleHooks hooks = new FeedRenderScaleHooks(log == null ? ignored -> { } : log);
-        hooks.installHostLayout(api, loader, host413, prepareRecovery);
+        hooks.installHostLayout(api, loader, profile, prepareRecovery);
         return hooks;
     }
 
-    private void installHostLayout(XposedInterface api, ClassLoader loader, boolean host413, Recovery prepareRecovery) {
+    private void installHostLayout(XposedInterface api, ClassLoader loader, HostAdaptation.Profile profile, Recovery prepareRecovery) {
         try {
             Class<?> service = hostType(loader, "com.ss.android.ugc.aweme.pad_impl.feed.PadBusinessFeedServiceImpl");
-            String method = host413 ? "LIZLLL" : "LIZJ";
+            boolean host417 = profile == HostAdaptation.PROFILE_417;
+            boolean host413 = profile == HostAdaptation.PROFILE_413;
+            String method = host417 ? "LJI" : host413 ? "LIZLLL" : "LIZJ";
             Method layout = service.getDeclaredMethod(method, Context.class, View.class,
                     hostType(loader, "com.ss.android.ugc.aweme.feed.model.Aweme"),
                     hostType(loader, "com.ss.android.ugc.aweme.feed.model.Video"),
-                    int.class, int.class, hostType(loader, host413 ? "X.16s5" : "X.0tNk"),
+                    int.class, int.class, hostType(loader, host417 ? "X.10ul" : host413 ? "X.16s5" : "X.0tNk"),
                     hostType(loader, "com.ss.android.ugc.aweme.feed.model.OcrLocation"),
                     int.class, int.class, String.class,
-                    hostType(loader, host413 ? "Y.AObjectS1298S0100000_35" : "Y.AObjectS1367S0100000_30"));
+                    hostType(loader, host417 ? "Y.AObjectS1272S0100000_32"
+                            : host413 ? "Y.AObjectS1298S0100000_35" : "Y.AObjectS1367S0100000_30"));
             if (Modifier.isStatic(layout.getModifiers()) || layout.isSynthetic()
                     || layout.getReturnType() != boolean.class) {
                 throw new NoSuchMethodException("Unexpected PadBusinessFeedServiceImpl." + method + " contract");

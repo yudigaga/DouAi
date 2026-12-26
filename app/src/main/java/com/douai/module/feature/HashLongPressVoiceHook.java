@@ -62,7 +62,7 @@ public final class HashLongPressVoiceHook implements AutoCloseable {
                                                 DirectMessageSpeechHook messages,
                                                 NativeCommentSpeechHook comments,
                                                 Consumer<String> log) throws Exception {
-        boolean messageBindings = HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413
+        boolean messageBindings = !HostAdaptation.is413Or417()
                 && messages != null && messages.supportsTextToSpeech();
         Method conversation = messageBindings ? HostTargets.method(report, "dm_speech_conversation", loader) : null;
         Class<?> base = HostTargets.type(report, "portrait_comment_context_holder", loader);
@@ -375,8 +375,10 @@ public final class HashLongPressVoiceHook implements AutoCloseable {
         if (context == null) throw new IllegalStateException("Missing comment context");
         Object group = HostTargets.field(context.getClass(), "groupId").get(context);
         Object service = HostTargets.field(context.getClass(), "serviceId").get(context);
-        if (service == null && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) service = "";
-        Object cid = reply == null ? "" : reply.getClass().getMethod("getCid").invoke(reply);
+        if (service == null && HostAdaptation.is413Or417()) service = "";
+        Object cid = reply == null ? "" : HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417
+                ? HostTargets.field(reply.getClass(), "cid").get(reply)
+                : reply.getClass().getMethod("getCid").invoke(reply);
         if (!(group instanceof String) || ((String) group).isEmpty() || !(service instanceof String)
                 || !(cid instanceof String) || reply != null && ((String) cid).isEmpty()) {
             throw new IllegalStateException("Missing comment target identity");

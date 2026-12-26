@@ -2,6 +2,8 @@ package com.douai.module.feature;
 
 import android.content.Context;
 
+import com.douai.module.config.AutomationHistoryStore;
+import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
 
 import com.douai.module.scan.HostAdaptation;
@@ -26,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Read-only notice pagination. No notification read state or host UI state is changed. */
 final class NativeCommentReplyInbox implements AutoCloseable {
@@ -77,24 +80,39 @@ final class NativeCommentReplyInbox implements AutoCloseable {
 
     static final int PAGE_SIZE = 20;
     static final int MAX_PAGES = 50;
+    private static final int CATCH_UP_PAGES = 5;
     static final int MAX_STALLED_PAGES = 3;
     private static final long REQUEST_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(20);
     private final Consumer<String> log;
     private final ThreadLookup threadLookup;
     private final Method fetch, accountService, currentUser, parsePush, receivedGroupResolver;
-    private final Method commentPayloadResolver, incomingResolver, replyDetailResolver, generalWork, cloneComment, effectiveCommentUser;
+    private final Method commentPayloadResolver, incomingResolver, replyDetailResolver, isReply, generalWork, cloneComment, effectiveCommentUser;
     private final Field api, responseStatus, responseItems, responseMore, responseMax, responseMin;
     private final Field noticeComment, noticeGeneral, noticeId, noticeTime, noticeDisabled, itemDisabled;
     private final Field incoming, originalReply, levelOne, noticeWork, invisible;
     private final Field cid, commentAid, commentUser, commentText, commentTime, commentImages;
     private final Field replyId, replyToReplyId, replyToUserId;
     private final Field uid, nickname, workAid, pushType;
-    private final Field detailCurrent, detailInvisible, detailLevelOne;
+    private final Field detailCurrent, detailInvisible, detailLevelOne, detailParentId, payloadParentId;
     private final Class<?> responseClass, noticeClass, commentNoticeClass, commentClass, userClass, workClass;
     private XposedInterface.HookHandle handle;
     private volatile boolean closed;
     private volatile long scannedThrough;
+    private Continuation continuation;
+    private record Continuation(long account, int group, long since, long max, long min, long ceiling) {}
+    private record PendingParent(String id, String sender, String aid, String parent, long arrival) {}
+    private Set<PendingParent> lastMisses = java.util.Collections.emptySet();
+    private long lastLookupAccount, lastLookupNanos;
     private List<String> baselineIds = java.util.Collections.emptyList();
+    private CommentReplyLedger ledger;
+    private AutomationHistoryStore history;
+    private Supplier<LocalOptions> options;
+
+    void bindReplies(CommentReplyLedger ledger, AutomationHistoryStore history, Supplier<LocalOptions> options) {
+        this.ledger = ledger;
+        this.history = history;
+        this.options = options;
+    }
 
     NativeCommentReplyInbox(HostScanReport report, ClassLoader loader, Consumer<String> log) throws Exception {
         this(report, loader, log, null);
@@ -137,6 +155,10 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         Class<?> detailClass = HostTargets.type(report, "comment_reply_reply_detail_model", loader);
         commentPayloadResolver = modelAccessor(report, loader, "comment_reply_notice_comment_model", commentNoticeClass);
         incomingResolver = modelAccessor(report, loader, "comment_reply_notice_incoming", commentClass);
+        isReply = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417
+                ? modelAccessor(report, loader, "comment_reply_notice_is_reply", boolean.class) : null;
+        detailParentId = isReply == null ? null : field(detailClass, "f", String.class);
+        payloadParentId = isReply == null ? null : field(commentNoticeClass, "parentId", String.class);
         replyDetailResolver = modelAccessor(report, loader, "comment_reply_notice_reply_detail", detailClass);
         responseStatus = field(responseClass, "status_code", int.class);
         responseItems = field(responseClass, "items", List.class);
@@ -224,7 +246,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         try {
             lookup = new NativeCommentThreadLookup(report, loader, log, NativeCommentThreadLookup.preferencesStore(context));
         } catch (Exception | LinkageError unavailable) {
-            if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) throw unavailable;
+            if (!HostAdaptation.is413Or417()) throw unavailable;
             lookup = null;
             DouAiLog.event("comment_reply_inbox", "availability", "thread_lookup_unavailable",
                     "error=" + unavailable.getClass().getSimpleName());
@@ -245,6 +267,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
     }
 
     synchronized long baseline(long account, BooleanSupplier valid) throws Exception {
+        continuation = null;
         int group = resolveReceivedGroup(account, valid);
         long newest = 0, max = 0, min = 0;
         Set<String> ids = new LinkedHashSet<>();
@@ -284,13 +307,23 @@ final class NativeCommentReplyInbox implements AutoCloseable {
     synchronized List<String> baselineCommentIds() { return new ArrayList<>(baselineIds); }
     long scannedThrough() { return scannedThrough; }
 
-    synchronized List<CommentReplyEvent> scan(long account, long sinceSeconds, BooleanSupplier valid) throws Exception {
+    List<CommentReplyEvent> scan(long account, long sinceSeconds, BooleanSupplier valid) throws Exception {
+        return scan(account, sinceSeconds, valid, false);
+    }
+
+    synchronized List<CommentReplyEvent> scan(long account, long sinceSeconds, BooleanSupplier valid,
+                                               boolean periodic) throws Exception {
         if (sinceSeconds <= 0) throw new IllegalArgumentException("Comment reply scan requires an established baseline");
         int group = resolveReceivedGroup(account, valid);
+        Continuation previous = continuation;
+        if (previous != null && (previous.account != account || previous.group != group || previous.since != sinceSeconds)) {
+            previous = continuation = null;
+        }
         Map<String, CommentReplyEvent> events = new LinkedHashMap<>();
         PaginationProgress progress = new PaginationProgress();
         ModelCounts models = new ModelCounts();
         Map<String, NativeCommentThreadLookup.Hint> hints = new LinkedHashMap<>();
+        CommentReplyLedger.ScanIndex indexById = ledger == null ? null : ledger.scanIndex(account);
         int beforeStart = 0, noticeBeforeStart = 0;
         long max = 0, min = 0, newestNotice = 0;
         for (int index = 0; index < MAX_PAGES; index++) {
@@ -302,6 +335,11 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                 long arrival = eventTime(notice, model.target);
                 newestNotice = Math.max(newestNotice, arrival);
                 if (arrival > 0 && arrival < sinceSeconds) noticeBeforeStart++;
+                if (indexById != null && model.target != null) {
+                    String status = indexById.blockingStatus(id(cid.get(model.target)));
+                    // A pending claim may still be deferred by a foreground transition.
+                    if (status != null && !"pending".equals(status) && !"submitted".equals(status)) continue;
+                }
                 CommentReplyEvent event = extract(notice, account, model);
                 if (event != null) {
                     if (event.createdAt >= sinceSeconds) events.putIfAbsent(event.incomingId, event);
@@ -313,10 +351,22 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             }
             progress.observe(page, index + 1);
             // The host retains both cursors: 0dHG:339-351 -> 0dHH:318/322/540.
-            if (!page.more || seconds(page.min) > 0 && seconds(page.min) < sinceSeconds) {
+            boolean complete = !page.more || seconds(page.min) > 0 && seconds(page.min) < sinceSeconds;
+            // Only a ledger-backed reader can safely revisit a delivered slice after restart.
+            boolean split = !complete && ledger != null && index + 1 == CATCH_UP_PAGES;
+            if (complete || split) {
+                if (split) progress.requireProgress();
                 verifyAccount(account, valid);
                 int threadRecovered = 0;
-                if (!hints.isEmpty()) {
+                Set<PendingParent> pending = new HashSet<>();
+                for (NativeCommentThreadLookup.Hint hint : hints.values()) {
+                    pending.add(new PendingParent(hint.incomingId, hint.senderUid, hint.aid, hint.parentId, hint.createdAt));
+                }
+                // Keep the heavy history lookup on its minute cadence for identical misses only.
+                // Push, resume and delivery rechecks always read fresh evidence.
+                boolean unchanged = periodic && account == lastLookupAccount && pending.equals(lastMisses)
+                        && System.nanoTime() - lastLookupNanos < TimeUnit.MINUTES.toNanos(1);
+                if (!hints.isEmpty() && !unchanged) {
                     List<NativeCommentThreadLookup.Match> matches = java.util.Collections.emptyList();
                     try { matches = threadLookup.resolve(account, new ArrayList<>(hints.values()), valid); }
                     catch (CancellationException failure) { throw failure; }
@@ -337,14 +387,23 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                         hints.remove(recovered.incomingId);
                     }
                     verifyAccount(account, valid);
+                    lastLookupAccount = account;
+                    lastLookupNanos = System.nanoTime();
+                    lastMisses = threadRecovered == 0 ? pending : java.util.Collections.emptySet();
                 }
                 List<CommentReplyEvent> ordered = new ArrayList<>(events.values());
                 ordered.sort(Comparator.comparingLong((CommentReplyEvent event) -> event.createdAt)
                         .thenComparing(event -> event.incomingId));
-                long through = newestNotice;
+                long through = previous == null ? newestNotice : Math.min(previous.ceiling, newestNotice);
                 for (NativeCommentThreadLookup.Hint hint : hints.values()) through = Math.min(through, Math.max(0, hint.createdAt - 1));
+                if (split) {
+                    // A later slice cannot prove that the dispatcher accepted this slice's candidates.
+                    for (CommentReplyEvent event : ordered) through = Math.min(through, event.createdAt - 1);
+                    continuation = new Continuation(account, group, sinceSeconds, page.max, page.min, through);
+                    through = 0;
+                } else continuation = null;
                 scannedThrough = through;
-                DouAiLog.event("comment_reply_inbox", "scan_ready", "host_pages_evaluated", "pages=" + (index + 1) + ";notices=" + progress.totalItems + ";replies=" + ordered.size() + ";thread_recovered=" + threadRecovered + ";thread_pending=" + hints.size() + ";watermark_held=" + (through < newestNotice));
+                DouAiLog.event("comment_reply_inbox", "scan_ready", "host_pages_evaluated", "pages=" + (index + 1) + ";notices=" + progress.totalItems + ";replies=" + ordered.size() + ";thread_recovered=" + threadRecovered + ";thread_pending=" + hints.size() + ";watermark_held=" + (through < newestNotice) + ";more=" + split + ";lookup_deferred=" + (!hints.isEmpty() && unchanged));
                 safeLog("Comment reply inbox scan complete: pages=" + (index + 1)
                         + "; notices=" + progress.totalItems + "; replies=" + ordered.size()
                         + "; before_start=" + beforeStart + "; notice_before_start=" + noticeBeforeStart
@@ -353,8 +412,9 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                 return ordered;
             }
             progress.requireProgress();
-            max = page.max;
-            min = page.min;
+            // Read the head every round, then resume the old range with the host's exact cursor pair.
+            max = index == 0 && previous != null ? previous.max : page.max;
+            min = index == 0 && previous != null ? previous.min : page.min;
         }
         throw new ScanFailure(FailureReason.PAGINATION_LIMIT, null, null, progress.last);
     }
@@ -434,9 +494,9 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         String targetId = id(cid.get(target));
         boolean legacyContext = legacyTarget != null && (legacyTarget == target
                 || !targetId.isEmpty() && targetId.equals(id(cid.get(legacyTarget))));
-        int hidden = models.detailSelected ? detailInvisible.getInt(models.detail)
-                : legacyContext ? invisible.getInt(model) : 0;
-        if (noticeDisabled.getBoolean(notice) || itemDisabled.getBoolean(notice) || hidden != 0) {
+        if (noticeDisabled.getBoolean(notice) || itemDisabled.getBoolean(notice)
+                || models.detailSelected && detailInvisible.getInt(models.detail) != 0
+                || legacyContext && invisible.getInt(model) != 0) {
             return skip(nid, "disabled or invisible comment");
         }
         // 0dN5 uses the unified incoming resolver; its 0dN2 parent binds the general work.
@@ -459,12 +519,27 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         if (!recipient.isEmpty() && !me.equals(recipient)) {
             return skip(nid, "incoming reply explicitly addresses another account");
         }
-        String parent = id(replyToReplyId.get(target));
+        String direct = id(replyToReplyId.get(target));
         String root = id(replyId.get(target));
-        if (parent.isEmpty()) parent = root;
+        boolean missingRoot = root.isEmpty();
+        String parent = direct.isEmpty() ? root : direct;
+        // A notice parent_id can also be the work ID. Only use it with a directed
+        // recipient and an exact successful publish receipt for this account and work.
+        String reference = direct;
+        if (reference.isEmpty() && me.equals(recipient)) {
+            reference = parentHint(models, legacyContext);
+        }
+        String sentRoot = ledger == null || reference.isEmpty() || reference.equals(aid)
+                ? "" : ledger.publishedRoot(account, aid, reference);
+        if (!sentRoot.isEmpty()) {
+            if (!root.isEmpty() && !root.equals(sentRoot)) return skip(nid, "published reply root mismatch");
+            root = sentRoot;
+            parent = reference;
+        }
+        if (parent.equals(incomingId) || root.equals(incomingId)) return skip(nid, "self referencing comment");
         Object original = null;
-        boolean restoreParent = parent.isEmpty();
-        if (restoreParent) {
+        boolean parentless = parent.isEmpty();
+        if (parentless) {
             original = parentlessOriginal(models, me, aid, incomingId, recipient);
             if (original == null) return skip(nid, "missing reply parent and verified own recipient context");
             root = parent = id(cid.get(original));
@@ -475,7 +550,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             originals.add(originalReply.get(model));
             originals.add(levelOne.get(model));
         }
-        for (Object candidate : restoreParent ? java.util.Collections.emptyList() : originals) {
+        for (Object candidate : originals) {
             if (candidate == null || !parent.equals(id(cid.get(candidate)))) continue;
             Object author = commentAuthor(candidate);
             if (author == null || !me.equals(id(uid.get(author)))) {
@@ -483,23 +558,62 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             }
             String candidateAid = id(commentAid.get(candidate));
             if (!candidateAid.isEmpty() && !aid.equals(candidateAid)) return skip(nid, "referenced work differs");
+            String candidateRoot = id(replyId.get(candidate));
+            if (!candidateRoot.isEmpty() && !root.isEmpty() && !root.equals(candidateRoot)) {
+                return skip(nid, "referenced root differs");
+            }
+            if (root.isEmpty() && !candidateRoot.isEmpty() && !candidateRoot.equals(parent)) root = candidateRoot;
             original = candidate;
         }
-        if (original == null) return skip(nid, "cannot prove reply references own comment");
+        if (original == null && sentRoot.isEmpty()) return skip(nid, "cannot prove reply references own comment");
+        if (root.isEmpty() || root.equals(incomingId)) return skip(nid, "missing or conflicting reply root");
         String text = string(commentText.get(target)).trim();
-        String originalText = string(commentText.get(original)).trim();
+        String originalText = originalText(original, account, aid, root, parent, !sentRoot.isEmpty());
         if (originalText.isEmpty() || text.isEmpty() && !AutomationReplyMedia.hasCommentImages(target)) {
             return skip(nid, "missing reply content or own comment context");
         }
         long created = eventTime(notice, target);
         if (created <= 0) return skip(nid, "incoming reply lacks timestamp");
-        if (restoreParent) {
-            target = copyWithParent(target, root);
+        if (missingRoot) {
+            target = copyWithParent(target, root, parent);
             if (target == null) return skip(nid, "cannot copy verified reply target");
-            safeLog("Comment reply parent context restored: evidence=own_recipient_and_level1");
+            safeLog("Comment reply parent context restored: evidence=" + (parentless ? "own_recipient_and_level1"
+                    : sentRoot.isEmpty() ? "verified_child" : "publish_receipt"));
         }
-        return new CommentReplyEvent(nid, aid, incomingId, root.isEmpty() ? incomingId : root,
-                senderId, string(nickname.get(sender)), text, originalText, created, work, target, nativeWorkBound);
+        return new CommentReplyEvent(nid, aid, incomingId, root,
+                senderId, string(nickname.get(sender)), text, originalText, created, work, target, nativeWorkBound, parent);
+    }
+
+    private String parentHint(NoticeModels models, boolean legacyMatches) throws Exception {
+        if (detailParentId == null) return "";
+        String value = models.detailSelected ? id(detailParentId.get(models.detail)) : "";
+        return value.isEmpty() && legacyMatches ? id(payloadParentId.get(models.payload)) : value;
+    }
+
+    static boolean hasAudio(Object comment) {
+        Object audio = HostTargets.read(comment, "commentAudio");
+        Object duration = HostTargets.read(audio, "e");
+        return duration instanceof Long && (Long) duration > 0 && !id(HostTargets.read(audio, "a")).trim().isEmpty();
+    }
+
+    private String originalText(Object parent, long account, String aid, String root, String parentId,
+                                boolean confirmed) throws Exception {
+        String body = parent == null ? "" : string(commentText.get(parent)).trim();
+        if (!body.isEmpty()) return body;
+        boolean voice = hasAudio(parent);
+        boolean top = root.equals(parentId);
+        String kind = top ? AutomationHistoryStore.COMMENT : AutomationHistoryStore.COMMENT_REPLY;
+        if ((confirmed || voice) && history != null && options.get().enabled(top ? "comment_save_history" : "reply_save_history")) {
+            for (AutomationHistoryStore.Entry entry : history.read(kind)) {
+                AutomationHistoryStore.Location location = entry.location;
+                if ("sent".equals(entry.status) && kind.equals(entry.kind) && Long.toString(account).equals(location.accountId)
+                        && aid.equals(location.awemeId) && (top || root.equals(location.rootCommentId))
+                        && parentId.equals(location.commentId) && !parentId.equals(location.messageId)
+                        && !entry.output.trim().isEmpty()) return entry.output;
+            }
+        }
+        if (voice) return "（我的语音评论，未提供转写）";
+        return confirmed ? "（我的上一条回复，正文不可用）" : "";
     }
 
     /** Module compatibility inference, requiring both a directed recipient and an own level-one comment. */
@@ -512,14 +626,14 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         Object author = commentAuthor(original);
         String originalAid = id(commentAid.get(original));
         if (originalId.isEmpty() || originalId.equals(incomingId) || author == null
-                || !me.equals(id(uid.get(author))) || string(commentText.get(original)).trim().isEmpty()
+                || !me.equals(id(uid.get(author))) || string(commentText.get(original)).trim().isEmpty() && !hasAudio(original)
                 || !id(replyId.get(original)).isEmpty() || !id(replyToReplyId.get(original)).isEmpty()
                 || !originalAid.isEmpty() && !aid.equals(originalAid)) return null;
         return original;
     }
 
     /** Native clone preserves the incoming identity and media; only the private copy gets a root. */
-    private Object copyWithParent(Object target, String root) {
+    private Object copyWithParent(Object target, String root, String parent) {
         try {
             Object copy = invoke(cloneComment, target);
             if (copy == target || !commentClass.isInstance(copy)
@@ -529,14 +643,15 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                     || !java.util.Objects.equals(replyToUserId.get(copy), replyToUserId.get(target))
                     || commentTime.getLong(copy) != commentTime.getLong(target)
                     || commentImages.get(copy) != commentImages.get(target)
-                    || !id(replyId.get(copy)).isEmpty() || !id(replyToReplyId.get(copy)).isEmpty()
-                    || !id(replyId.get(target)).isEmpty() || !id(replyToReplyId.get(target)).isEmpty()) return null;
+                    || !id(replyId.get(copy)).isEmpty() || !id(replyId.get(target)).isEmpty()
+                    || !id(replyToReplyId.get(copy)).equals(id(replyToReplyId.get(target)))
+                    || !id(replyToReplyId.get(target)).isEmpty() && !parent.equals(id(replyToReplyId.get(target)))) return null;
             // The native clone obtains user via LLLLZLL(), which may select commentUser.
             Object copiedUser = commentAuthor(copy), sourceUser = commentAuthor(target);
             if (copiedUser == null || sourceUser == null
                     || !id(uid.get(sourceUser)).equals(id(uid.get(copiedUser)))) return null;
             replyId.set(copy, root);
-            replyToReplyId.set(copy, "0");
+            replyToReplyId.set(copy, parent.equals(root) ? "0" : parent);
             return copy;
         } catch (Exception failure) { return null; }
     }
@@ -550,8 +665,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
     private NativeCommentThreadLookup.Hint threadHint(Object notice, NoticeModels models, long account, long arrival) throws Exception {
         Object target = models.target;
         if (target == null || noticeDisabled.getBoolean(notice) || itemDisabled.getBoolean(notice)
-                || models.detailSelected && detailInvisible.getInt(models.detail) != 0
-                || !id(replyId.get(target)).isEmpty() || !id(replyToReplyId.get(target)).isEmpty()) return null;
+                || models.detailSelected && detailInvisible.getInt(models.detail) != 0) return null;
         Object model = models.payload;
         Object legacy = model == null ? null : incoming.get(model);
         String incomingId = id(cid.get(target)), me = Long.toString(account);
@@ -561,23 +675,56 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         String senderId = sender == null ? "" : id(uid.get(sender));
         String to = id(replyToUserId.get(target));
         if (incomingId.isEmpty() || senderId.isEmpty() || me.equals(senderId) || !to.isEmpty() && !me.equals(to)) return null;
+        String direct = id(replyToReplyId.get(target)), root = id(replyId.get(target));
+        String parentId = direct.isEmpty() ? root : direct;
+        if (incomingId.equals(parentId) || incomingId.equals(root)) return null;
         Object work = models.general == null ? null : invoke(generalWork, models.general);
         if (work == null && legacyMatches) work = noticeWork.get(model);
         String boundAid = work == null ? "" : id(workAid.get(work)), repeatedAid = id(commentAid.get(target));
         if (!boundAid.isEmpty() && !repeatedAid.isEmpty() && !boundAid.equals(repeatedAid)) return null;
         if (boundAid.isEmpty()) boundAid = repeatedAid;
-        return new NativeCommentThreadLookup.Hint(string(noticeId.get(notice)), boundAid, incomingId, senderId, arrival, target);
+        if (!parentId.isEmpty()) {
+            // Never use a later lookup to override contrary authorship in the notice.
+            Object[] candidates = {models.detailSelected ? detailLevelOne.get(models.detail) : null,
+                    legacyMatches ? originalReply.get(model) : null, legacyMatches ? levelOne.get(model) : null};
+            for (Object candidate : candidates) {
+                if (candidate == null || !parentId.equals(id(cid.get(candidate)))) continue;
+                Object author = commentAuthor(candidate);
+                // A directed notice can omit its child ID while still carrying somebody else's root.
+                if (author != null && !me.equals(id(uid.get(author)))
+                        && (!direct.isEmpty() || !me.equals(to))) return null;
+                String candidateAid = id(commentAid.get(candidate)), candidateRoot = id(replyId.get(candidate));
+                if (!candidateAid.isEmpty() && !boundAid.isEmpty() && !candidateAid.equals(boundAid)
+                        || !candidateRoot.isEmpty() && !root.isEmpty() && !candidateRoot.equals(root)) return null;
+            }
+        }
+        Object original = null;
+        if (isReply != null) {
+            if (models.detailSelected) original = detailLevelOne.get(models.detail);
+            if (original == null && legacyMatches) {
+                original = levelOne.get(model);
+                if (original == null) original = originalReply.get(model);
+            }
+            // Native parent metadata warrants a read, but cannot prove the reply recipient.
+            if (parentId.isEmpty()) parentId = parentHint(models, legacyMatches);
+            if (parentId.equals(boundAid)) parentId = "";
+            if (original == null && parentId.isEmpty() && to.isEmpty() && !Boolean.TRUE.equals(invoke(isReply, null, notice))) {
+                return null;
+            }
+        }
+        return new NativeCommentThreadLookup.Hint(string(noticeId.get(notice)), boundAid, incomingId, senderId,
+                arrival, target, work, original, parentId);
     }
 
     /** Independently recheck the complete raw thread model before handing it to generation or publishing. */
     private CommentReplyEvent threadEvent(NativeCommentThreadLookup.Match match, long account) throws Exception {
-        Object target = match.incoming, original = match.original, work = match.work;
+        Object target = match.incoming, original = match.original, parent = match.parent, work = match.work;
         NativeCommentThreadLookup.Hint hint = match.hint;
         if (!commentClass.isInstance(target) || !commentClass.isInstance(original) || !workClass.isInstance(work)
-                || !commentClass.isInstance(hint.target) || hint.createdAt <= 0) return null;
+                || !commentClass.isInstance(hint.target) || !commentClass.isInstance(parent) || hint.createdAt <= 0) return null;
         String me = Long.toString(account), aid = id(workAid.get(work)), incomingId = id(cid.get(target));
-        String root = id(cid.get(original));
-        Object author = commentAuthor(original), sender = commentAuthor(target), hintedSender = commentAuthor(hint.target);
+        String root = id(cid.get(original)), parentId = id(cid.get(parent));
+        Object author = commentAuthor(parent), sender = commentAuthor(target), hintedSender = commentAuthor(hint.target);
         if (aid.isEmpty() || incomingId.isEmpty() || root.isEmpty() || root.equals(incomingId)
                 || !hint.incomingId.equals(incomingId) || !hint.incomingId.equals(id(cid.get(hint.target)))
                 || !hint.aid.isEmpty() && !hint.aid.equals(aid)
@@ -586,8 +733,15 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                 || me.equals(hint.senderUid) || !id(replyId.get(original)).isEmpty() || !id(replyToReplyId.get(original)).isEmpty()
                 || !root.equals(id(replyId.get(target)))) return null;
         String direct = id(replyToReplyId.get(target));
-        if (!direct.isEmpty() && !root.equals(direct)) return null;
-        for (Object comment : new Object[]{target, original, hint.target}) {
+        if (parentId.isEmpty() || parentId.equals(incomingId)
+                || !parentId.equals(direct.isEmpty() ? root : direct)) return null;
+        Object rootAuthor = commentAuthor(original);
+        if (rootAuthor == null || id(uid.get(rootAuthor)).isEmpty()) return null;
+        if (parentId.equals(root)) {
+            if (!me.equals(id(uid.get(rootAuthor))) || !id(replyId.get(parent)).isEmpty()
+                    || !id(replyToReplyId.get(parent)).isEmpty()) return null;
+        } else if (!root.equals(id(replyId.get(parent)))) return null;
+        for (Object comment : new Object[]{target, original, parent, hint.target}) {
             String repeatedAid = id(commentAid.get(comment));
             if (!repeatedAid.isEmpty() && !aid.equals(repeatedAid)) return null;
         }
@@ -595,13 +749,15 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             String to = id(replyToUserId.get(comment));
             if (!to.isEmpty() && !me.equals(to)) return null;
         }
-        // The original sparse object must still be sparse: a conflicting later binding is not ignored.
+        // Explicit references in the original notice must agree with the fetched thread.
         String hintedRoot = id(replyId.get(hint.target)), hintedDirect = id(replyToReplyId.get(hint.target));
-        if (!hintedRoot.isEmpty() && !root.equals(hintedRoot) || !hintedDirect.isEmpty() && !root.equals(hintedDirect)) return null;
-        String ownText = string(commentText.get(original)).trim(), body = string(commentText.get(target)).trim();
+        if (!hintedRoot.isEmpty() && !root.equals(hintedRoot) || !hintedDirect.isEmpty() && !parentId.equals(hintedDirect)) return null;
+        boolean confirmed = ledger != null && root.equals(ledger.publishedRoot(account, aid, parentId));
+        String ownText = originalText(parent, account, aid, root, parentId, confirmed);
+        String body = string(commentText.get(target)).trim();
         if (ownText.isEmpty() || body.isEmpty() && !AutomationReplyMedia.hasCommentImages(target)) return null;
         return new CommentReplyEvent(hint.noticeId, aid, incomingId, root, hint.senderUid,
-                string(nickname.get(sender)), body, ownText, hint.createdAt, work, target, true);
+                string(nickname.get(sender)), body, ownText, hint.createdAt, work, target, true, parentId);
     }
 
     /** Watermarks describe notice arrival, including replies published earlier but delivered later. */

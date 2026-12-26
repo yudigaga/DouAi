@@ -3,6 +3,7 @@ package com.douai.module.feature;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.config.AiModelConfig;
 import com.douai.module.config.AiModelSettings;
+import com.douai.module.network.ProviderNetwork;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -92,7 +93,7 @@ public final class ChatCompletionClient {
         public IsolatedTextRequest() { this(false); }
 
         public IsolatedTextRequest(boolean preserveReply) {
-            this(ChatCompletionClient::openConnection, preserveReply);
+            this(ProviderNetwork::open, preserveReply);
         }
 
         IsolatedTextRequest(ConnectionFactory connections) { this(connections, false); }
@@ -227,7 +228,7 @@ public final class ChatCompletionClient {
     }
 
     ChatCompletionClient(TestChatMemory memory, Consumer<String> diagnostics, HistoryImageBudget historyImageBudget) {
-        this(memory, diagnostics, historyImageBudget, ChatCompletionClient::openConnection, false);
+        this(memory, diagnostics, historyImageBudget, ProviderNetwork::open, false);
     }
 
     private ChatCompletionClient(TestChatMemory memory, Consumer<String> diagnostics, HistoryImageBudget historyImageBudget,
@@ -237,10 +238,6 @@ public final class ChatCompletionClient {
         this.diagnostics = diagnostics == null ? ignored -> { } : diagnostics;
         this.historyImageBudget = java.util.Objects.requireNonNull(historyImageBudget);
         this.connections = java.util.Objects.requireNonNull(connections);
-    }
-
-    private static HttpURLConnection openConnection(URL url) throws IOException {
-        return (HttpURLConnection) url.openConnection();
     }
 
     private static ThreadPoolExecutor ioWorkers() {
@@ -758,7 +755,7 @@ public final class ChatCompletionClient {
             }
             config.validate(false);
             String url = modelsEndpoint(config);
-            HttpURLConnection opened = (HttpURLConnection) new URL(url).openConnection();
+            HttpURLConnection opened = ProviderNetwork.open(new URL(url));
             try {
                 synchronized (this) {
                     ensureActive();

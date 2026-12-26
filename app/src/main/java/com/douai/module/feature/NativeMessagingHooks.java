@@ -20,6 +20,7 @@ import com.douai.module.config.AutomationHistoryStore;
 import com.douai.module.config.AutomationHistoryStore.Reason;
 import com.douai.module.config.AutomationHistoryStore.Stage;
 import com.douai.module.config.SubmissionLedger;
+import com.douai.module.network.ProviderNetwork;
 import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import io.github.libxposed.api.XposedInterface;
@@ -222,6 +223,12 @@ public final class NativeMessagingHooks implements AutoCloseable {
 
     public String installationFailure(String key) {
         return "prevent_message_recall".equals(key) ? recall.installationFailure() : receive.installationFailure();
+    }
+
+    static boolean hasRetainedRecall(Object message) {
+        NativeMessagingHooks owner = active;
+        NativeRecall413 local = owner == null || owner.closed ? null : owner.recall413;
+        return local != null && local.hasSavedText(message) && active == owner && !owner.closed;
     }
 
     public static Map<String, String> availableContacts() { checkContactAccount(); return contacts; }
@@ -476,9 +483,9 @@ public final class NativeMessagingHooks implements AutoCloseable {
 
     private void installRecall(XposedInterface framework, HostScanReport report, ClassLoader loader) {
         try {
-            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+            if (HostAdaptation.is413Or417()) {
                 recall413 = NativeRecall413.install(framework, recall, report, loader, () -> options);
-                log.accept("Local recalled text display registered for 41.3");
+                log.accept("Local recalled text display registered for " + HostAdaptation.currentProfile().versionName);
                 return;
             }
             Method update = HostTargets.method(report, "adv_im_db_update", loader);
@@ -718,7 +725,7 @@ public final class NativeMessagingHooks implements AutoCloseable {
             safeLog("Automatic reply receipt skipped source=" + source + " reason=policy");
             return;
         }
-        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413
+        if (HostAdaptation.is413Or417()
                 && current.enabled(LocalOptions.REPLY_VOICE) && audioSender == null) {
             DouAiLog.event("auto_reply", "receipt_skipped", "voice_host_unavailable", "source=" + source);
             return;
@@ -851,7 +858,7 @@ public final class NativeMessagingHooks implements AutoCloseable {
                             current, operation.mediaCancellation);
             operation.mediaMillis = SystemClock.elapsedRealtime() - mediaStarted;
             if (!operation.current()) return;
-            String secondary = current.text("reply_prompt", "自然简洁地回复对方，只输出回复正文。");
+            String secondary = current.replyPrompt();
             String response;
             operation.stage = Stage.GENERATION;
             operation.preparation("generating", valid);
@@ -872,12 +879,17 @@ public final class NativeMessagingHooks implements AutoCloseable {
             if (!replyStillAllowed(values, account, current)) return;
             if (response == null || response.trim().isEmpty()) { operation.trace.stage("generation_empty", "usable_output=false"); return; }
             SpeechPreparation.Audio audio;
-            if (current.enabled("reply_voice")) {
+            if (current.enabled(LocalOptions.REPLY_VOICE)) {
+                String spoken = models == null ? response : AiSpeechText.clean(response);
+                if (spoken.isEmpty()) {
+                    operation.trace.stage("speech_skipped", "reason=no_spoken_text");
+                    return;
+                }
                 if (audioSender == null) throw new IllegalStateException("Native audio sender unavailable");
                 operation.stage = Stage.SPEECH;
                 operation.response = response;
                 operation.preparation("speech", valid);
-                audio = speechPreparer.prepare(context, response, current, 120_000, valid);
+                audio = speechPreparer.prepare(context, spoken, current, 120_000, valid);
                 if (!valid.getAsBoolean()) { audio.delete(); return; }
             } else audio = null;
             if (!operation.handoff()) { if (audio != null) audio.delete(); return; }
@@ -1377,7 +1389,7 @@ public final class NativeMessagingHooks implements AutoCloseable {
 
     void sendUserAudio(DirectMessageSpeech413.Request request, SpeechPreparation.Audio audio, Consumer<Boolean> done)
             throws Exception {
-        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413 || !request.isCurrent()) {
+        if (!HostAdaptation.is413Or417() || !request.isCurrent()) {
             done.accept(false);
             return;
         }
@@ -1644,7 +1656,7 @@ public final class NativeMessagingHooks implements AutoCloseable {
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
             throw new IllegalArgumentException("续火花内容接口必须使用 HTTPS");
         }
-        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+        HttpURLConnection connection = ProviderNetwork.open(uri.toURL());
         connection.setConnectTimeout(10_000);
         connection.setReadTimeout(10_000);
         connection.setInstanceFollowRedirects(false);

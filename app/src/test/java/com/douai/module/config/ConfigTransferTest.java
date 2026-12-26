@@ -202,6 +202,33 @@ public final class ConfigTransferTest {
         assertEquals("s2.1-pro-free", new FishSpeechSettings(new LocalOptions(source.values)).engine);
     }
 
+    @Test public void speechCatalogBackupsKeepExplicitLanguagesAndNewProviderOptions() {
+        for (String engine : new String[]{"s3-pro", "s3-pro-free"}) {
+            MemoryStore source = new MemoryStore(), target = new MemoryStore();
+            source.values.put(FishSpeechSettings.ENGINE, engine);
+            source.values.put(FishSpeechSettings.VOICE_SOURCE, "[\"pvc\",\"voice_design\"]");
+            source.values.put(FishSpeechSettings.VOICE_VISIBILITY, "unlist");
+            source.values.put(BreezeSpeechSettings.SPEAKER_BOOST, "auto");
+            source.values.put(BreezeSpeechSettings.VOICE_ACCENT, "french_canada");
+            String backup = ConfigTransfer.export(source, false);
+            ConfigTransfer.apply(target, ConfigTransfer.inspect(target, backup));
+            assertEquals(source.values, target.values);
+            SpeechSettings restored = new SpeechSettings(new LocalOptions(target.values));
+            assertEquals(engine, restored.fishSettings.engine);
+            assertEquals(java.util.List.of("pvc", "voice_design"), restored.fishSettings.voiceSources);
+            assertEquals("unlist", restored.fishSettings.voiceVisibility);
+            assertTrue(restored.fishSettings.voiceLanguages.isEmpty());
+            assertEquals("", restored.breezeSettings.voiceLanguage);
+            assertEquals("auto", restored.breezeSettings.speakerBoostMode);
+            target.values.put(FishSpeechSettings.VOICE_LANGUAGE, "zh");
+            target.values.put(BreezeSpeechSettings.VOICE_LANGUAGE, "zh");
+            ConfigTransfer.apply(target, ConfigTransfer.inspect(target, backup));
+            SpeechSettings merged = new SpeechSettings(new LocalOptions(target.values));
+            assertEquals(java.util.List.of("zh"), merged.fishSettings.voiceLanguages);
+            assertEquals("zh", merged.breezeSettings.voiceLanguage);
+        }
+    }
+
     @Test public void fishSpeakerIdsArePortableButImportedAudioBindingsNeverLeaveThisDevice() throws Exception {
         MemoryStore source = new MemoryStore(), portable = new MemoryStore();
         source.values.put(FishSpeechSettings.VOICE_MODE, "multi");
@@ -263,6 +290,7 @@ public final class ConfigTransferTest {
         assertFalse(valid.contains("runtime-fish-voices")); assertFalse(valid.contains("runtime-fish-models"));
         assertFalse(valid.contains(FishSpeechSettings.MODEL_SOURCE));
         String[][] invalid = {{FishSpeechSettings.ENGINE, "reference-voice-id"}, {FishSpeechSettings.VOLUME_DB, "21"},
+                {FishSpeechSettings.VOICE_SOURCE, "[\"unknown\"]"}, {FishSpeechSettings.VOICE_VISIBILITY, "unknown"},
                 {FishSpeechSettings.FORMAT, "pcm"}, {FishSpeechSettings.MAX_NEW_TOKENS, "0"},
                 {FishSpeechSettings.LANGUAGE, "中文"}, {FishSpeechSettings.PRONUNCIATION_DICTIONARY, "[{\"id\":\"missing-version\"}]"}};
         for (String[] row : invalid) {

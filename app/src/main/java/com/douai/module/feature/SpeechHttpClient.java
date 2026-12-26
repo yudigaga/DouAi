@@ -7,6 +7,7 @@ import android.util.JsonToken;
 import com.douai.module.config.SpeechSettings;
 import com.douai.module.config.ThirdPartyRequestTemplate;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.network.ProviderNetwork;
 
 import org.json.JSONObject;
 
@@ -29,6 +30,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +47,10 @@ public final class SpeechHttpClient {
     private static final Pattern CHARSET = Pattern.compile(
             "(?:^|;)\\s*charset\\s*=\\s*(?:\"([^\"]+)\"|([^;\\s]+))", Pattern.CASE_INSENSITIVE);
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlineExecutor();
+    // disconnect() can wait on a blocked body read. Keep it off both the UI and the deadline timer.
+    private static final Executor DISCONNECTS = Executors.newFixedThreadPool(2, work -> {
+        Thread thread = new Thread(work, "douai-tts-disconnect"); thread.setDaemon(true); return thread;
+    });
 
     private static ScheduledThreadPoolExecutor deadlineExecutor() {
         ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, work -> {
@@ -205,13 +212,16 @@ public final class SpeechHttpClient {
             }
         }
 
-        private void expireDeadline(long generation) {
-            HttpURLConnection active;
-            synchronized (this) {
-                if (generation != deadlineGeneration || cancelled) return;
-                deadlineExpired = true; active = connection;
-            }
-            if (active != null) active.disconnect();
+        private synchronized void expireDeadline(long generation) {
+            if (generation != deadlineGeneration || cancelled) return;
+            deadlineExpired = true;
+            disconnectAsync();
+        }
+
+        private void disconnectAsync() {
+            HttpURLConnection active = connection;
+            connection = null;
+            if (active != null) DISCONNECTS.execute(active::disconnect);
         }
 
         synchronized void clearDeadline() {
@@ -325,14 +335,13 @@ public final class SpeechHttpClient {
                 if (inProgress) throw new IllegalStateException("第三方语音请求正在进行");
                 inProgress = true;
             }
-            HttpURLConnection opened = null;
             transportEvent("request_started", "provider_request", "method=" + (body == null ? "GET" : "POST")
                     + "; endpoint_ref=" + DouAiLog.reference(url) + "; result=pending");
             long deadline = System.nanoTime() + 45_000_000_000L;
             boolean complete = false;
             try {
-                opened = (HttpURLConnection) endpoint.toURL().openConnection();
-                synchronized (this) { ensureActive(); connection = opened; }
+                HttpURLConnection opened = ProviderNetwork.open(endpoint.toURL());
+                synchronized (this) { connection = opened; ensureActive(); }
                 opened.setRequestMethod(body == null ? "GET" : "POST");
                 opened.setInstanceFollowRedirects(false);
                 opened.setConnectTimeout(15_000);
@@ -347,11 +356,13 @@ public final class SpeechHttpClient {
                     opened.setDoOutput(true);
                     opened.setFixedLengthStreamingMode(body.length);
                     opened.setRequestProperty("Content-Type", contentType);
+                    ensureActive();
                     try (OutputStream output = opened.getOutputStream()) {
                         ensureActive();
                         output.write(body);
                     }
                 }
+                ensureActive();
                 int status = opened.getResponseCode();
                 transportEvent("http_response", "transport_only", "status=" + status + "; result=validating");
                 ensureActive();
@@ -414,18 +425,19 @@ public final class SpeechHttpClient {
                 ensureActive();
                 throw failure;
             } finally {
-                synchronized (this) { connection = null; inProgress = false; }
-                if (opened != null) opened.disconnect();
+                HttpURLConnection active;
+                synchronized (this) { active = connection; connection = null; inProgress = false; }
+                if (active != null) active.disconnect();
                 if (!complete && destination != null) {
                     try { java.nio.file.Files.deleteIfExists(destination.toPath()); } catch (IOException ignored) { }
                 }
             }
         }
 
-        public void cancel() {
-            HttpURLConnection active;
-            synchronized (this) { cancelled = true; clearDeadline(); active = connection; }
-            if (active != null) active.disconnect();
+        public synchronized void cancel() {
+            cancelled = true;
+            clearDeadline();
+            disconnectAsync();
         }
 
         public synchronized void ensureActive() {

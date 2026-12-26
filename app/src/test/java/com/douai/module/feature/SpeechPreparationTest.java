@@ -19,6 +19,39 @@ public final class SpeechPreparationTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
     private final LocalOptions options = new LocalOptions(Collections.emptyMap());
 
+    @Test public void interruptedWaitCancelsTheOwnerAndDiscardsItsLateAudio() throws Exception {
+        AtomicBoolean closed = new AtomicBoolean();
+        AtomicReference<BiConsumer<LocalSpeechSynthesis.Result, String>> callback = new AtomicReference<>();
+        try {
+            assertThrows(CancellationException.class, () -> SpeechPreparation.prepareComment(
+                    null, "hello", options, 30_000, () -> true, (context, text, settings, completed) -> {
+                        callback.set(completed);
+                        Thread.currentThread().interrupt();
+                        return () -> closed.set(true);
+                    }));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertTrue(closed.get());
+        } finally {
+            Thread.interrupted();
+        }
+        File late = temporary.newFile("interrupted.wav");
+        callback.get().accept(new LocalSpeechSynthesis.Result(late, 1000), null);
+        assertFalse(late.exists());
+    }
+
+    @Test public void interruptedPreparationDoesNotStartAProviderRequest() {
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(CancellationException.class, () -> SpeechPreparation.prepareComment(
+                    null, "hello", options, 30_000, () -> true, (context, text, settings, completed) -> {
+                        throw new AssertionError("Interrupted operation started synthesis");
+                    }));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     @Test public void resultDeliveredAfterCancellationIsDeletedByTheCallbackOwner() throws Exception {
         AtomicBoolean valid = new AtomicBoolean(true);
         AtomicReference<BiConsumer<LocalSpeechSynthesis.Result, String>> callback = new AtomicReference<>();

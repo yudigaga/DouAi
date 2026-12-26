@@ -21,21 +21,23 @@ import org.junit.Test;
 
 /** Original APK: the list presenter's own view resolves the action column after native binding. */
 public class CommentToolsVisibleHostContractTest {
-    @Test public void douyin413BindsImageSaveToTheNativeActionRow() throws Exception {
+    @Test public void modernHostBindsImageSaveToTheNativeActionRow() throws Exception {
         String configured = System.getenv("DOUAI_TEST_APK");
         Assume.assumeNotNull(configured);
         File apk = new File(configured);
-        Assume.assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
+        Assume.assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
         String prefix = "Lcom/ss/android/ugc/aweme/comment/";
         String presenter = prefix + "ui/longpress/CommentLongPressVerListPresenter;";
         String item = prefix + "ui/longpress/CommentLongPressItemModel;";
         String row = prefix + "ui/longpress/CommentLongPressItemView;";
         String save = prefix + "manager/longclickaction/actions/SaveImageActionItem;";
-        String rowClick = "LY/ACListenerS94S0300000_22;";
+        String rowClick = host417 ? "LY/ACListenerS182S0300000_20;" : "LY/ACListenerS94S0300000_22;";
         Set<String> wanted = Set.of(presenter, item, row, save, rowClick);
         Map<String, ClassDef> classes = new HashMap<>();
         try (ZipFile zip = new ZipFile(apk);
-             var in = new BufferedInputStream(zip.getInputStream(zip.getEntry("classes16.dex")))) {
+             var in = new BufferedInputStream(zip.getInputStream(zip.getEntry(host417 ? "classes21.dex" : "classes16.dex")))) {
             for (ClassDef c : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), in).getClasses()) {
                 if (wanted.contains(c.getType())) classes.put(c.getType(),c);
             }
@@ -43,16 +45,16 @@ public class CommentToolsVisibleHostContractTest {
         assertEquals(wanted, classes.keySet());
         assertEquals(item, classes.get(save).getSuperclass());
         assertNotNull(method(classes.get(row), "getModel", item));
-        assertNotNull(method(classes.get(save), "LJJII", "Z"));
-        assertNotNull(method(classes.get(item), "LJIJJLI", "Z"));
-        assertNotNull(method(classes.get(save), "LJJIFFI", "V", "I"));
+        assertNotNull(method(classes.get(save), host417 ? "LJJI" : "LJJII", "Z"));
+        assertNotNull(method(classes.get(item), host417 ? "LJIJI" : "LJIJJLI", "Z"));
+        assertNotNull(method(classes.get(save), host417 ? "LJJ" : "LJJIFFI", "V", "I"));
         assertTrue(references(method(classes.get(rowClick), "onClick", "V", "Landroid/view/View;"),
-                item + "->LJJIFFI(I)V"));
+                item + (host417 ? "->LJJ(I)V" : "->LJJIFFI(I)V")));
         Method bind = method(classes.get(presenter), "onBind", "V", "Lcom/ss/android/ugc/aweme/kiwi/model/QModel;");
         boolean nativeColumn = false;
         for (var instruction : bind.getImplementation().getInstructions()) {
             if (instruction instanceof NarrowLiteralInstruction literal) {
-                nativeColumn |= literal.getNarrowLiteral() == 0x7f0acff6;
+                nativeColumn |= literal.getNarrowLiteral() == (host417 ? 0x7f0acf20 : 0x7f0acff6);
             }
         }
         assertTrue(nativeColumn);

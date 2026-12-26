@@ -89,7 +89,37 @@ public final class BreezeSpeechClientTest {
             JSONObject voice = body.getJSONObject("voice_settings");
             assertEquals(1, voice.getDouble("guidance_scale"), 0.0001);
             assertEquals(1, voice.getDouble("speed"), 0.0001); assertEquals(1, voice.getDouble("volume"), 0.0001);
-            assertFalse(voice.getBoolean("use_speaker_boost"));
+            assertFalse(voice.has("use_speaker_boost"));
+        }
+    }
+
+    @Test public void minimumVolumeStaysWithinTheDocumentedRangeOnTheWire() throws Exception {
+        try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
+            Map<String, Object> values = values(server);
+            values.put(BreezeSpeechSettings.VOLUME, "0.01");
+            values.put(BreezeSpeechSettings.SPEED, "0.8");
+            server.enqueue(audio("sample"));
+            BreezeSpeechClient.synthesize(request, "正文", settings(values));
+            JSONObject voice = new JSONObject(server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8())
+                    .getJSONObject("voice_settings");
+            assertEquals(0.01, voice.getDouble("volume"), 0);
+            assertEquals(0.8, voice.getDouble("speed"), 0);
+        }
+    }
+
+    @Test public void explicitSpeakerBoostOffIsSentWhileAutomaticUsesTheProviderDefault() throws Exception {
+        try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
+            Map<String, Object> values = values(server);
+            values.put(BreezeSpeechSettings.INSTRUCTIONS, "轻声朗读");
+            for (String mode : List.of("auto", "false")) {
+                values.put(BreezeSpeechSettings.SPEAKER_BOOST, mode);
+                server.enqueue(audio("sample"));
+                BreezeSpeechClient.synthesize(request, "正文", settings(values));
+                JSONObject voice = new JSONObject(server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8())
+                        .getJSONObject("voice_settings");
+                if ("auto".equals(mode)) assertFalse(voice.has("use_speaker_boost"));
+                else assertFalse(voice.getBoolean("use_speaker_boost"));
+            }
         }
     }
 
@@ -108,7 +138,7 @@ public final class BreezeSpeechClientTest {
         }
     }
 
-    @Test public void streamingUsesItsOwnEndpointAndExplicitCompatibleOutputProfiles() throws Exception {
+    @Test public void customStreamingEndpointsReceiveTheirExplicitOutputProfiles() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             for (String format : new String[]{"mp3_44100_128", "wav_48000"}) {
                 Map<String, Object> values = values(server);
@@ -543,7 +573,7 @@ public final class BreezeSpeechClientTest {
             }
             RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
             assertEquals("all", sent.getRequestUrl().queryParameter("voice_type"));
-            assertEquals("zh", sent.getRequestUrl().queryParameter("language_code"));
+            assertNull(sent.getRequestUrl().queryParameter("language_code"));
             server.enqueue(new MockResponse().setResponseCode(206).setBody("[{\"model_id\":\"partial-model\"}]"));
             try (SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
                 Exception failure = assertThrows(Exception.class, () -> BreezeSpeechClient.fetchModels(request, settings(values(server))));
@@ -649,6 +679,7 @@ public final class BreezeSpeechClientTest {
             BreezeSpeechClient.VoicePage result = BreezeSpeechClient.fetchVoicePage(request, settings(values), 1, "");
             assertTrue(result.entries.isEmpty()); assertTrue(result.sourceIds.isEmpty()); assertEquals(0, result.sourceCount);
             assertFalse(result.hasMore); assertEquals(0, result.nextPage); assertEquals("", result.nextPageToken);
+            assertEquals(-1L, result.total);
             assertEquals(1, server.getRequestCount());
         }
     }
@@ -759,7 +790,7 @@ public final class BreezeSpeechClientTest {
             for (int page = 1; page <= 2; page++) {
                 RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
                 assertEquals("20", sent.getRequestUrl().queryParameter("page_size"));
-                assertEquals("zh", sent.getRequestUrl().queryParameter("language_code"));
+                assertNull(sent.getRequestUrl().queryParameter("language_code"));
                 assertEquals("female", sent.getRequestUrl().queryParameter("gender"));
                 assertEquals("warm", sent.getRequestUrl().queryParameter("tone"));
                 assertEquals(List.of("温柔 &?/", "narration"), sent.getRequestUrl().queryParameterValues("tags"));
@@ -770,15 +801,45 @@ public final class BreezeSpeechClientTest {
         }
     }
 
-    @Test public void unfilteredBreezeCatalogsAreRejectedBeforeAnyHttpFromBothPublicEntryPoints() throws Exception {
+    @Test public void unfilteredBreezeCatalogsAcceptNativeEmptyResultsFromBothPublicEntryPoints() throws Exception {
         try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
             Map<String, Object> values = values(server); values.put(BreezeSpeechSettings.VOICE_LANGUAGE, "");
             BreezeSpeechSettings unfiltered = settings(values);
-            assertTrue(assertThrows(IllegalArgumentException.class,
-                    () -> BreezeSpeechClient.fetchVoicePage(request, unfiltered, 1, "")).getMessage().contains("先设置"));
-            assertTrue(assertThrows(IllegalArgumentException.class,
-                    () -> BreezeSpeechClient.fetchVoices(request, unfiltered)).getMessage().contains("先设置"));
-            assertEquals(0, server.getRequestCount());
+            for (int i = 0; i < 2; i++) server.enqueue(new MockResponse().setBody(
+                    "{\"voices\":[],\"has_more\":false,\"next_page_token\":null,\"total\":0,\"page\":1,\"page_size\":20}"));
+            BreezeSpeechClient.VoicePage first = BreezeSpeechClient.fetchVoicePage(request, unfiltered, 1, "");
+            assertTrue(first.entries.isEmpty());
+            assertEquals(0L, first.total);
+            assertFalse(first.hasMore);
+            assertTrue(BreezeSpeechClient.fetchVoices(request, unfiltered).isEmpty());
+            for (int i = 0; i < 2; i++) {
+                RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
+                assertEquals("GET", sent.getMethod());
+                assertEquals("all", sent.getRequestUrl().queryParameter("voice_type"));
+                assertEquals("20", sent.getRequestUrl().queryParameter("page_size"));
+                assertEquals("1", sent.getRequestUrl().queryParameter("page"));
+                for (String key : List.of("language_code", "gender", "age", "tone", "tags", "search",
+                        "primary_category_code", "accent", "origin", "next_page_token")) {
+                    assertNull(key, sent.getRequestUrl().queryParameter(key));
+                }
+            }
+            assertEquals(2, server.getRequestCount());
+        }
+    }
+
+    @Test public void voicePageReportsTheProviderTotalSeparatelyFromPageSizeAndDistinctEntries() throws Exception {
+        try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
+            server.enqueue(new MockResponse().setBody(new JSONObject()
+                    .put("voices", new JSONArray().put(voice("one", "第一")).put(voice("one", "重复")))
+                    .put("has_more", true).put("next_page_token", "cursor").put("total", 3521)
+                    .put("page", 1).put("page_size", 20).toString()));
+            BreezeSpeechClient.VoicePage first = BreezeSpeechClient.fetchVoicePage(request, settings(values(server)), 1, "");
+            assertEquals(3521L, first.total);
+            assertEquals(2, first.sourceCount);
+            assertEquals(1, first.entries.size());
+            assertTrue(first.hasMore);
+            assertEquals("cursor", first.nextPageToken);
+            assertEquals(1, server.getRequestCount());
         }
     }
 
@@ -831,6 +892,7 @@ public final class BreezeSpeechClientTest {
     @Test public void allNativeBreezeDirectoryFiltersAndMultipleChoicesSurviveCursorNavigation() throws Exception {
         try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
             Map<String, Object> values = values(server); values.put(BreezeSpeechSettings.VOICE_TYPE, "default");
+            values.put(BreezeSpeechSettings.VOICE_LANGUAGE, "zh");
             values.put(BreezeSpeechSettings.VOICE_SEARCH, "Voice ?&/"); values.put(BreezeSpeechSettings.VOICE_CATEGORY, "podcast");
             values.put(BreezeSpeechSettings.VOICE_GENDER, "[\"male\",\"female\"]"); values.put(BreezeSpeechSettings.VOICE_AGE, "[\"young\",\"middle_aged\"]");
             values.put(BreezeSpeechSettings.VOICE_TONE, "[\"warm\",\"calm\",\"gentle\",\"bright\"]");
@@ -859,14 +921,18 @@ public final class BreezeSpeechClientTest {
         }
     }
 
-    @Test public void unmarkedAccentAndFavoritesAreValidNarrowingChoicesWhileSortAloneIsNot() throws Exception {
+    @Test public void sortingTheWholeCatalogWorksWithOrWithoutAccentAndFavorites() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             Map<String, Object> base = values(server); base.put(BreezeSpeechSettings.VOICE_LANGUAGE, "");
             base.put(BreezeSpeechSettings.VOICE_SORT, "name"); base.put(BreezeSpeechSettings.VOICE_SORT_DIRECTION, "asc");
+            server.enqueue(voices(false, null, 1, "voice", "有效音色"));
             try (SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
-                assertThrows(IllegalArgumentException.class, () -> BreezeSpeechClient.fetchVoicePage(request, settings(base), 1, ""));
+                assertEquals(1, BreezeSpeechClient.fetchVoicePage(request, settings(base), 1, "").entries.size());
             }
-            assertEquals(0, server.getRequestCount());
+            RecordedRequest sorted = server.takeRequest(2, TimeUnit.SECONDS);
+            assertEquals("name", sorted.getRequestUrl().queryParameter("sort"));
+            assertEquals("asc", sorted.getRequestUrl().queryParameter("sort_direction"));
+            assertNull(sorted.getRequestUrl().queryParameter("language_code"));
             for (Map.Entry<String, String> filter : Map.of(BreezeSpeechSettings.VOICE_ACCENT_MODE, "unmarked",
                     BreezeSpeechSettings.VOICE_FAVORITES_ONLY, "true").entrySet()) {
                 Map<String, Object> values = new HashMap<>(base); values.put(filter.getKey(), filter.getValue());
@@ -877,7 +943,7 @@ public final class BreezeSpeechClientTest {
                 RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
                 assertNull(sent.getRequestUrl().queryParameter("accent")); assertNull(sent.getRequestUrl().queryParameter("language_code"));
             }
-            assertEquals(2, server.getRequestCount());
+            assertEquals(3, server.getRequestCount());
         }
     }
 

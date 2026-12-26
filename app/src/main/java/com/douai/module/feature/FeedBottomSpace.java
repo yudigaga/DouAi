@@ -7,15 +7,15 @@ import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 
 import java.lang.ref.WeakReference;
 import java.util.function.BooleanSupplier;
 
-/** Hides a verified 41.3 pager reservation while the feed viewport remains eligible. */
+/** Hides a verified pager reservation while the feed viewport remains eligible. */
 final class FeedBottomSpace {
     private static final int PAGER = 0x7f0acc69;
     private static final int BOTTOM_SPACE = 0x7f0a0bed;
-    private static final int WRAPPER = 0x7f0ad352;
 
     interface CurrentVideo {
         boolean compatible(Object panel, View pager, View bottom);
@@ -83,8 +83,9 @@ final class FeedBottomSpace {
     }
 
     private static boolean validViewport(View pager, View bottom) {
+        int wrapperId = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? 0x7f0ad26f : 0x7f0ad352;
         if (pager.getId() != PAGER || bottom.getId() != BOTTOM_SPACE
-                || !(pager.getParent() instanceof ViewGroup wrapper) || wrapper.getId() != WRAPPER
+                || !(pager.getParent() instanceof ViewGroup wrapper) || wrapper.getId() != wrapperId
                 || bottom.getParent() != wrapper) return false;
         return pager.getWidth() > 0;
     }

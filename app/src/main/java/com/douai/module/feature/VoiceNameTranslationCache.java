@@ -95,26 +95,43 @@ public final class VoiceNameTranslationCache {
     }
 
     public String alias(String scope, VoiceCatalog.Entry entry) {
-        if (!validFingerprint(scope) || entry == null) return "";
+        if (aliases.isEmpty() || !validFingerprint(scope) || entry == null) return "";
         String value = aliases.get(fingerprint(scope, entry));
         return value == null ? "" : value;
     }
 
-    public boolean matches(String scope, VoiceCatalog.Entry entry, String query) {
-        if (entry == null || query != null && query.length() > 256) return false;
-        String needle = normalized(query == null ? "" : query).trim();
-        if (needle.length() > 256) return false;
-        if (needle.isEmpty()) return true;
-        String haystack = normalized(entry.id + " " + entry.name + " " + alias(scope, entry)
-                + " " + String.join(" ", entry.labels));
-        int start = 0;
-        for (int index = 0; index <= needle.length(); index++) {
-            if (index == needle.length() || Character.isWhitespace(needle.charAt(index)) || Character.isSpaceChar(needle.charAt(index))) {
-                if (start < index && !haystack.contains(needle.substring(start, index))) return false;
-                start = index + 1;
-            }
+    /** Display and normalized search text are derived once per loaded voice, not per keystroke. */
+    public static final class Row {
+        public final VoiceCatalog.Entry entry;
+        public final String label;
+        private final String searchable;
+
+        private Row(VoiceCatalog.Entry entry, String alias) {
+            this.entry = entry;
+            String name = alias.isEmpty() ? entry.name : alias + "（" + entry.name + "）";
+            label = name + " · " + entry.id + (entry.labels.isEmpty() ? "" : "\n" + String.join(" · ", entry.labels));
+            searchable = normalized(entry.id + " " + entry.name + " " + alias + " " + String.join(" ", entry.labels));
         }
-        return true;
+
+        public boolean matches(String[] terms) {
+            if (terms == null) return false;
+            for (String term : terms) if (!searchable.contains(term)) return false;
+            return true;
+        }
+    }
+
+    public Row row(String scope, VoiceCatalog.Entry entry) {
+        return new Row(entry, alias(scope, entry));
+    }
+
+    public static String[] searchTerms(String query) {
+        if (query != null && query.length() > 256) return null;
+        String needle = normalized(query == null ? "" : query).trim();
+        return needle.length() > 256 ? null : needle.split("[\\p{javaWhitespace}\\p{Z}]+");
+    }
+
+    public boolean matches(String scope, VoiceCatalog.Entry entry, String query) {
+        return entry != null && row(scope, entry).matches(searchTerms(query));
     }
 
     public List<VoiceCatalog.Entry> pending(String scope, List<VoiceCatalog.Entry> entries, int max) {

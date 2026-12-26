@@ -6,6 +6,7 @@ import android.text.Spanned;
 
 import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 
 import org.json.JSONObject;
@@ -26,6 +27,7 @@ final class NativeRecall413 {
     private record Retained(Item item, String text, long generation) { }
 
     private final Supplier<LocalOptions> options;
+    private final Method splitRead;
     private final Method sdkUid, accountService, loggedIn, currentUser, uuid, recalled, ext;
     private final Method sender, conversation, conversationType, row, deleted, content, type;
     private final Map<Item, String> retained = new LinkedHashMap<>();
@@ -34,6 +36,7 @@ final class NativeRecall413 {
 
     private NativeRecall413(HostScanReport report, ClassLoader loader, Supplier<LocalOptions> options) throws Exception {
         this.options = options;
+        splitRead = HostTargets.method(report, "adv_im_recall_read_split", loader);
         sdkUid = HostTargets.method(report, "adv_im_uid", loader);
         accountService = HostTargets.method(report, "media_account_service", loader);
         loggedIn = accountService.getReturnType().getMethod("isLogin");
@@ -56,9 +59,8 @@ final class NativeRecall413 {
         NativeRecall413 access = new NativeRecall413(report, loader, options);
         Method self = HostTargets.method(report, "adv_im_local_recall", loader);
         Method primary = HostTargets.method(report, "adv_im_recall_read_main", loader);
-        Method split = HostTargets.method(report, "adv_im_recall_read_split", loader);
         access.attachUpdate(framework, group, HostTargets.method(report, "adv_im_recall_update_main", loader), primary);
-        access.attachUpdate(framework, group, HostTargets.method(report, "adv_im_recall_update_split", loader), split);
+        access.attachUpdate(framework, group, HostTargets.method(report, "adv_im_recall_update_split", loader), access.splitRead);
         access.attachUpdate(framework, group, HostTargets.method(report, "adv_im_recall_update_partial", loader), primary);
         group.add(framework, self, chain -> {
             Item previous = access.selfRecall.get();
@@ -91,7 +93,8 @@ final class NativeRecall413 {
     private void attachModernNotice(XposedInterface framework, BehaviorHookGroup group, Method bind) throws Exception {
         Class<?> cell = bind.getDeclaringClass();
         Field scope = HostTargets.field(cell, "g");
-        Class<?> nativeScope = Class.forName("X.1I1w", false, cell.getClassLoader());
+        Class<?> nativeScope = Class.forName(HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417
+                ? "X.0vtl" : "X.1I1w", false, cell.getClassLoader());
         if (!scope.getType().isAssignableFrom(nativeScope)) throw new NoSuchFieldException("Recall notice scope");
         Field holder = HostTargets.field(nativeScope, "LIZ");
         Field message = HostTargets.field(holder.getType(), "y");
@@ -180,9 +183,14 @@ final class NativeRecall413 {
     }
 
     private boolean matchesSdk(Object owner, long account) throws ReflectiveOperationException {
-        Object sdk = HostTargets.read(owner, "imSdkContext");
+        Object sdk = sdkContext(owner, splitRead.getDeclaringClass());
         return account > 0 && sdkUid.getDeclaringClass().isInstance(sdk)
                 && ((Number) sdkUid.invoke(sdk)).longValue() == account;
+    }
+
+    static Object sdkContext(Object owner, Class<?> splitDao) {
+        boolean split417 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 && splitDao.isInstance(owner);
+        return HostTargets.read(owner, split417 ? "sdkContext" : "imSdkContext");
     }
 
     private long currentAccount() {
@@ -219,6 +227,11 @@ final class NativeRecall413 {
             retained.put(entry.item, entry.text);
         }
         DouAiLog.event("prevent_message_recall", "local_text", "snapshot_retained", "scope=local_memory;contents_logged=false");
+    }
+
+    boolean hasSavedText(Object message) {
+        synchronized (this) { if (retained.isEmpty()) return false; }
+        return savedText(message) != null;
     }
 
     private String savedText(Object message) {

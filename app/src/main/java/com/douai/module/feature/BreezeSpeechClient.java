@@ -26,8 +26,8 @@ import java.util.regex.Pattern;
 public final class BreezeSpeechClient {
     private static final int MAX_MODELS = 512;
     private static final int MAX_VOICES = 2048;
-    private static final int MAX_VOICE_PAGES = 32;
     private static final int VOICE_PAGE_SIZE = 20;
+    private static final int MAX_VOICE_PAGES = (MAX_VOICES + VOICE_PAGE_SIZE - 1) / VOICE_PAGE_SIZE;
     private static final long ASYNC_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(55);
     private static final long CATALOG_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(45);
     private static final Pattern HTTP_STATUS = Pattern.compile(
@@ -54,26 +54,30 @@ public final class BreezeSpeechClient {
             }
             if (text == null || text.trim().isEmpty()) throw invalid("合成文本为空");
             if (text.codePointCount(0, text.length()) > 2000) throw invalid("合成文本超过接口最高 2000 字符限制");
-            JSONObject voices = new JSONObject().put("guidance_scale", settings.effectiveGuidanceScale())
-                    .put("speed", settings.speed).put("volume", settings.volume)
-                    .put("use_speaker_boost", settings.effectiveSpeakerBoost());
+            // JSONObject.put(double) widens 0.01f to a value below the minimum accepted volume.
+            JSONObject voices = new JSONObject().put("guidance_scale", Float.valueOf(settings.effectiveGuidanceScale()))
+                    .put("speed", Float.valueOf(settings.speed)).put("volume", Float.valueOf(settings.volume));
+            if (!"auto".equals(settings.speakerBoostMode)) {
+                voices.put("use_speaker_boost", settings.effectiveSpeakerBoost());
+            }
             JSONObject body = new JSONObject().put("text", text).put("voice_settings", voices);
             if (!BreezeSpeechSettings.AUTO_MODEL.equals(settings.model)) body.put("model_id", settings.model);
             if (!settings.instructions.isEmpty()) body.put("instructions", settings.instructions);
             if (!settings.languageCode.isEmpty()) body.put("language_code", settings.languageCode);
             String base = endpoint(settings.baseUrl, "text-to-speech/" + Uri.encode(settings.voiceId));
+            String output = Uri.encode(settings.requestOutputFormat());
             String authentication = headers(settings);
             SpeechHttpClient.Resource result;
             if ("async".equals(settings.delivery)) {
                 request.limitDeadline(deadline, "breeze");
                 deadlineLimited = true;
-                String accepted = request.postProviderJson(base + "?delivery=async&output_format=" + Uri.encode(settings.outputFormat),
+                String accepted = request.postProviderJson(base + "?delivery=async&output_format=" + output,
                         authentication, body.toString(), "breeze", 202);
                 result = awaitAudio(request, settings, authentication, new JSONObject(accepted), destination, deadline);
             } else {
                 String url = "stream".equals(settings.delivery)
-                        ? base + "/stream?output_format=" + Uri.encode(settings.outputFormat)
-                        : base + "?delivery=sync&output_format=" + Uri.encode(settings.outputFormat);
+                        ? base + "/stream?output_format=" + output
+                        : base + "?delivery=sync&output_format=" + output;
                 result = request.postAudioResource(url, authentication, body.toString(), destination);
             }
             request.ensureActive();
@@ -221,14 +225,15 @@ public final class BreezeSpeechClient {
         public final List<VoiceCatalog.Entry> entries;
         public final List<String> sourceIds;
         public final int page, sourceCount, nextPage;
+        public final long total;
         public final String nextPageToken;
         public final boolean hasMore;
 
         private VoicePage(List<VoiceCatalog.Entry> entries, List<String> sourceIds, int page,
-                          int sourceCount, int nextPage, String nextPageToken, boolean hasMore) {
+                          int sourceCount, long total, int nextPage, String nextPageToken, boolean hasMore) {
             this.entries = Collections.unmodifiableList(new ArrayList<>(entries));
             this.sourceIds = Collections.unmodifiableList(new ArrayList<>(sourceIds));
-            this.page = page; this.sourceCount = sourceCount; this.nextPage = nextPage;
+            this.page = page; this.sourceCount = sourceCount; this.total = total; this.nextPage = nextPage;
             this.nextPageToken = nextPageToken; this.hasMore = hasMore;
         }
     }
@@ -250,7 +255,7 @@ public final class BreezeSpeechClient {
             return SpeechHttpClient.observeCatalogResult("breeze_voice_catalog",
                     () -> fetchVoicePageChecked(request, settings, page, nextPageToken),
                     result -> "entries=" + result.entries.size() + "; page=" + result.page
-                            + "; raw_items=" + result.sourceCount + "; has_more=" + result.hasMore
+                            + "; raw_items=" + result.sourceCount + "; total=" + result.total + "; has_more=" + result.hasMore
                             + "; next_page=" + result.nextPage + "; cursor_present=" + !result.nextPageToken.isEmpty()
                             + "; selection_saved=false");
         } finally {
@@ -328,6 +333,10 @@ public final class BreezeSpeechClient {
             if (!(rawVoices instanceof JSONArray) || !(more instanceof Boolean)) throw invalid("音色列表格式无效");
             JSONArray items = (JSONArray) rawVoices;
             if (items.length() > VOICE_PAGE_SIZE) throw invalid("音色列表分页格式无效");
+            // The total is for display. Only has_more and the provider's cursor/page control traversal.
+            Object rawTotal = response.opt("total");
+            long total = rawTotal instanceof Number count && count.longValue() >= 0
+                    && count.doubleValue() == count.longValue() ? count.longValue() : -1;
             Map<String, VoiceCatalog.Entry> voices = new LinkedHashMap<>();
             Set<String> sourceIds = new java.util.LinkedHashSet<>();
             for (int index = 0; index < items.length(); index++) {
@@ -369,7 +378,7 @@ public final class BreezeSpeechClient {
             } else nextToken = "";
             request.ensureActive();
             return new VoicePage(new ArrayList<>(voices.values()), new ArrayList<>(sourceIds), number,
-                    items.length(), nextPage, nextToken, hasMore);
+                    items.length(), total, nextPage, nextToken, hasMore);
         } catch (CancellationException cancelled) { throw cancelled; }
         catch (ProtocolFailure failure) { throw failure; }
         catch (Exception failure) { throw sanitized(request, failure, "音色列表"); }

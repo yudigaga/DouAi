@@ -33,6 +33,8 @@ public final class BreezeSpeechSettings {
     public static final String MODEL_SAMPLE = "tts_breeze_model_sample";
     public static final String MODEL_SOURCE = "tts_breeze_model_source";
     public static final String DEFAULT_BASE_URL = "https://api.breeze.blue";
+    private static final java.util.regex.Pattern OFFICIAL_ENDPOINT =
+            java.util.regex.Pattern.compile("(?i)https://api\\.breeze\\.blue(?::443)?(?:/v1)?/*");
     public static final String AUTO_MODEL = "auto";
     public static final String DEFAULT_MODEL = AUTO_MODEL;
     public static final String DEFAULT_OUTPUT_FORMAT = "mp3";
@@ -42,6 +44,7 @@ public final class BreezeSpeechSettings {
             GUIDANCE_SCALE, SPEAKER_BOOST, OUTPUT_FORMAT, INSTRUCTIONS, LANGUAGE_CODE};
     public static final String[] BUILT_IN_MODELS = {AUTO_MODEL, "breeze-tts-2", "breeze-tts-2-multilingual"};
     public static final String[] DELIVERIES = {"sync", "stream", "async"};
+    public static final String[] SPEAKER_BOOSTS = {"auto", "true", "false"};
     public static final String[] VOICE_TYPES = {"all", "default", "personal"};
     public static final String[] VOICE_GENDERS = {"", "male", "female", "neutral"};
     public static final String[] VOICE_TONES = {"", "warm", "calm", "bright", "gentle", "energetic", "authoritative", "sincere",
@@ -53,14 +56,18 @@ public final class BreezeSpeechSettings {
     public static final String[] VOICE_ACCENTS = {"", "american", "british", "scottish", "irish", "australian", "canadian",
             "us_southern", "us_new_york", "indian", "south_african", "russian", "japanese", "korean", "chinese",
             "mandarin_northeastern", "mandarin_shaanxi", "mandarin_shanghai", "mandarin_sichuan", "mandarin_henan",
-            "mandarin_beijing", "mandarin_taiwan", "cantonese", "mandarin_guangdong", "mandarin_yunnan"};
+            "mandarin_beijing", "mandarin_taiwan", "cantonese", "spanish_spain", "spanish_mexico",
+            "spanish_argentina", "spanish_colombia", "spanish_chile", "spanish_peru", "french_france",
+            "french_canada", "french_belgium", "french_switzerland", "french_luxembourg", "french_senegal",
+            "mandarin_guangdong", "mandarin_yunnan"};
     public static final String[] VOICE_ACCENT_MODES = {"all", "unmarked"};
     public static final String[] VOICE_ORIGINS = {"", "designed", "cloned"};
     public static final String[] VOICE_SORTS = {"created_at_unix", "name", "trend"};
     public static final String[] VOICE_SORT_DIRECTIONS = {"asc", "desc"};
     public static final String[] FORMATS = {"mp3", "wav", "flac", "aac", "opus"};
-    public static final String[] OUTPUT_FORMATS = {"mp3", "wav", "flac", "aac", "opus", "mp3_22050_32",
-            "mp3_44100_128", "mp3_44100_192", "wav_48000", "opus_48000_64", "flac_48000", "aac_44100_128"};
+    public static final String[] OUTPUT_FORMATS = {"mp3", "wav", "flac", "aac", "opus", "mp3_24000_64",
+            "mp3_24000_96", "mp3_24000_128", "mp3_24000_160", "wav_24000", "flac_24000", "aac_24000_128"};
+    public static final String[] STREAM_OUTPUT_FORMATS = {"mp3", "wav"};
     public static final String[] SAMPLE_RATES = {"8000", "11025", "12000", "16000", "22050", "24000", "32000", "44100", "48000"};
     public static final String[] OPUS_SAMPLE_RATES = {"8000", "12000", "16000", "24000", "48000"};
     public static final String[] MP3_HIGH_BITRATES = {"32", "40", "48", "56", "64", "80", "96", "112", "128", "160", "192", "224", "256", "320"};
@@ -78,6 +85,7 @@ public final class BreezeSpeechSettings {
     public final boolean voiceFavoritesOnly;
     public final java.util.List<String> voiceTags;
     public final float speed, volume, guidanceScale;
+    public final String speakerBoostMode;
     public final boolean speakerBoost;
 
     public BreezeSpeechSettings(LocalOptions options) {
@@ -118,7 +126,8 @@ public final class BreezeSpeechSettings {
         speed = options.decimal(SPEED, 1f);
         volume = options.decimal(VOLUME, 1f);
         guidanceScale = options.decimal(GUIDANCE_SCALE, 1f);
-        speakerBoost = Boolean.parseBoolean(value(SPEAKER_BOOST));
+        speakerBoostMode = value(SPEAKER_BOOST);
+        speakerBoost = Boolean.parseBoolean(speakerBoostMode);
     }
 
     private String value(String key) { return options.text(key, defaultValue(key)).trim(); }
@@ -128,7 +137,6 @@ public final class BreezeSpeechSettings {
         if (MODEL.equals(key)) return DEFAULT_MODEL;
         if (DELIVERY.equals(key)) return "sync";
         if (VOICE_TYPE.equals(key)) return "all";
-        if (VOICE_LANGUAGE.equals(key)) return "zh";
         if (VOICE_GENDER.equals(key) || VOICE_AGE.equals(key) || VOICE_TONE.equals(key)) return "[]";
         if (VOICE_ACCENT_MODE.equals(key)) return "all";
         if (VOICE_SORT.equals(key)) return "created_at_unix";
@@ -137,7 +145,7 @@ public final class BreezeSpeechSettings {
         if (VOICE_TAGS.equals(key)) return "[]";
         if (OUTPUT_FORMAT.equals(key)) return DEFAULT_OUTPUT_FORMAT;
         if (SPEED.equals(key) || VOLUME.equals(key) || GUIDANCE_SCALE.equals(key)) return "1";
-        if (SPEAKER_BOOST.equals(key)) return "false";
+        if (SPEAKER_BOOST.equals(key)) return "auto";
         return "";
     }
 
@@ -187,7 +195,6 @@ public final class BreezeSpeechSettings {
             validateValue(key, options.text(key, defaultValue(key)));
         }
         validateCatalogCombination();
-        if (!hasCatalogFilter()) throw new IllegalArgumentException("请先设置 Breeze Blue 音色筛选条件");
     }
 
     private void validateCatalogCombination() {
@@ -201,11 +208,24 @@ public final class BreezeSpeechSettings {
 
     /** The provider gives instruction guidance precedence over speaker enhancement. */
     public boolean effectiveSpeakerBoost() {
+        if ("auto".equals(speakerBoostMode)) return instructions.isEmpty();
         return speakerBoost && (instructions.isEmpty() || guidanceScale <= 1f);
     }
 
     public float effectiveGuidanceScale() {
         return effectiveSpeakerBoost() ? 1f : guidanceScale;
+    }
+
+    public boolean usesOfficialEndpoint() {
+        return OFFICIAL_ENDPOINT.matcher(baseUrl).matches();
+    }
+
+    /** Keep saved profiles for custom endpoints. Breeze accepts only the listed 24 kHz profiles. */
+    public String requestOutputFormat() {
+        if (!usesOfficialEndpoint()) return outputFormat;
+        String[] supported = "stream".equals(delivery) ? STREAM_OUTPUT_FORMATS : OUTPUT_FORMATS;
+        if (java.util.Arrays.asList(supported).contains(outputFormat)) return outputFormat;
+        return outputFormat.split("_", 2)[0];
     }
 
     public static String validateValue(String key, String value) {
@@ -271,7 +291,7 @@ public final class BreezeSpeechSettings {
         }
         if (VOICE_TAGS.equals(key)) return new org.json.JSONArray(parseVoiceTags(text)).toString();
         if (SPEAKER_BOOST.equals(key)) {
-            if (!"true".equals(text) && !"false".equals(text)) throw new IllegalArgumentException("Breeze Blue 说话人增强选项无效");
+            if (!java.util.Arrays.asList(SPEAKER_BOOSTS).contains(text)) throw new IllegalArgumentException("Breeze Blue 说话人增强选项无效");
             return text;
         }
         if (INSTRUCTIONS.equals(key)) {
@@ -351,7 +371,7 @@ public final class BreezeSpeechSettings {
 
     private static java.util.List<String> parseCatalogChoices(String candidate, String[] choices, int max, String label) {
         String text = candidate == null ? "" : candidate.trim();
-        if (text.isEmpty()) return java.util.Collections.emptyList();
+        if (text.isEmpty() || "[]".equals(text)) return java.util.Collections.emptyList();
         try {
             Object parsed = text.startsWith("[") ? ConfigJson.parse(text, 8192, max) : new org.json.JSONArray().put(text);
             if (!(parsed instanceof org.json.JSONArray)) throw new IllegalArgumentException();
@@ -371,11 +391,12 @@ public final class BreezeSpeechSettings {
     }
 
     private static java.util.List<String> parseVoiceTags(String text) {
+        if ("[]".equals(text)) return java.util.Collections.emptyList();
         try {
-            Object parsed = ConfigJson.parse(text, 8192, 5);
+            Object parsed = ConfigJson.parse(text, 32768, 20);
             if (!(parsed instanceof org.json.JSONArray)) throw new IllegalArgumentException();
             org.json.JSONArray values = (org.json.JSONArray) parsed;
-            java.util.Set<String> tags = new java.util.LinkedHashSet<>();
+            java.util.Map<String, String> tags = new java.util.LinkedHashMap<>();
             for (int index = 0; index < values.length(); index++) {
                 Object raw = values.opt(index);
                 if (!(raw instanceof String)) throw new IllegalArgumentException();
@@ -384,13 +405,13 @@ public final class BreezeSpeechSettings {
                         || Character.getType(point) == Character.FORMAT || Character.getType(point) == Character.SURROGATE)) {
                     throw new IllegalArgumentException();
                 }
-                tag = tag.trim();
-                if (tag.isEmpty() || tag.length() > 128) throw new IllegalArgumentException();
-                tags.add(tag);
+                tag = java.text.Normalizer.normalize(tag.trim(), java.text.Normalizer.Form.NFC);
+                if (tag.isEmpty() || tag.codePointCount(0, tag.length()) > 128) throw new IllegalArgumentException();
+                tags.putIfAbsent(tag.toLowerCase(java.util.Locale.ROOT), tag);
             }
-            return java.util.Collections.unmodifiableList(new java.util.ArrayList<>(tags));
+            return java.util.Collections.unmodifiableList(new java.util.ArrayList<>(tags.values()));
         } catch (Exception invalid) {
-            throw new IllegalArgumentException("Breeze Blue 音色标签需为最多 5 项、每项 1 至 128 字的 JSON 字符串数组");
+            throw new IllegalArgumentException("Breeze Blue 音色标签最多 20 项，每项 1 至 128 字");
         }
     }
 

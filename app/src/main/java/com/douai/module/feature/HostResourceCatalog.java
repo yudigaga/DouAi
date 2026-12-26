@@ -21,7 +21,7 @@ final class HostResourceCatalog {
         HostAdaptation.Profile matched = null;
         for (HostAdaptation.Profile candidate : new HostAdaptation.Profile[]{
                 HostAdaptation.PROFILE_406, HostAdaptation.PROFILE_408,
-                HostAdaptation.PROFILE_410, HostAdaptation.PROFILE_413}) {
+                HostAdaptation.PROFILE_410, HostAdaptation.PROFILE_413, HostAdaptation.PROFILE_417}) {
             if (!identifies(resources, candidate)) continue;
             if (matched != null) return null;
             matched = candidate;
@@ -80,7 +80,7 @@ final class HostResourceCatalog {
     static String expectedName(int canonicalId) { return expectedName(HostAdaptation.PROFILE_408, canonicalId); }
 
     private static String expectedName(HostAdaptation.Profile profile, int canonicalId) {
-        if (profile == HostAdaptation.PROFILE_413) {
+        if (HostAdaptation.is413Or417(profile)) {
             return profile.getFeedResources().get(HostResourceProfile.id(profile, canonicalId));
         }
         if (canonicalId == CHAPTER_MOUNT) {

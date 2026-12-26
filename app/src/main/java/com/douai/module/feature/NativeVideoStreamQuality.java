@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 
-/** Douyin 41.3 ordinary-video selection after the host has filtered its candidates. */
+/** Douyin ordinary-video selection after the host has filtered its candidates. */
 final class NativeVideoStreamQuality {
     record Track(Object nativeTrack, int resolution, long fps, int hdr, int bitrate) { }
 
@@ -48,32 +48,32 @@ final class NativeVideoStreamQuality {
     private final ThreadLocal<Selection> selection = new ThreadLocal<>();
     private final Map<String, WeakReference<Object>> dashLocks = new LinkedHashMap<>();
 
-    NativeVideoStreamQuality(ClassLoader loader) throws ReflectiveOperationException {
+    NativeVideoStreamQuality(ClassLoader loader, boolean host417) throws ReflectiveOperationException {
         Class<?> model = type(loader, "com.ss.android.ugc.playerkit.simapicommon.model.SimVideoUrlModel");
         Class<?> urlModel = type(loader, "com.ss.android.ugc.playerkit.simapicommon.model.SimUrlModel");
         Class<?> audio = type(loader, "com.ss.android.ugc.playerkit.simapicommon.model.SimAudioBitrate");
-        Class<?> selector = type(loader, "X.1TzL");
-        Class<?> selected = type(loader, "X.1TzO");
-        Class<?> stream = type(loader, "X.1TyF");
-        Class<?> resultBase = type(loader, "X.1TyE");
-        bitrateType = type(loader, "X.1TyR");
-        Class<?> dash = type(loader, "X.1TzX");
-        Class<?> dashResult = type(loader, "X.1TzP");
-        Class<?> media = type(loader, "X.1U1j");
-        Class<?> engine = type(loader, "X.1U3J");
+        Class<?> selector = type(loader, host417 ? "X.0HKo" : "X.1TzL");
+        Class<?> selected = type(loader, host417 ? "X.0HKu" : "X.1TzO");
+        Class<?> stream = type(loader, host417 ? "X.0HLK" : "X.1TyF");
+        Class<?> resultBase = type(loader, host417 ? "X.0HKy" : "X.1TyE");
+        bitrateType = type(loader, host417 ? "X.0HKt" : "X.1TyR");
+        Class<?> dash = type(loader, host417 ? "X.0HHM" : "X.1TzX");
+        Class<?> dashResult = type(loader, host417 ? "X.0HIs" : "X.1TzP");
+        Class<?> media = type(loader, host417 ? "X.0HGH" : "X.1U1j");
+        Class<?> engine = type(loader, host417 ? "X.0HFf" : "X.1U3J");
         if (selected.getSuperclass() != resultBase || !stream.isInterface()
                 || !stream.isAssignableFrom(bitrateType) || !dash.isInterface()) {
-            throw new NoSuchMethodException("41.3 video selection hierarchy changed");
+            throw new NoSuchMethodException("Native video selection hierarchy changed");
         }
         chooseStream = method(selector, "LJFF", selected, false, int.class, dash,
-                type(loader, "X.1UA0"), model, boolean.class, boolean.class);
+                type(loader, host417 ? "X.0HNh" : "X.1UA0"), model, boolean.class, boolean.class);
         commitStream = method(selector, "LJIIIIZZ", void.class, true, model, selected, List.class, boolean.class);
-        prepareDash = method(engine, "LJJJJJL", void.class, false, media, String.class, Map.class);
-        sourceId = method(model, "LJJJJZ", String.class, false);
-        encrypted = method(model, "LJJLIIIJ", boolean.class, false);
-        copyrightVideo = method(model, "LJJLIIIIJ", boolean.class, false);
-        vr = method(model, "LJJLIL", boolean.class, false);
-        resolution = method(type(loader, "X.1TyA"), "LJI", int.class, true, stream);
+        prepareDash = method(engine, host417 ? "LJJJJL" : "LJJJJJL", void.class, false, media, String.class, Map.class);
+        sourceId = method(model, host417 ? "LJJJJLL" : "LJJJJZ", String.class, false);
+        encrypted = method(model, host417 ? "LJJLI" : "LJJLIIIJ", boolean.class, false);
+        copyrightVideo = method(model, host417 ? "LJJL" : "LJJLIIIIJ", boolean.class, false);
+        vr = method(model, host417 ? "LJJLIIIJLLLLLLLZ" : "LJJLIL", boolean.class, false);
+        resolution = method(type(loader, host417 ? "X.0HLx" : "X.1TyA"), "LJI", int.class, true, stream);
         fps = method(stream, "getFps", long.class, false);
         hdr = method(stream, "LJI", int.class, false);
         bitrate = method(stream, "getBitRate", int.class, false);
@@ -81,8 +81,8 @@ final class NativeVideoStreamQuality {
         urls = method(stream, "LJFF", List.class, false);
         playAddress = method(bitrateType, "LJIIJJI", urlModel, false);
         addressKey = method(urlModel, "LJIIIIZZ", String.class, false);
-        dashMapping = method(dash, "LIZIZ", Pair.class, false, bitrateType);
-        dashAudio = method(type(loader, "X.1TyT"), "LIZIZ", audio, true, dash, bitrateType, model);
+        dashMapping = method(dash, host417 ? "LIZJ" : "LIZIZ", Pair.class, false, bitrateType);
+        dashAudio = method(type(loader, host417 ? "X.0HHK" : "X.1TyT"), "LIZIZ", audio, true, dash, bitrateType, model);
         selectedTrack = field(resultBase, "a", stream);
         audioTrack = field(selected, "C", audio);
         addressOverride = field(selected, "F", String.class);
@@ -99,7 +99,7 @@ final class NativeVideoStreamQuality {
                 resultFields.add(member);
             }
         }
-        legacyDash = new LegacyDashStreamQuality(loader);
+        legacyDash = new LegacyDashStreamQuality(loader, host417);
     }
 
     void install(XposedInterface framework, BehaviorHookGroup group, BooleanSupplier enabled) {

@@ -94,7 +94,7 @@ public final class ThirdPartyDownload {
                                                   DownloadTransfer transfer) throws Exception {
         transfer.phase("正在解析作品");
         try {
-            String body = new ThirdPartyGetClient.Request(transfer, MediaStoreDownloader.connections).fetch(config, link);
+            String body = new ThirdPartyGetClient.Request(transfer).fetch(config, link);
             transfer.check();
             return ThirdPartyDownloadPlan.create(ThirdPartyResponse.parse(body), config, System.currentTimeMillis());
         } catch (Exception failure) {

@@ -337,7 +337,7 @@ public final class CommentReplyHookTest {
         assertEquals(List.of("thread-reply"), generator.ids);
         assertEquals(1, history().size());
         assertTrue(nativeApi.calls.size() >= 2);
-        assertEquals("Every repeated notice scan must reach the real lookup", nativeApi.calls.size(), host.own.starts.size());
+        assertEquals("A confirmed incoming CID needs no second thread lookup", 1, host.own.starts.size());
         assertEquals(2000, ledger().watermark(100));
     }
 
@@ -598,6 +598,187 @@ public final class CommentReplyHookTest {
         assertEquals("sent", history().get(0).status);
     }
 
+    @Test public void continuousPushCannotPostponeTheFirstScan() {
+        open();
+        for (int i = 0; i < 4; i++) {
+            hook.signal();
+            advanceMillis(250);
+        }
+        assertEquals(1, source.scans.size());
+    }
+
+    @Test public void aPushThatPrecedesInboxVisibilityGetsOneBoundedRecheck() {
+        open();
+        hook.signal();
+        advanceMillis(1000);
+        assertEquals(1, source.scans.size());
+        source.events.put(100L, List.of(event("delayed", "root", "200", 1001)));
+        advanceMillis(5000);
+        assertEquals(2, source.scans.size());
+        advanceMillis(2000);
+        assertEquals(List.of("delayed"), sender.sent);
+    }
+
+    @Test public void restartingWithAnInitiallyEmptyHostCacheRecoversOfflineMessagesOnce() {
+        source.baselineIds = List.of("old");
+        open();
+        hook.close();
+        createHook();
+        open();
+        assertEquals(1, source.baselines.size());
+        source.events.put(100L, List.of(event("old", "root", "200", 1000),
+                event("new", "root", "200", 1001)));
+        advanceMillis(6000);
+        processReplies();
+        assertEquals(List.of("new"), sender.sent);
+        hook.close();
+        createHook();
+        open();
+        processReplies();
+        assertEquals(List.of("new"), sender.sent);
+    }
+
+    @Test public void aProvenFollowUpSurvivesRestartAndKeepsThePublishRoot() throws Exception {
+        NativeCommentReplyInboxTest.Api api = new NativeCommentReplyInboxTest.Api();
+        api.pages.add(page(false, 0, 0, notice("old", "previous", "200", "101", 1000)));
+        useNativeInbox(api);
+        open();
+        sender.publishedId = "701";
+        api.pages.add(page(false, 0, 0, notice("first", "401", "200", "101", 1001)));
+        hook.requestScan();
+        processReplies();
+        assertEquals(List.of("401"), sender.sent);
+        NativeCommentReplyInboxTest.Notice follow = NativeCommentReplyInboxTest.detailedNotice(
+                "follow", "402", "200", "101", 1002);
+        NativeCommentReplyInboxTest.Comment incoming = follow.interactiveGeneralNoticeStruct.additionalInfo.comment.a;
+        incoming.replyToReplyId = "701";
+        incoming.replyToUserId = "100";
+        incoming.text = "后来呢？";
+        api.pages.add(page(false, 0, 0, follow, notice("first", "401", "200", "101", 1001)));
+        sender.publishedId = "702";
+        useNativeInbox(api);
+        open();
+        processReplies();
+        assertEquals(List.of("401", "402"), sender.sent);
+        assertEquals("101", sender.submittedEvents.get(1).rootId);
+        assertEquals("AI 正文 401", sender.submittedEvents.get(1).originalText);
+        assertSame(incoming, sender.submittedEvents.get(1).targetComment);
+    }
+
+    @Test public void eachNewDirectParentCanContinueAfterThreeRoundsWithHistoryOff() throws Exception {
+        configure("reply_save_history", false);
+        NativeCommentReplyInboxTest.Api api = new NativeCommentReplyInboxTest.Api();
+        api.pages.add(page(false, 0, 0, notice("old", "previous", "200", "101", 1000)));
+        useNativeInbox(api);
+        open();
+        for (int i = 0; i < 5; i++) {
+            String incomingId = "follow-" + i;
+            NativeCommentReplyInboxTest.Notice next = detailedNotice("n-" + i, incomingId, "200", "101", 1001 + i);
+            NativeCommentReplyInboxTest.Comment target = next.interactiveGeneralNoticeStruct.additionalInfo.comment.a;
+            if (i > 0) {
+                target.replyToReplyId = "mine-" + (i - 1);
+                target.replyToUserId = "100";
+                next.interactiveGeneralNoticeStruct.additionalInfo.comment.e = null;
+            }
+            sender.publishedId = "mine-" + i;
+            api.pages.add(page(false, 0, 0, next, next));
+            hook.requestScan();
+            processReplies();
+            assertEquals(i + 1, sender.sent.size());
+            assertEquals(incomingId, sender.sent.get(i));
+            assertEquals("101", sender.submittedEvents.get(i).rootId);
+            assertEquals(i == 0 ? "101" : "mine-" + (i - 1), sender.submittedEvents.get(i).parentId);
+        }
+        assertTrue(history().isEmpty());
+    }
+
+    @Test public void sentReceiptDoesNotOverrideConflictingAuthorRecipientRootOrWork() throws Exception {
+        NativeCommentReplyInboxTest.Api api = new NativeCommentReplyInboxTest.Api();
+        NativeCommentReplyInbox inbox = useNativeInbox(api);
+        assertTrue(ledger().claim(100, "origin", "101", 3, "attempt"));
+        assertTrue(ledger().submitted(100, "origin", "attempt"));
+        ledger().finish(100, "origin", "sent", "attempt", "work", "101", "701");
+        for (String conflict : List.of("author", "recipient", "root", "work", "self", "foreign-child", "hidden")) {
+            NativeCommentReplyInboxTest.Notice follow = detailedNotice("n", "402", "200", "101", 1002);
+            NativeCommentReplyInboxTest.ReplyDetail detail = follow.interactiveGeneralNoticeStruct.additionalInfo.comment;
+            detail.a.replyToReplyId = "701";
+            detail.a.replyToUserId = "100";
+            if ("author".equals(conflict)) { detail.e.cid = "701"; detail.e.user.uid = "300"; }
+            if ("recipient".equals(conflict)) detail.a.replyToUserId = "300";
+            if ("root".equals(conflict)) detail.a.replyId = "wrong";
+            if ("work".equals(conflict)) {
+                follow.interactiveGeneralNoticeStruct.aweme.aid = "other";
+                detail.a.awemeId = "other";
+            }
+            if ("self".equals(conflict)) detail.a.user.uid = "100";
+            if ("foreign-child".equals(conflict)) detail.a.replyToReplyId = "999";
+            if ("hidden".equals(conflict)) detail.b = 1;
+            assertNull(conflict, inbox.extract(follow, 100));
+        }
+    }
+
+    @Test public void newReceiptRestoresAMissingRootOnlyOnAPrivateCopy() throws Exception {
+        NativeCommentReplyInbox inbox = useNativeInbox(new NativeCommentReplyInboxTest.Api());
+        assertTrue(ledger().claim(100, "origin", "101", 3, "attempt"));
+        assertTrue(ledger().submitted(100, "origin", "attempt"));
+        NativeCommentReplyInboxTest.Notice follow = NativeCommentReplyInboxTest.sparseNotice("n", "402", "200", 1002);
+        NativeCommentReplyInboxTest.Comment target = follow.interactiveGeneralNoticeStruct.additionalInfo.comment.a;
+        target.replyToReplyId = "701";
+        assertNull(inbox.extract(follow, 100));
+        ledger().finish(100, "origin", "sent", "attempt", "work", "101", "701");
+        CommentReplyEvent event = inbox.extract(follow, 100);
+        assertNotNull(event);
+        assertEquals("0", target.replyId);
+        assertNotSame(target, event.targetComment);
+        assertEquals("101", ((NativeCommentReplyInboxTest.Comment) event.targetComment).replyId);
+        assertEquals("701", event.parentId);
+    }
+
+    @Test public void silentForegroundPollFindsMessagesWithoutAPushAndStopsInBackground() {
+        open();
+        source.events.put(100L, List.of(event("silent", "101", "200", 1001)));
+        advanceMillis(15_000);
+        processReplies();
+        assertEquals(List.of("silent"), sender.sent);
+        hook.onActivityPaused(activity);
+        advanceMillis(650);
+        int calls = source.scans.size();
+        advanceMillis(60_000);
+        assertEquals(calls, source.scans.size());
+    }
+
+    @Test public void backlogResumesBothCursorsAndChecksFreshHeadWithoutAdvancingAcrossGaps() throws Exception {
+        NativeCommentReplyInboxTest.Api api = new NativeCommentReplyInboxTest.Api();
+        NativeCommentReplyInbox inbox = useNativeInbox(api);
+        assertTrue(ledger().initialize(100, 100, List.of()));
+        for (int i = 0; i < 5; i++) {
+            api.pages.add(page(true, 2000 - i, 1900 - i, notice("seen-" + i, "seen-" + i, "100", "101", 1950 - i)));
+        }
+        open();
+        assertEquals(5, api.calls.size());
+        assertEquals(100, ledger().watermark(100));
+        assertEquals(0, inbox.scannedThrough());
+        api.pages.add(page(true, 2200, 2000, notice("now", "fresh", "201", "101", 2150)));
+        api.pages.add(page(false, 0, 0, notice("before", "offline", "200", "102", 1850)));
+        hook.requestScan();
+        processReplies();
+        assertEquals(0L, api.calls.get(5)[0]);
+        assertEquals(1996L, api.calls.get(6)[0]);
+        assertEquals(1896L, api.calls.get(6)[1]);
+        assertEquals(List.of("offline", "fresh"), sender.sent);
+        assertTrue(inbox.scannedThrough() <= 1950);
+    }
+
+    @Test public void aFollowUpCanUseTheEndOfAnEarlierLongVoiceReply() {
+        String previous = "前文。".repeat(620) + "最后说的是周五碰面。";
+        CommentReplyEvent event = new CommentReplyEvent("n", "work", "reply", "root", "200", "对方",
+                "那周五几点？", previous, 1002, new Work(), new Object());
+        String prompt = CommentReplyHook.input(event);
+        assertTrue(prompt.contains(previous));
+        assertTrue(prompt.contains("那周五几点？"));
+        assertTrue(prompt.length() <= 4000);
+    }
+
     @Test public void realtimeSignalsCoalesceAndInternalActivityTransitionsDoNotRescanTheInbox() {
         open();
         hook.signal();
@@ -644,7 +825,7 @@ public final class CommentReplyHookTest {
 
     @Test public void pollConsumesEarlierNoticesButRetainsARequestMadeWhileBusy() {
         open();
-        advanceMillis(59_500);
+        advanceMillis(CommentReplyHook.POLL_MILLIS - 500);
         scanner.paused = true;
         hook.signal();
         advanceMillis(1_000);
@@ -1802,6 +1983,9 @@ public final class CommentReplyHookTest {
 
     @Test public void parentVoiceReplyPassesCompleteLongAudioWithoutAssumingARecorderUploadLimit() throws Exception {
         configure(LocalOptions.REPLY_VOICE, true);
+        String first = "这一段不该被省略。".repeat(120);
+        assertTrue(first.length() > 1000);
+        generator.output = first + "👍🏽\n下一段，继续说！✨";
         java.io.File audioFile = java.io.File.createTempFile("comment-reply", ".m4a", activity.getCacheDir());
         java.nio.file.Files.write(audioFile.toPath(), new byte[]{1, 2, 3});
         SpeechPreparation.Audio audio = new SpeechPreparation.Audio(audioFile, 33_516);
@@ -1809,7 +1993,7 @@ public final class CommentReplyHookTest {
                 (context, text, options, maximum, valid) -> {
                     assertTrue(valid.getAsBoolean());
                     assertTrue(options.enabled(LocalOptions.REPLY_VOICE));
-                    assertEquals("AI 正文 voice", text);
+                    assertEquals(first + "\n下一段，继续说！", text);
                     assertEquals(Long.MAX_VALUE, maximum);
                     return audio;
                 });
@@ -1820,8 +2004,36 @@ public final class CommentReplyHookTest {
         assertEquals(List.of("voice"), sender.sent);
         assertSame(audio, sender.audios.get(0));
         assertEquals(AutomationHistoryStore.DELIVERY_VOICE, history().get(0).deliveryMode);
+        assertEquals(generator.output, history().get(0).output);
+        assertEquals(generator.output, generator.acknowledgedText);
         assertEquals("sent", history().get(0).status);
         assertFalse(audioFile.exists());
+    }
+
+    @Test public void textCommentReplyOverOneThousandCharactersIsNotPublished() {
+        configure(LocalOptions.REPLY_VOICE, false);
+        generator.output = "字".repeat(1001);
+        open();
+        source.events.put(100L, List.of(event("long-text", "root", "200", 1001)));
+        hook.requestScan();
+        processReplies();
+        assertEquals(List.of("long-text"), generator.ids);
+        assertTrue(sender.sent.isEmpty());
+        assertEquals("failed", history().get(0).status);
+    }
+
+    @Test public void emojiOnlyAiCommentReplySkipsSynthesisAndSend() throws Exception {
+        configure(LocalOptions.REPLY_VOICE, true);
+        generator.output = "👍🏽🎉";
+        HostTargets.field(CommentReplyHook.class, "speechPreparer").set(hook, (SpeechPreparation.Preparer)
+                (context, text, options, maximum, valid) -> { throw new AssertionError("No spoken words"); });
+        open();
+        source.events.put(100L, List.of(event("emoji", "root", "200", 1001)));
+        hook.requestScan();
+        processReplies();
+        assertEquals(List.of("emoji"), generator.ids);
+        assertTrue(sender.sent.isEmpty());
+        assertNull(generator.acknowledgedText);
     }
 
     @Test public void failedParentVoicePreparationDoesNotSendATextFallback() throws Exception {
@@ -2274,6 +2486,7 @@ public final class CommentReplyHookTest {
             }
             @Override public void close() { inbox.close(); }
         });
+        inbox.bindReplies(ledger(), new AutomationHistoryStore(activity), () -> new LocalOptions(values));
         return inbox;
     }
 
@@ -2435,6 +2648,7 @@ public final class CommentReplyHookTest {
         final List<Long> accounts = new ArrayList<>();
         final List<List<ChatImage>> generatedImages = new ArrayList<>(), acknowledgedImages = new ArrayList<>();
         final List<String> prompts = new ArrayList<>(), acknowledgedPrompts = new ArrayList<>();
+        String output, acknowledgedText;
         Runnable duringGenerate;
         int cancels;
         boolean failAfterRequest;
@@ -2453,13 +2667,14 @@ public final class CommentReplyHookTest {
                 List<ChatImage> images, String prompt) {
             acknowledgedImages.add(images);
             acknowledgedPrompts.add(prompt);
+            acknowledgedText = text;
         }
         @Override public CommentReplyHook.Generated generate(long account, CommentReplyEvent event, LocalOptions options) {
             ids.add(event.incomingId);
             modes.add(options.text("reply_mode", "fixed"));
             accounts.add(account);
             if (duringGenerate != null) duringGenerate.run();
-            return new CommentReplyHook.Generated("AI 正文 " + event.incomingId, "model-fixture");
+            return new CommentReplyHook.Generated(output == null ? "AI 正文 " + event.incomingId : output, "model-fixture");
         }
         @Override public void cancel() { cancels++; }
     }

@@ -15,6 +15,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.AbsListView
 import android.widget.ArrayAdapter
 import android.widget.Button as AndroidButton
 import android.widget.CompoundButton
@@ -31,12 +32,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,11 +50,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -76,6 +85,8 @@ class MiuixDialogBuilder(context: Context, private val enabled: Boolean) :
     private val sourceContext = context
     private val spec = DialogSpec(context)
 
+    fun compactActions() = apply { spec.compactActions = true }
+
     companion object {
         /** Replace a searchable picker's visible rows without replacing its input or dialog. */
         @JvmStatic fun updateSingleChoiceItems(dialog: AlertDialog, labels: Array<out CharSequence>,
@@ -86,11 +97,20 @@ class MiuixDialogBuilder(context: Context, private val enabled: Boolean) :
             }
             val list = requireNotNull(dialog.listView) { "单选列表尚未创建" }
             require(list.choiceMode == ListView.CHOICE_MODE_SINGLE) { "当前弹窗不是单选列表" }
-            list.adapter = ArrayAdapter(dialog.context, android.R.layout.simple_list_item_single_choice,
-                labels.map { it.toString() })
-            list.clearChoices()
-            if (checkedItem in labels.indices) list.setItemChecked(checkedItem, true)
+            list.updateChoices(labels.map { it.toString() }, checkedItem)
             list.setOnItemClickListener { _, _, position, _ -> listener.onClick(dialog, position) }
+        }
+
+        @JvmStatic fun setChoiceEndListener(dialog: AlertDialog, listener: Runnable?) {
+            if (dialog is MiuixAlertDialog) {
+                dialog.setChoiceEndListener(listener)
+                return
+            }
+            val list = dialog.listView ?: return
+            require(list.choiceMode == ListView.CHOICE_MODE_SINGLE) { "当前弹窗不是单选列表" }
+            val adapter = list.adapter as? ChoiceRows ?: if (listener == null) return
+                else list.updateChoices(list.adapter.labels(), list.checkedItemPosition)
+            adapter.listen(list, listener)
         }
 
         @JvmStatic fun prompt(context: Context, enabled: Boolean, title: String, initial: String,
@@ -388,6 +408,7 @@ class MiuixDialogBuilder(context: Context, private val enabled: Boolean) :
 }
 
 private class DialogSpec(private val context: Context) {
+    var compactActions = false
     var title: String? = null
     var customTitle: View? = null
     var message: String? = null
@@ -407,7 +428,7 @@ private class DialogSpec(private val context: Context) {
     fun copyForDialog() = DialogSnapshot(
         title, customTitle, message, customView, choice?.copyForDialog(), cancelable,
         cancelListener, dismissListener, keyListener, itemSelectedListener,
-        buttons.mapValues { (_, button) -> button.copy() }, context,
+        buttons.mapValues { (_, button) -> button.copy() }, context, compactActions,
     )
 }
 
@@ -424,6 +445,7 @@ private data class DialogSnapshot(
     val itemSelectedListener: android.widget.AdapterView.OnItemSelectedListener?,
     val buttons: Map<Int, ButtonSpec>,
     val sourceContext: Context,
+    val compactActions: Boolean,
 )
 
 private data class ButtonSpec(
@@ -444,6 +466,106 @@ private data class ChoiceSpec(
     fun copyForDialog() = copy(labels = labels.toList(), checkedItems = checkedItems.toList())
 }
 
+/** Only an actual forward scroll can request a page. Layout and search updates never do. */
+private class ChoiceEnd {
+    private var callback: Runnable? = null
+    private var requestedSize = -1
+    private var generation = 0
+    var scrolling = false
+
+    fun setListener(listener: Runnable?) {
+        callback = listener
+        reset()
+    }
+
+    fun reset() {
+        generation++
+        requestedSize = -1
+        scrolling = false
+    }
+
+    fun moved(view: View, size: Int, last: Int, forward: Boolean) {
+        val listener = callback ?: return
+        if (!scrolling || size == 0 || last < 0) return
+        if (last < size - 3) {
+            requestedSize = -1
+            return
+        }
+        if (!forward || requestedSize == size) return
+        requestedSize = size
+        val ticket = ++generation
+        view.post {
+            if (view.isAttachedToWindow && generation == ticket && callback === listener) listener.run()
+        }
+    }
+}
+
+private class ChoiceRows(context: Context, layout: Int, labels: List<String>, val end: ChoiceEnd = ChoiceEnd()) :
+    ArrayAdapter<String>(context, layout, ArrayList(labels)), AbsListView.OnScrollListener,
+    View.OnAttachStateChangeListener {
+    private var first = 0
+    private var top = 0
+
+    fun listen(list: ListView, listener: Runnable?) {
+        end.setListener(listener)
+        list.removeOnAttachStateChangeListener(this)
+        if (listener != null) list.addOnAttachStateChangeListener(this)
+        list.setOnScrollListener(if (listener == null) null else this)
+    }
+
+    override fun onViewAttachedToWindow(view: View) = Unit
+    override fun onViewDetachedFromWindow(view: View) = listen(view as ListView, null)
+
+    override fun onScrollStateChanged(list: AbsListView, state: Int) {
+        when (state) {
+            AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL -> {
+                first = list.firstVisiblePosition
+                top = list.getChildAt(0)?.top ?: 0
+                end.scrolling = true
+            }
+            AbsListView.OnScrollListener.SCROLL_STATE_IDLE -> end.scrolling = false
+        }
+    }
+
+    override fun onScroll(list: AbsListView, firstVisible: Int, visible: Int, total: Int) {
+        val newTop = list.getChildAt(0)?.top ?: return
+        if (first != firstVisible || newTop != top) {
+            end.moved(list, total, firstVisible + visible - 1, firstVisible > first || firstVisible == first && newTop < top)
+            first = firstVisible
+            top = newTop
+        }
+    }
+}
+
+private fun ListView.updateChoices(labels: List<String>, checked: Int): ChoiceRows {
+    val previous = adapter
+    val oldCount = previous?.count ?: 0
+    val appendOnly = oldCount <= labels.size && (0 until oldCount).all { previous.getItem(it).toString() == labels[it] }
+    val first = firstVisiblePosition
+    val offset = getChildAt(0)?.top?.minus(paddingTop)
+    val rows = previous as? ChoiceRows
+    if (rows == null) {
+        adapter = ChoiceRows(context, android.R.layout.simple_list_item_single_choice, labels)
+    } else if (appendOnly) {
+        if (oldCount < labels.size) rows.addAll(labels.subList(oldCount, labels.size))
+    } else {
+        rows.end.reset()
+        rows.setNotifyOnChange(false)
+        rows.clear()
+        rows.addAll(labels)
+        rows.notifyDataSetChanged()
+    }
+    if (rows == null || !appendOnly || checkedItemPosition != checked) {
+        clearChoices()
+        if (checked in labels.indices) setItemChecked(checked, true)
+        else if (appendOnly && oldCount == labels.size) invalidateViews()
+    }
+    if (appendOnly && offset != null && first in labels.indices && (rows == null || oldCount < labels.size)) {
+        setSelectionFromTop(first, offset)
+    }
+    return adapter as ChoiceRows
+}
+
 private class MiuixAlertDialog(
     private val activity: Activity,
     private val spec: DialogSnapshot,
@@ -459,6 +581,7 @@ private class MiuixAlertDialog(
     private var customTitleState by mutableStateOf(spec.customTitle)
     private var customViewState by mutableStateOf(spec.customView)
     private var choiceState by mutableStateOf(spec.choice)
+    private val choiceEnd = ChoiceEnd()
     private var selectedIndex by mutableIntStateOf(spec.choice?.selectedIndex ?: -1)
     private val checkedItems = mutableStateListOf<Boolean>().apply {
         val choice = spec.choice
@@ -488,7 +611,9 @@ private class MiuixAlertDialog(
                 ChoiceMode.MULTI -> ListView.CHOICE_MODE_MULTIPLE
                 ChoiceMode.ITEMS -> ListView.CHOICE_MODE_NONE
             }
-            choiceList.adapter = ArrayAdapter(activity, android.R.layout.simple_list_item_1, choice.labels)
+            choiceList.adapter = if (choice.mode == ChoiceMode.SINGLE) {
+                ChoiceRows(activity, android.R.layout.simple_list_item_1, choice.labels, choiceEnd)
+            } else ArrayAdapter(activity, android.R.layout.simple_list_item_1, choice.labels)
             choiceList.setOnItemSelectedListener(spec.itemSelectedListener)
             choiceList.onCompatItemClick = ::activateChoice
             if (choice.mode == ChoiceMode.SINGLE && choice.selectedIndex in choice.labels.indices) {
@@ -504,6 +629,11 @@ private class MiuixAlertDialog(
 
     override fun getListView(): ListView? = if (choiceState == null) null else choiceList
 
+    fun setChoiceEndListener(listener: Runnable?) {
+        require(choiceState?.mode == ChoiceMode.SINGLE) { "当前弹窗不是单选列表" }
+        choiceEnd.setListener(listener)
+    }
+
     fun updateSingleChoiceItems(labels: Array<out CharSequence>, checkedItem: Int,
                                 listener: DialogInterface.OnClickListener) {
         require(choiceState?.mode == ChoiceMode.SINGLE) { "当前弹窗不是单选列表" }
@@ -512,9 +642,7 @@ private class MiuixAlertDialog(
         choiceState = next
         selectedIndex = next.selectedIndex
         checkedItems.clear()
-        choiceList.adapter = ArrayAdapter(activity, android.R.layout.simple_list_item_1, next.labels)
-        choiceList.clearChoices()
-        if (selectedIndex >= 0) choiceList.setItemChecked(selectedIndex, true)
+        choiceList.updateChoices(next.labels, selectedIndex)
     }
 
     override fun setTitle(title: CharSequence?) {
@@ -573,6 +701,7 @@ private class MiuixAlertDialog(
     }
 
     override fun onStop() {
+        choiceEnd.setListener(null)
         val environment = composeEnvironment
         composeEnvironment = null
         composeView = null
@@ -674,9 +803,31 @@ private class MiuixAlertDialog(
             }
             val choice = choiceState
             if (choice != null) {
+                val list = rememberLazyListState()
+                val view = LocalView.current
+                val scroll = remember(list, view) {
+                    object : NestedScrollConnection {
+                        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                            if (source == NestedScrollSource.UserInput) choiceEnd.scrolling = true
+                            val info = list.layoutInfo
+                            if (consumed.y != 0f && info.totalItemsCount == choiceState?.labels?.size) {
+                                choiceEnd.moved(view, info.totalItemsCount, info.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                                    consumed.y < 0f)
+                            }
+                            return Offset.Zero
+                        }
+
+                        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                            choiceEnd.scrolling = false
+                            return Velocity.Zero
+                        }
+                    }
+                }
                 LazyColumn(
                     Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = 452.dp)
+                        .nestedScroll(scroll)
                         .testTag("miuix.dialog.choices"),
+                    state = list,
                 ) {
                     itemsIndexed(choice.labels) { index, label ->
                         BasicComponent(
@@ -734,7 +885,17 @@ private class MiuixAlertDialog(
         ) {
             visible.forEach { (which, state) ->
                 val click = { invokeButton(which, state) }
-                if (which == DialogInterface.BUTTON_POSITIVE) {
+                if (spec.compactActions) {
+                    Button(
+                        onClick = click,
+                        enabled = state.enabled,
+                        minWidth = 0.dp, minHeight = 44.dp,
+                        insideMargin = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        colors = if (which == DialogInterface.BUTTON_POSITIVE) ButtonDefaults.buttonColorsPrimary()
+                                 else ButtonDefaults.buttonColors(),
+                        modifier = Modifier.weight(1f).testTag("miuix.dialog.button.$which"),
+                    ) { Text(state.text, fontSize = 14.sp) }
+                } else if (which == DialogInterface.BUTTON_POSITIVE) {
                     Button(
                         onClick = click,
                         enabled = state.enabled,

@@ -18,16 +18,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Native Fish Audio API. Engine headers and reference voices are separate concepts. */
 public final class FishSpeechClient {
     private static final int PAGE_SIZE = 20;
     private static final int MAX_VOICES = 2048;
-    private static final int MAX_VOICE_PAGES = 32;
-    private static final Pattern HTTP_STATUS = Pattern.compile(
-            "^(?:Fish Audio 语音 (?:POST|GET)|第三方语音 GET) 返回 HTTP ([0-9]{3})$");
+    private static final int MAX_VOICE_PAGES = (MAX_VOICES + PAGE_SIZE - 1) / PAGE_SIZE;
 
     private FishSpeechClient() { }
 
@@ -50,7 +46,7 @@ public final class FishSpeechClient {
             catch (IllegalArgumentException configuration) { throw invalid("配置无效：" + configuration.getMessage()); }
             if (text == null || text.trim().isEmpty()) throw invalid("合成文本为空");
             JSONObject prosody = new JSONObject().put("speed", settings.speed).put("volume", settings.volumeDb);
-            if (!"s1".equals(settings.engine)) prosody.put("normalize_loudness", settings.normalizeLoudness);
+            if (settings.supportsNormalizeLoudness()) prosody.put("normalize_loudness", settings.normalizeLoudness);
             JSONObject body = new JSONObject().put("text", text).put("format", settings.format)
                     .put("prosody", prosody).put("temperature", settings.temperature).put("top_p", settings.topP)
                     .put("normalize", settings.normalize).put("latency", settings.latency)
@@ -60,7 +56,8 @@ public final class FishSpeechClient {
                     .put("early_stop_threshold", settings.earlyStopThreshold);
             if ("multi".equals(settings.voiceMode)) {
                 FishReferenceAudio.validateSpeakerText(text, settings.referenceIds.size(), settings.referenceIds.size() > 1);
-                body.put("reference_id", new JSONArray(settings.referenceIds));
+                body.put("reference_id", settings.referenceIds.size() == 1
+                        ? settings.referenceIds.get(0) : new JSONArray(settings.referenceIds));
             } else if ("references".equals(settings.voiceMode)) {
                 FishReferenceAudio.validateSpeakerText(text, settings.referenceGroups().size(), settings.referenceGroups().size() > 1);
             } else {
@@ -129,6 +126,10 @@ public final class FishSpeechClient {
             this.hasMore = hasMore; this.moreKnown = moreKnown;
             this.windowLimited = windowLimited; this.totalExact = totalExact;
         }
+
+        public boolean moreAfter(long previousRawItems) {
+            return moreKnown ? hasMore : totalExact && previousRawItems + sourceCount < total;
+        }
     }
 
     public static VoicePage fetchVoicePage(SpeechHttpClient.Request request, FishSpeechSettings settings,
@@ -141,12 +142,12 @@ public final class FishSpeechClient {
                         + "; total_exact=" + result.totalExact + "; selection_saved=false");
     }
 
-    /** Compatibility helper: bounded complete small catalogs, or the first browsable search window. */
+    /** Collects accessible pages within the catalog budget. */
     private static List<VoiceCatalog.Entry> fetchVoicesChecked(SpeechHttpClient.Request request,
                                                               FishSpeechSettings settings) throws IOException {
         Map<String, VoiceCatalog.Entry> voices = new LinkedHashMap<>();
         Set<String> sourceIds = new LinkedHashSet<>();
-        long visited = 0;
+        long received = 0;
         for (int number = 1; number <= MAX_VOICE_PAGES; number++) {
             VoicePage page = fetchVoicePageChecked(request, settings, number);
             int previous = sourceIds.size(); sourceIds.addAll(page.sourceIds);
@@ -157,9 +158,8 @@ public final class FishSpeechClient {
                 if (!voices.containsKey(entry.id)) voices.put(entry.id, entry);
                 if (voices.size() >= MAX_VOICES) return voiceList(voices);
             }
-            visited += page.sourceCount;
-            boolean more = page.moreKnown ? page.hasMore : page.totalExact && visited < page.total;
-            if (!more || page.windowLimited || !page.moreKnown && !page.totalExact) return voiceList(voices);
+            if (!page.moreAfter(received)) return voiceList(voices);
+            received += page.sourceCount;
             if (sourceIds.size() == previous) throw invalid("音色分页未前进，请缩小搜索范围或手动填写参考音色 ID");
         }
         return voiceList(voices);
@@ -178,15 +178,21 @@ public final class FishSpeechClient {
             if (number < 1) throw invalid("音色页码无效");
             String scope = FishSpeechSettings.validateValue(FishSpeechSettings.VOICE_SCOPE, settings.voiceScope);
             String search = FishSpeechSettings.validateValue(FishSpeechSettings.VOICE_SEARCH, settings.voiceSearch);
-            String base = root(settings.baseUrl) + "/model?page_size=" + PAGE_SIZE + "&self=" + "self".equals(scope);
+            boolean self = "self".equals(scope);
+            String base = root(settings.baseUrl) + "/model?page_size=" + PAGE_SIZE + "&self=" + self;
             if (!search.isEmpty()) base += "&title=" + Uri.encode(search);
             for (String language : settings.voiceLanguages) base += "&language=" + Uri.encode(language);
             for (String language : settings.voiceTitleLanguages) base += "&title_language=" + Uri.encode(language);
             for (String tag : settings.voiceTags) base += "&tag=" + Uri.encode(tag);
-            if (!settings.voiceAuthorId.isEmpty()) base += "&author_id=" + Uri.encode(settings.voiceAuthorId);
-            if (!settings.voiceLicensed.isEmpty()) base += "&licensed=" + Uri.encode(settings.voiceLicensed);
+            if (self) {
+                if (!settings.voiceVisibility.isEmpty()) base += "&visibility=" + settings.voiceVisibility;
+            } else {
+                if (!settings.voiceAuthorId.isEmpty()) base += "&author_id=" + Uri.encode(settings.voiceAuthorId);
+                if (!settings.voiceLicensed.isEmpty()) base += "&licensed=" + settings.voiceLicensed;
+                for (String source : settings.voiceSources) base += "&source=" + source;
+            }
             base += "&sort_by=" + Uri.encode(settings.voiceSort);
-            String authentication = "public".equals(scope) && settings.apiKey.isEmpty() ? "{}" : authentication(settings);
+            String authentication = !self && settings.apiKey.isEmpty() ? "{}" : authentication(settings);
             JSONObject response = new JSONObject(request.getProviderJson(base + "&page_number=" + number, authentication, "fish"));
             Object raw = response.opt("items"), totalValue = response.opt("total");
             if (!(raw instanceof JSONArray) || !nonnegativeInteger(totalValue)) throw invalid("音色列表格式无效");
@@ -221,12 +227,31 @@ public final class FishSpeechClient {
             Object more = response.opt("has_more");
             boolean known = more instanceof Boolean;
             if (!known && more != null && more != JSONObject.NULL) throw invalid("音色列表分页格式无效");
+            boolean hasMore = Boolean.TRUE.equals(more);
+            long total = ((Number) totalValue).longValue();
+            if (!known) {
+                // max_offset limits a page's starting position. The last page may extend past it.
+                long next = (long) number * PAGE_SIZE;
+                if (next >= pageLimit(response, "max_offset") || next >= pageLimit(response, "accessible_upper_bound")) {
+                    known = true;
+                } else if (!exact && items.length() == PAGE_SIZE) {
+                    known = true;
+                    hasMore = true;
+                }
+            }
             request.ensureActive();
             return new VoicePage(new ArrayList<>(voices.values()), new ArrayList<>(sourceIds), number, items.length(),
-                    ((Number) totalValue).longValue(), known && (Boolean) more, known, limited, exact);
+                    total, hasMore, known, limited, exact);
         } catch (CancellationException cancelled) { throw cancelled; }
         catch (ProtocolFailure failure) { throw failure; }
         catch (Exception failure) { throw sanitized(failure, "音色列表"); }
+    }
+
+    private static long pageLimit(JSONObject response, String name) {
+        Object value = response.opt(name);
+        if (value == null || value == JSONObject.NULL) return Long.MAX_VALUE;
+        if (!nonnegativeInteger(value)) throw invalid("音色列表分页格式无效");
+        return ((Number) value).longValue();
     }
 
     private static boolean nonnegativeInteger(Object value) {
@@ -258,14 +283,17 @@ public final class FishSpeechClient {
 
     private static IOException sanitized(Exception failure, String stage) {
         String message = failure.getMessage();
-        Matcher status = HTTP_STATUS.matcher(message == null ? "" : message);
-        if (status.find()) {
-            int code = Integer.parseInt(status.group(1));
+        if (failure instanceof SpeechHttpClient.ProviderHttpFailure http) {
+            int code = http.status;
+            boolean catalog = "音色列表".equals(stage);
             String hint = code == 401 ? "，请检查 API Key" : code == 402 ? "，请检查账户余额"
-                    : code == 403 || code == 404 ? "，请检查账户权限、参考音色和引擎"
-                    : code == 400 || code == 422 ? "，请检查引擎、参考音色及生成参数"
-                    : code == 429 || code == 503 ? "，并发或容量受限，请稍后再试"
-                    : code == 504 ? "，生成超时，远端结果未确认" : "";
+                    : code == 403 ? "，请检查 API Key 的" + (catalog ? "音色读取权限" : "语音合成权限")
+                    : code == 404 ? (catalog ? "，请检查接口地址" : "，请检查接口地址和参考音色 ID")
+                    : code == 400 || code == 422 ? (catalog ? "，请检查音色筛选条件" : "，请检查引擎、参考音色及生成参数")
+                    : code == 429 || code == 503 ? (http.retryAfterSeconds > 0
+                            ? "，请在 " + http.retryAfterSeconds + " 秒后重试" : "，请求受限，请稍后再试")
+                    : code == 504 ? (catalog ? "，音色列表请求超时" : "，生成超时，远端结果未确认")
+                    : code >= 500 ? "，服务暂时不可用" : "";
             return new IOException("Fish Audio 语音" + stage + "返回 HTTP " + code + hint);
         }
         if (message != null && message.contains("响应不完整")) return new IOException("Fish Audio 语音响应不完整");

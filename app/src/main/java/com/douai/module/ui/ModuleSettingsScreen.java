@@ -239,7 +239,7 @@ public final class ModuleSettingsScreen {
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        addTitle("DouAi", "抖音 40.6.0 / 40.8.0 / 41.0.0 / 41.3.0");
+        addTitle("DouAi", "抖音 40.6.0 / 40.8.0 / 41.0.0 / 41.3.0 / 41.7.0");
         addScanStatus(ScanStatus.pending());
         if (!repository.isInHost()) {
             addFrameworkSyncStatus();
@@ -789,12 +789,12 @@ public final class ModuleSettingsScreen {
                     addChoiceOption("断点续播", "resume_playback_mode", new String[]{"关闭", "提示恢复", "自动恢复"},
                             new String[]{"off", "prompt", "auto"}, "off");
                 } else {
-                    addSectionLabel("断点续播 · " + featureSummary("resume_playback", false, "抖音 41.0.0 / 41.3.0"));
+                    addSectionLabel("断点续播 · " + featureSummary("resume_playback", false, "抖音 41.0.0 / 41.3.0 / 41.7.0"));
                 }
                 if (AuthorSpeedRules.supports(HostAdaptation.currentProfile())) {
                     addLocalSwitch("作者独立倍速", hookSummary("author_speed"), "author_speed_enabled");
                 } else {
-                    addSectionLabel("作者独立倍速 · " + featureSummary("author_speed", false, "抖音 41.0.0 / 41.3.0"));
+                    addSectionLabel("作者独立倍速 · " + featureSummary("author_speed", false, "抖音 41.0.0 / 41.3.0 / 41.7.0"));
                 }
                 addLocalSwitch("锁定最高画质", "", LocalOptions.LOCK_HIGHEST_VIDEO_QUALITY);
                 addOption("互动自动化", "", null, true, this::showAutomationSettings);
@@ -1352,7 +1352,7 @@ public final class ModuleSettingsScreen {
     private void addSidebarSettings() {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         boolean supported = HomeSidebarGestureHook.supports(profile) && HomeSidebarModuleHook.supports(profile);
-        String summary = featureSummary("home_sidebar", supported, "抖音 41.0.0 和 41.3.0");
+        String summary = featureSummary("home_sidebar", supported, "抖音 41.0.0、41.3.0 和 41.7.0");
         boolean enabled = repository.getBoolean(SidebarSettings.ENABLED, false);
         if (profile != null && !supported) {
             addSwitch("首页右滑打开侧边栏", summary, enabled, false, value -> { });
@@ -1383,7 +1383,7 @@ public final class ModuleSettingsScreen {
         ToggleControl[] hideLabels = new ToggleControl[1];
         OptionRow[] icons = new OptionRow[1];
         OptionRow[] choice = new OptionRow[1];
-        choice[0] = addOption("界面主题", featureSummary("liquid_glass", supported, "抖音 41.0.0 和 41.3.0"),
+        choice[0] = addOption("界面主题", featureSummary("liquid_glass", supported, "抖音 41.0.0、41.3.0 和 41.7.0"),
                 labels[theme.enabled ? 1 : 0], true, () ->
                 showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null).setTitle("界面主题")
                         .setSingleChoiceItems(themeCanApply ? labels : new String[]{labels[0]},
@@ -1433,7 +1433,7 @@ public final class ModuleSettingsScreen {
 
     private void addVideoCropSettings() {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        if (profile != HostAdaptation.PROFILE_410 && profile != HostAdaptation.PROFILE_413) {
+        if (profile != HostAdaptation.PROFILE_410 && !HostAdaptation.is413Or417(profile)) {
             addLocalSwitch("隐藏上下黑边", "", VideoCropSettings.ENABLED);
             return;
         }
@@ -1657,7 +1657,7 @@ public final class ModuleSettingsScreen {
                             }).setNegativeButton("取消", null).create());
                 });
         boolean searchSupported = HostDouyinSearch.supports(profile);
-        addSwitch("允许 AI 使用抖音搜索", featureSummary("manual_ai_search", searchSupported, "抖音 41.0.0 和 41.3.0"),
+        addSwitch("允许 AI 使用抖音搜索", featureSummary("manual_ai_search", searchSupported, "抖音 41.0.0、41.3.0 和 41.7.0"),
                 repository.getBoolean(CommentAiSettings.SEARCH, false), searchSupported, value -> {
                     if (searchSupported) repository.putBoolean(CommentAiSettings.SEARCH, value);
                 });

@@ -15,6 +15,7 @@ import com.douai.module.config.HostSettingsStore
 import com.douai.module.config.LocalOptions
 import com.douai.module.config.SpeechSettings
 import com.douai.module.feature.VoiceCatalog
+import com.douai.module.feature.VoiceCatalogCache
 import com.douai.module.feature.VoiceCatalogLabels
 import com.douai.module.feature.VoiceNameTranslationCache
 import org.json.JSONObject
@@ -27,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h720dp-mdpi")
@@ -330,6 +332,95 @@ class GestureQuickDialogInteractionTest {
             assertEquals("Two", store.getString(FishSpeechSettings.VOICE_NAME, ""))
             assertBreezeAndOtherVoicesUnchanged()
         }
+    }
+
+    @Test fun pagedFishSearchCanSelectTheLastVoiceAcrossElevenCachedPages() {
+        compose.runOnUiThread {
+            prepareFish()
+            cachePages(FishSpeechSettings.VOICE_SAMPLE, 11)
+            showVoicePicker()
+        }
+        enterQuickSearch("voc_220")
+        awaitQuickPicker { it.listView.count == 1 && it.listView.adapter.getItem(0).toString().contains("voc_220") }
+        compose.onNodeWithTag("miuix.dialog.choice.0").performClick()
+        compose.runOnIdle {
+            assertEquals("voc_220", store.getString(FishSpeechSettings.VOICE_ID, ""))
+            assertEquals("Voice 220", store.getString(FishSpeechSettings.VOICE_NAME, ""))
+            assertBreezeAndOtherVoicesUnchanged()
+        }
+    }
+
+    @Test fun legacyBreezeJsonDisplaysAllRowsImmediately() {
+        compose.runOnUiThread {
+            prepareBreeze()
+            val sample = org.json.JSONArray()
+            for (index in 1..201) sample.put(VoiceCatalogLabels.cached(VoiceCatalog.Entry("voc_$index", "Voice $index")))
+            store.putString(BreezeSpeechSettings.VOICE_SAMPLE, sample.toString())
+            showVoicePicker()
+        }
+        compose.runOnIdle {
+            assertEquals(201, dialog!!.listView.count)
+            dialog!!.dismiss()
+            dialog!!.listView.performItemClick(null, 200, 200)
+            assertEquals("voc_before", store.getString(BreezeSpeechSettings.VOICE_ID, ""))
+        }
+    }
+
+    @Test fun aPagedBreezePickerCannotApplyARowAfterItsCacheIsCleared() {
+        compose.runOnUiThread {
+            prepareBreeze()
+            cachePages(BreezeSpeechSettings.VOICE_SAMPLE, 1)
+            showVoicePicker()
+        }
+        awaitQuickPicker { it.listView.count == 20 }
+        compose.runOnUiThread {
+            store.putString(BreezeSpeechSettings.VOICE_SAMPLE, "")
+            dialog!!.listView.performItemClick(null, 0, 0)
+        }
+        compose.runOnIdle {
+            assertFalse(dialog!!.isShowing)
+            assertEquals("voc_before", store.getString(BreezeSpeechSettings.VOICE_ID, ""))
+            assertOtherVoicesUnchanged()
+        }
+    }
+
+    @Test fun switchingSourceDuringPagedLoadKeepsBothSelectionsUnchanged() {
+        compose.runOnUiThread {
+            prepareFish()
+            cachePages(FishSpeechSettings.VOICE_SAMPLE, 1)
+            showVoicePicker()
+            store.putString(SpeechSettings.PROVIDER, SpeechSettings.BREEZE)
+        }
+        awaitQuickPicker { !it.isShowing }
+        compose.runOnIdle {
+            assertEquals("fish_before", store.getString(FishSpeechSettings.VOICE_ID, ""))
+            assertBreezeAndOtherVoicesUnchanged()
+        }
+    }
+
+    private fun cachePages(key: String, pages: Int) {
+        val marker = VoiceCatalogLabels.queryKey(speech())
+        var previous = ""
+        for (number in 1..pages) {
+            val entries = (1..20).map {
+                val index = (number - 1) * 20 + it
+                VoiceCatalog.Entry("voc_$index", "Voice $index")
+            }
+            val page = VoiceCatalogCache.Page(entries, entries.map { it.id }, entries.size,
+                number < pages, true, (pages * 20).toLong(), true, false, number + 1, "")
+            previous = VoiceCatalogCache.writePage(compose.activity, marker, previous, page)
+        }
+        store.putString(key, previous)
+    }
+
+    private fun awaitQuickPicker(ready: (android.app.AlertDialog) -> Boolean) {
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            var done = false
+            compose.runOnUiThread { done = ready(dialog!!) }
+            done
+        }
+        compose.waitForIdle()
     }
 
     @Test fun anEmptyQuickSearchCanBeClearedWithoutLosingTheVoiceSelection() {

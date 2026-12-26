@@ -23,9 +23,8 @@ import java.util.function.BooleanSupplier;
 final class FeedColourBandLease {
     private static final int MAX_TRANSLATED_CHILDREN=8;
     private static final String OVERLAY_CLASS="com.ss.android.ugc.aweme.view.MeasureOnceCheckDrawChildRelativeLayout";
-    private static final int CARD_413=0x7f0ad2c7;
-    private static final int HORIZONTAL_COLOUR_413=0x7f0a3efe;
-    private final boolean host413;
+    private final int horizontalColour;
+    private final boolean nativeDecorations;
     private final int overlayRoot;
     private final int colourContainer;
     private WeakReference<View> hidden=new WeakReference<>(null);
@@ -37,9 +36,12 @@ final class FeedColourBandLease {
     private final Rect topVisible=new Rect(),cardVisible=new Rect();
 
     FeedColourBandLease() {
-        host413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
-        overlayRoot = host413 ? 0x7f0a3f3c : 0x7f0a3ffa;
-        colourContainer = host413 ? 0x7f0a3eed : 0x7f0a3fac;
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        nativeDecorations = HostAdaptation.is413Or417(profile);
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        horizontalColour = host417 ? 0x7f0a3ec9 : 0x7f0a3efe;
+        overlayRoot = host417 ? 0x7f0a3f07 : nativeDecorations ? 0x7f0a3f3c : 0x7f0a3ffa;
+        colourContainer = host417 ? 0x7f0a3eb9 : nativeDecorations ? 0x7f0a3eed : 0x7f0a3fac;
     }
 
     boolean sync(View card,int nativeWidth,boolean redundant) {
@@ -71,26 +73,26 @@ final class FeedColourBandLease {
         return false;
     }
 
-    @android.annotation.SuppressLint("ResourceType") // Exact 41.3 card and colouring roles from the original APK.
-    boolean sync413(View card) {
-        if (!host413 || Build.VERSION.SDK_INT < 29) return false;
-        if (card.getId() != CARD_413) {
+    @android.annotation.SuppressLint("ResourceType") // Exact card and colouring roles from the original APK.
+    boolean syncDecorations(View card) {
+        if (!nativeDecorations || Build.VERSION.SDK_INT < 29) return false;
+        if (card.getId() != FeedVideoFraming.ordinaryCardId()) {
             suspend();
             return false;
         }
         clearTopBinding();
-        boolean verticalChanged = sync413Container(card);
+        boolean verticalChanged = syncVerticalContainer(card);
         boolean horizontalChanged = syncHorizontalBackground(card);
         return verticalChanged || horizontalChanged;
     }
 
     @RequiresApi(29)
-    @android.annotation.SuppressLint("ResourceType") // i5m is the native vertical colouring container.
-    private boolean sync413Container(View card) {
+    @android.annotation.SuppressLint("ResourceType") // The vertical colouring container belongs to the host.
+    private boolean syncVerticalContainer(View card) {
         View target = card.findViewById(colourContainer);
         if (!(target instanceof FrameLayout colours) || colours.getClass() != FrameLayout.class
                 || !(colours.getParent() instanceof View overlay) || !isOverlay(overlay)
-                || !inCard(overlay, card) || !verticalPaintOnly413(colours)) {
+                || !inCard(overlay, card) || !verticalPaintOnly(colours)) {
             restoreContainer();
             return false;
         }
@@ -105,11 +107,11 @@ final class FeedColourBandLease {
         return false;
     }
 
-    private static boolean verticalPaintOnly413(FrameLayout colours) {
+    private static boolean verticalPaintOnly(FrameLayout colours) {
         if (colours.getBackground() != null || colours.getForeground() != null
                 || colours.isClickable() || colours.isLongClickable() || colours.isFocusable()
                 || colours.getAnimation() != null) return false;
-        // The native painter can append another pair to i5m after its first async load.
+        // The native painter can append another pair to the container after its first async load.
         for (int i = 0; i < colours.getChildCount(); i++) {
             View child = colours.getChildAt(i);
             if (child.getClass() != ImageView.class || child.getId() != View.NO_ID
@@ -127,10 +129,10 @@ final class FeedColourBandLease {
         return true;
     }
 
-    @android.annotation.SuppressLint("ResourceType") // IDs from the verified 41.3 feed holder.
+    @android.annotation.SuppressLint("ResourceType") // IDs from the verified feed holder.
     boolean syncHorizontalBackground(View card) {
         if(Build.VERSION.SDK_INT<29)return false;
-        View target=card.getId()==CARD_413?card.findViewById(HORIZONTAL_COLOUR_413):null;
+        View target=card.getId()==FeedVideoFraming.ordinaryCardId()?card.findViewById(horizontalColour):null;
         if(!(target instanceof ImageView image) || image.getParent()!=card
                 || !"androidx.appcompat.widget.AppCompatImageView".equals(image.getClass().getName())
                 || !(image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams p)

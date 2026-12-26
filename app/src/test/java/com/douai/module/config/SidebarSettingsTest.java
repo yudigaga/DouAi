@@ -20,6 +20,18 @@ public final class SidebarSettingsTest {
         assertEquals("*",ConfigurationCatalog.settings().get("home_sidebar_common_items").defaultValue);
     }
 
+    @Test public void douyin417OffersLocalCommentBookmarksIndependentlyOfSearch() {
+        HostAdaptation.Profile original = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            LocalOptions options = new LocalOptions(Map.of(SidebarSettings.ITEMS, "comment_bookmarks,module"));
+            assertEquals(List.of("module", "comment_bookmarks"),
+                    SidebarSettings.selected(options).stream().map(e -> e.id).toList());
+        } finally {
+            HostAdaptation.setCurrentProfile(original);
+        }
+    }
+
     @Test public void douyin413ShowsPlaybackAndCommentSearchWhileHidingUnadaptedActions() {
         HostAdaptation.Profile original = HostAdaptation.currentProfile();
         try {

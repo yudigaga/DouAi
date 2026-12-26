@@ -105,6 +105,64 @@ public final class NativeCommentReplyInboxTest {
         }
     }
 
+    @Test public void ordinaryComments417DoNotBlockProgressOrStartHistoryReads() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        ThreadProbe probe = new ThreadProbe();
+        try (NativeCommentReplyInbox reader = new NativeCommentReplyInbox(report(),
+                getClass().getClassLoader(), diagnostics::add, probe)) {
+            Notice[] notices = new Notice[20];
+            for (int i = 0; i < 19; i++) {
+                notices[i] = sparseNotice("notice-" + i, "incoming-" + i, "200", 220 + i);
+                ReplyDetail detail = notices[i].interactiveGeneralNoticeStruct.additionalInfo.comment;
+                detail.d = false;
+                detail.f = "0";
+            }
+            notices[19] = notice("owned", "402", "201", "103", 239);
+            implementation.pages.add(page(false, 0, 0, notices));
+            List<CommentReplyEvent> events = reader.scan(100, 210, () -> true);
+            assertEquals(1, events.size());
+            assertEquals("402", events.get(0).incomingId);
+            assertEquals(0, probe.calls);
+            assertEquals(239, reader.scannedThrough());
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void parentMetadata417KeepsSparseNoticesPendingWithoutAuthorizingAReply() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        ThreadProbe probe = new ThreadProbe();
+        try (NativeCommentReplyInbox reader = new NativeCommentReplyInbox(report(),
+                getClass().getClassLoader(), diagnostics::add, probe)) {
+            Notice detailed = sparseNotice("detail", "402", "200", 220);
+            detailed.interactiveGeneralNoticeStruct.additionalInfo.comment.d = false;
+            Notice legacy = notice("legacy", "403", "200", "0", 221);
+            legacy.commentNotice.replyComment = null;
+            legacy.commentNotice.parentId = "101";
+            implementation.pages.add(page(false, 0, 0, detailed, legacy));
+            assertTrue(reader.scan(100, 210, () -> true).isEmpty());
+            assertEquals(2, probe.hints.size());
+            assertEquals(219, reader.scannedThrough());
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void verifiedOriginal417LocatesThreadWithoutWalkingOwnHistory() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        NativeCommentThreadLookupTest.LookupHarness host = NativeCommentThreadLookupTest.harness("101", "402", 180);
+        try (NativeCommentReplyInbox reader = new NativeCommentReplyInbox(NativeCommentThreadLookupTest.report(),
+                getClass().getClassLoader(), diagnostics::add, host.lookup)) {
+            Notice sparse = sparseNotice("sparse", "402", "200", 220);
+            sparse.interactiveGeneralNoticeStruct.aweme = host.work;
+            sparse.interactiveGeneralNoticeStruct.additionalInfo.comment.e = host.original;
+            implementation.pages.add(page(false, 0, 0, sparse));
+            List<CommentReplyEvent> events = reader.scan(100, 210, () -> true);
+            assertEquals(1, events.size());
+            assertSame(host.incoming, events.get(0).targetComment);
+            assertTrue(host.own.starts.isEmpty());
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
     @Test public void sparseNoticeRecoversFromVerifiedOwnRootAndTheActualIncomingThreadModel() throws Exception {
         Notice sparse = sparseNotice("sparse", "402", "200", 220);
         Comment raw = sparse.interactiveGeneralNoticeStruct.additionalInfo.comment.a;
@@ -728,6 +786,94 @@ public final class NativeCommentReplyInboxTest {
         assertEquals(4, implementation.calls.size());
     }
 
+    @Test public void missingRootOnAChildFollowUpUsesTheVerifiedParentAndNeverTheIncomingId() throws Exception {
+        Notice next = notice("next", "401", "200", "101", 210);
+        next.commentNotice.comment.replyId = "0";
+        next.commentNotice.comment.replyToReplyId = "202";
+        next.commentNotice.replyComment = comment("202", "100", "101", "本人上次回复", 190);
+        CommentReplyEvent event = inbox.extract(next, 100);
+        assertNotNull(event);
+        assertEquals("101", event.rootId);
+        assertEquals("202", event.parentId);
+        assertEquals("101", ((Comment) event.targetComment).replyId);
+        assertEquals("0", next.commentNotice.comment.replyId);
+        next.commentNotice.replyComment.replyId = "401";
+        assertNull(inbox.extract(next, 100));
+    }
+
+    @Test public void directedReplyUnderAnotherAuthorsRootRequiresTheActualOwnChild() throws Exception {
+        Notice notice = detailedNotice("n", "402", "200", "101", 220);
+        ReplyDetail detail = notice.interactiveGeneralNoticeStruct.additionalInfo.comment;
+        detail.e.user.uid = "300";
+        detail.a.replyToUserId = "100";
+        Comment child = comment("202", "100", "101", "我上次的回答", 209);
+        Comment full = comment("402", "200", "101", "追问", 211);
+        full.replyToReplyId = "202";
+        full.replyToUserId = "100";
+        ThreadProbe probe = new ThreadProbe();
+        probe.resolve = hints -> List.of(new NativeCommentThreadLookup.Match(hints.get(0),
+                notice.interactiveGeneralNoticeStruct.aweme, full, detail.e, child));
+        try (NativeCommentReplyInbox reader = new NativeCommentReplyInbox(report(),
+                getClass().getClassLoader(), diagnostics::add, probe)) {
+            implementation.pages.add(page(false, 0, 0, notice));
+            List<CommentReplyEvent> events = reader.scan(100, 210, () -> true);
+            assertEquals(1, events.size());
+            assertEquals("202", events.get(0).parentId);
+            assertEquals("101", events.get(0).rootId);
+            assertEquals("我上次的回答", events.get(0).originalText);
+            full.replyToReplyId = "303";
+            implementation.pages.add(page(false, 0, 0, notice));
+            assertTrue(reader.scan(100, 210, () -> true).isEmpty());
+        }
+    }
+
+    @Test public void onlyIdenticalPeriodicMissesCanDeferTheHeavyThreadRead() throws Exception {
+        ThreadProbe probe = new ThreadProbe();
+        try (NativeCommentReplyInbox reader = new NativeCommentReplyInbox(report(),
+                getClass().getClassLoader(), diagnostics::add, probe)) {
+            Notice first = sparseNotice("a", "402", "200", 220);
+            Notice later = sparseNotice("b", "403", "200", 221);
+            for (Notice item : List.of(first, first, later, later)) implementation.pages.add(page(false, 0, 0, item));
+            reader.scan(100, 210, () -> true);
+            reader.scan(100, 210, () -> true, true);
+            assertEquals(1, probe.calls);
+            assertEquals(219, reader.scannedThrough());
+            reader.scan(100, 210, () -> true, true);
+            assertEquals(2, probe.calls);
+            reader.scan(100, 210, () -> true);
+            assertEquals(3, probe.calls);
+            assertEquals(4, implementation.calls.size());
+        }
+    }
+
+    @Test public void workIdInParentMetadataDoesNotTurnAnOrdinaryNoticeIntoAReply() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        ThreadProbe probe = new ThreadProbe();
+        try (NativeCommentReplyInbox reader = new NativeCommentReplyInbox(report(),
+                getClass().getClassLoader(), diagnostics::add, probe)) {
+            Notice ordinary = sparseNotice("notice", "401", "200", 220);
+            ordinary.interactiveGeneralNoticeStruct.additionalInfo.comment.d = false;
+            ordinary.interactiveGeneralNoticeStruct.additionalInfo.comment.f = "work";
+            implementation.pages.add(page(false, 0, 0, ordinary));
+            assertTrue(reader.scan(100, 210, () -> true).isEmpty());
+            assertEquals(0, probe.calls);
+            assertEquals(220, reader.scannedThrough());
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void ownVoiceCanReceiveAReplyEvenWhenNoTranscriptWasSaved() throws Exception {
+        Notice voice = notice("voice", "400", "200", "101", 210);
+        voice.commentNotice.replyComment.text = "";
+        voice.commentNotice.replyComment.commentAudio = new CommentAudio();
+        CommentReplyEvent event = inbox.extract(voice, 100);
+        assertNotNull(event);
+        assertEquals("101", event.rootId);
+        assertFalse(event.originalText.trim().isEmpty());
+        voice.commentNotice.replyComment.commentAudio.a = "";
+        assertNull(inbox.extract(voice, 100));
+    }
+
     @Test public void replyToReplyMustReferenceOwnChildInsteadOfAnotherPersonsChildUnderOwnRoot() throws Exception {
         Notice good = notice("1", "400", "200", "101", 210);
         good.commentNotice.comment.replyToReplyId = "202";
@@ -1216,6 +1362,8 @@ public final class NativeCommentReplyInboxTest {
                 FakeNoticeCommentResolver.class.getMethod("getCommentNotice", Notice.class));
         add(rules, "comment_reply_notice_incoming", FakeNoticeCommentResolver.class,
                 FakeNoticeCommentResolver.class.getMethod("getIncomingComment", Notice.class));
+        add(rules, "comment_reply_notice_is_reply", FakeNoticeCommentResolver.class,
+                FakeNoticeCommentResolver.class.getMethod("isReply", Notice.class));
         add(rules, "comment_reply_notice_reply_detail", FakeNoticeCommentResolver.class,
                 FakeNoticeCommentResolver.class.getMethod("getReplyDetail", Notice.class));
         add(rules, "comment_reply_reply_detail_model", ReplyDetail.class, null);
@@ -1247,6 +1395,13 @@ public final class NativeCommentReplyInboxTest {
     }
     public static final class Provider { public static Fetch b; }
     public static final class FakeNoticeCommentResolver {
+        public static boolean isReply(Notice notice) {
+            CommentNotice payload = getCommentNotice(notice);
+            if (payload != null) return payload.replyComment != null;
+            ReplyDetail detail = getReplyDetail(notice);
+            return detail != null && detail.d;
+        }
+
         public static CommentNotice getCommentNotice(Notice notice) {
             if (notice == null) return null;
             NestedNotice nested = notice.interactiveGeneralNoticeStruct;
@@ -1331,12 +1486,18 @@ public final class NativeCommentReplyInboxTest {
     }
     public static class CommentNotice {
         public Comment comment;
+        @SerializedName("parent_id") public String parentId;
         @SerializedName("reply_comment") public Comment replyComment;
         @SerializedName("level1_comment") public Comment level1Comment;
         public Work aweme;
         @SerializedName("comment_unvisible") public int commentUnvisible;
     }
+    public static class CommentAudio {
+        public String a = "audio-id";
+        public Long e = 2700L;
+    }
     public static class Comment implements Cloneable {
+        public CommentAudio commentAudio;
         public String cid, text;
         @SerializedName("aweme_id") public String awemeId;
         @SerializedName("reply_id") public String replyId;

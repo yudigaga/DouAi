@@ -28,24 +28,31 @@ import java.util.function.Consumer;
 public final class ProfileSpoofHook implements AutoCloseable {
     private static final String[] FIELDS = { "y", "w", "x", "F" };
     private static final String[] MODERN_FIELDS = { "x", "v", "w", "E" };
+    // 41.7 indexes the header by DIGG, FOLLOW, FANS and MUTUAL IDs. ID 3 is FRIEND.
+    private static final int[] COUNT_IDS_417 = { 0, 2, 1, 4 };
     private static final String[] KEYS = { "profile_like_count", "profile_following_count",
             "profile_follower_count", "profile_mutual_count" };
     private final BehaviorHookGroup registration;
     private final Method ownProfile;
     private final Method rootView;
     private final Field[] countFields;
+    private final Field countItems;
+    private final Method numberView;
     private final Map<Object, Monitor> monitors = new WeakHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile LocalOptions options;
     private volatile boolean closed;
 
     private ProfileSpoofHook(LocalOptions options, BehaviorHookGroup registration,
-                             Method ownProfile, Method rootView, Field[] countFields) {
+                             Method ownProfile, Method rootView, Field[] countFields,
+                             Field countItems, Method numberView) {
         this.options = options;
         this.registration = registration;
         this.ownProfile = ownProfile;
         this.rootView = rootView;
         this.countFields = countFields;
+        this.countItems = countItems;
+        this.numberView = numberView;
     }
 
     public static ProfileSpoofHook install(XposedInterface framework, HostScanReport report,
@@ -64,16 +71,28 @@ public final class ProfileSpoofHook implements AutoCloseable {
                     || !View.class.isAssignableFrom(root.getReturnType())) {
                 throw new IllegalStateException("Profile display relationship changed");
             }
-            String[] names = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410
-                    ? MODERN_FIELDS : FIELDS;
-            Field[] fields = new Field[names.length];
-            for (int i = 0; i < fields.length; i++) {
-                fields[i] = HostTargets.field(bind.getDeclaringClass(), names[i]);
-                if (!TextView.class.isAssignableFrom(fields[i].getType())) {
-                    throw new IllegalStateException("Profile statistic view changed: " + names[i]);
+            HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+            Field[] fields = null;
+            Field items = null;
+            Method number = null;
+            if (profile == HostAdaptation.PROFILE_417) {
+                items = HostTargets.field(bind.getDeclaringClass(), "i");
+                number = HostTargets.method(report, "adv_profile_number", loader);
+                if (!Map.class.isAssignableFrom(items.getType()) || number.getParameterCount() != 0
+                        || !TextView.class.isAssignableFrom(number.getReturnType())) {
+                    throw new IllegalStateException("Profile count items changed");
+                }
+            } else {
+                String[] names = profile == HostAdaptation.PROFILE_410 ? MODERN_FIELDS : FIELDS;
+                fields = new Field[names.length];
+                for (int i = 0; i < fields.length; i++) {
+                    fields[i] = HostTargets.field(bind.getDeclaringClass(), names[i]);
+                    if (!TextView.class.isAssignableFrom(fields[i].getType())) {
+                        throw new IllegalStateException("Profile statistic view changed: " + names[i]);
+                    }
                 }
             }
-            hook = new ProfileSpoofHook(options, registration, own, root, fields);
+            hook = new ProfileSpoofHook(options, registration, own, root, fields, items, number);
             ProfileSpoofHook installed = hook;
             registration.add(framework, bind, chain -> {
                 Object result = chain.proceed();
@@ -170,8 +189,16 @@ public final class ProfileSpoofHook implements AutoCloseable {
                     observer.addOnPreDrawListener(this);
                 }
                 Map<TextView, String> active = new HashMap<>();
-                for (int i = 0; i < countFields.length; i++) {
-                    TextView view = (TextView) countFields[i].get(target);
+                Map<?, ?> items = countItems == null ? null : (Map<?, ?>) countItems.get(target);
+                for (int i = 0; i < KEYS.length; i++) {
+                    TextView view;
+                    if (countItems != null) {
+                        Object item = items.get(COUNT_IDS_417[i]);
+                        if (item == null) continue;
+                        view = (TextView) numberView.invoke(item);
+                    } else {
+                        view = (TextView) countFields[i].get(target);
+                    }
                     if (view != null) active.put(view, displayCount(current, KEYS[i]));
                 }
                 for (TextView view : new ArrayList<>(originals.keySet())) {

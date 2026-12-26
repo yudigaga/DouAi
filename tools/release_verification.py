@@ -231,8 +231,23 @@ def annotated_methods(text, clean, annotations, pairs, package):
             ancestors.append(current["name"])
             current = current["parent"]
         methods.append({**annotation, "suite": package + "." + "$".join(reversed(ancestors)),
-                        "name": match.group(1).strip("`"), "raw": text[annotation["start"]:method_end]})
+                        "name": match.group(1).strip("`"), "raw": text[annotation["start"]:method_end],
+                        "body": clean[body:method_end]})
     return methods
+
+
+def apk_helpers(text, clean, pairs):
+    """The host suites also read the APK through private Java helper overloads."""
+    helpers = set()
+    if "DOUAI_TEST_APK" in text:
+        for match in re.finditer(r"\bprivate\s+static\s+[\w.,<>\[\] ?]+?\s+(\w+)\s*\(", clean):
+            end = pairs[match.end() - 1] + 1
+            block = re.match(r"\s*(?:throws\s+[\w.,\s]+)?\{", clean[end:])
+            if block:
+                start = end + block.end() - 1
+                if "DOUAI_TEST_APK" in text[start:pairs[start]]:
+                    helpers.add(match.group(1))
+    return helpers
 
 
 def test_inventory(root, require_contracts=True):
@@ -250,6 +265,7 @@ def test_inventory(root, require_contracts=True):
         require(package, f"Missing test package: {path}")
         annotations, pairs = lexical_classes_and_annotations(clean)
         methods = annotated_methods(text, clean, annotations, pairs, package.group(1))
+        helpers = apk_helpers(text, clean, pairs)
         host_setups = {m["suite"] for m in methods if m["kind"] in ("BeforeClass", "Before")
                        and "DOUAI_TEST_APK" in m["raw"]}
         file_suites = set()
@@ -264,7 +280,8 @@ def test_inventory(root, require_contracts=True):
             require(name not in suites[suite], f"Duplicate source test {suite}.{name}")
             suites[suite].append(name)
             raw = method["raw"]
-            dependency = ("host-apk" if suite in host_setups or "DOUAI_TEST_APK" in raw else
+            uses_helper = any(re.search(r"\b" + re.escape(key) + r"\s*\(", method["body"]) for key in helpers)
+            dependency = ("host-apk" if suite in host_setups or "DOUAI_TEST_APK" in raw or uses_helper else
                           "local-smali" if "local host APK evidence" in raw else None)
             if dependency:
                 hosts.setdefault(suite, {})[name] = dependency

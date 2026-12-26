@@ -28,7 +28,10 @@ public final class HostAdaptation {
     public static final Profile PROFILE_413 = new Profile("41.3.0", 410301L, 41309900L,
             "douyin-host-rules-41.3.0.tsv",
             "16887f8407b2a4af039395dc959cf2d2798072e32450d24aa821243e641efd54", Douyin413FeedResources.NAMES);
-    private static final Profile[] PROFILES = {PROFILE_406, PROFILE_408, PROFILE_410, PROFILE_413};
+    public static final Profile PROFILE_417 = new Profile("41.7.0", 410701L, 41709900L,
+            "douyin-host-rules-41.7.0.tsv",
+            "6e26d8544902df9c9e2ef7375803b126eaa65f8395131400f7266eb14ca39262", Douyin417FeedResources.NAMES);
+    private static final Profile[] PROFILES = {PROFILE_406, PROFILE_408, PROFILE_410, PROFILE_413, PROFILE_417};
     private static volatile Profile currentProfile;
 
     public static final class Profile {
@@ -66,6 +69,12 @@ public final class HostAdaptation {
 
     public static Profile currentProfile() { return currentProfile; }
     public static void setCurrentProfile(Profile profile) { currentProfile = profile; }
+
+    public static boolean is413Or417() { return is413Or417(currentProfile); }
+
+    public static boolean is413Or417(Profile profile) {
+        return profile == PROFILE_413 || profile == PROFILE_417;
+    }
 
     public static boolean matchesVersion(String packageName, String versionName, long versionCode) {
         return forVersion(packageName, versionName, versionCode) != null;

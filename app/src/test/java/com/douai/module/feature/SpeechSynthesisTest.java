@@ -37,6 +37,7 @@ import org.robolectric.shadows.ShadowTextToSpeech;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -450,6 +451,42 @@ public final class SpeechSynthesisTest {
         } finally {
             if (request != null) request.close();
             release.countDown(); first.cancel(true); second.cancel(true);
+        }
+    }
+
+    @Test public void fishRandomSynthesisUsesTheCurrentContextsLocalCatalog() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(wav());
+            File local = temporary.newFolder("catalog");
+            Context host = new ContextWrapper(context()) {
+                @Override public Context getApplicationContext() { return this; }
+                @Override public File getNoBackupFilesDir() { return local; }
+            };
+            LocalOptions base = fishSettings(server);
+            String query = VoiceCatalogLabels.queryKey(new SpeechSettings(base));
+            VoiceCatalog.Entry voice = new VoiceCatalog.Entry("cached-id", "Cached");
+            String ref = VoiceCatalogCache.writePage(host, query, "", new VoiceCatalogCache.Page(
+                    List.of(voice), List.of(voice.id), 1, false, true, 1, true, false, 2, ""));
+            LocalOptions options = base.withOverrides(Map.of(
+                    SpeechSettings.RANDOM_MODE, SpeechSettings.RANDOM_CURRENT,
+                    FishSpeechSettings.REFERENCE_ID, "manual-id",
+                    VoiceCatalogLabels.FISH_QUERY_KEY, query, FishSpeechSettings.VOICE_SAMPLE, ref));
+            AtomicInteger calls = new AtomicInteger();
+            AtomicReference<String> failure = new AtomicReference<>();
+            AtomicReference<LocalSpeechSynthesis.Result> result = new AtomicReference<>();
+            try (SpeechSynthesis request = SpeechSynthesis.synthesize(host, "正文", options,
+                    (audio, error) -> { result.set(audio); failure.set(error); calls.incrementAndGet(); })) {
+                await(calls);
+                assertNull(failure.get());
+                assertNotNull(result.get());
+                assertEquals(1, server.getRequestCount());
+                okhttp3.mockwebserver.RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
+                assertNotNull(sent);
+                assertEquals("/v1/tts", sent.getPath());
+                assertEquals(voice.id, new org.json.JSONObject(sent.getBody().readUtf8()).getString("reference_id"));
+                assertEquals("manual-id", options.text(FishSpeechSettings.REFERENCE_ID, ""));
+                Files.delete(result.get().file.toPath());
+            }
         }
     }
 

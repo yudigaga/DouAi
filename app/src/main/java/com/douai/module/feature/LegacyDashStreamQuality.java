@@ -13,7 +13,7 @@ import java.util.function.BooleanSupplier;
 
 import io.github.libxposed.api.XposedInterface;
 
-/** Selects a verified original resolution in the 41.3 legacy DASH selector. */
+/** Selects a verified original resolution in the legacy DASH selector. */
 final class LegacyDashStreamQuality {
     private final Method fallback, sourceId, encrypted, copyright, vr, resolveTier;
     private final List<Method> manifestCandidates;
@@ -21,24 +21,24 @@ final class LegacyDashStreamQuality {
     private final Field tier, width, height, fileId, resolvedTier, resolvedFileId;
     private final ThreadLocal<Selection> selection = new ThreadLocal<>();
 
-    LegacyDashStreamQuality(ClassLoader loader) throws ReflectiveOperationException {
+    LegacyDashStreamQuality(ClassLoader loader, boolean host417) throws ReflectiveOperationException {
         Class<?> model = type(loader, "com.ss.android.ugc.playerkit.simapicommon.model.SimVideoUrlModel");
-        Class<?> dash = type(loader, "X.1TzX");
-        Class<?> first = type(loader, "X.1U0A");
-        Class<?> second = type(loader, "X.1U0B");
-        Class<?> result = type(loader, "X.1TzP");
-        Class<?> resolution = type(loader, "X.1j4a");
-        candidateType = type(loader, "X.1TzV");
+        Class<?> dash = type(loader, host417 ? "X.0HHM" : "X.1TzX");
+        Class<?> first = type(loader, host417 ? "X.0HGq" : "X.1U0A");
+        Class<?> second = type(loader, host417 ? "X.0HGp" : "X.1U0B");
+        Class<?> result = type(loader, host417 ? "X.0HIs" : "X.1TzP");
+        Class<?> resolution = type(loader, host417 ? "X.0HO8" : "X.1j4a");
+        candidateType = type(loader, host417 ? "X.0HGr" : "X.1TzV");
         if (!dash.isInterface() || !dash.isAssignableFrom(first) || !dash.isAssignableFrom(second)
                 || !resolution.isEnum()) throw new NoSuchMethodException("Legacy DASH selection hierarchy changed");
-        fallback = method(type(loader, "X.1TzL"), "LJI", result, true, model, dash, boolean.class);
-        sourceId = method(model, "LJJJJZ", String.class, false);
-        encrypted = method(model, "LJJLIIIJ", boolean.class, false);
-        copyright = method(model, "LJJLIIIIJ", boolean.class, false);
-        vr = method(model, "LJJLIL", boolean.class, false);
+        fallback = method(type(loader, host417 ? "X.0HKo" : "X.1TzL"), "LJI", result, true, model, dash, boolean.class);
+        sourceId = method(model, host417 ? "LJJJJLL" : "LJJJJZ", String.class, false);
+        encrypted = method(model, host417 ? "LJJLI" : "LJJLIIIJ", boolean.class, false);
+        copyright = method(model, host417 ? "LJJL" : "LJJLIIIIJ", boolean.class, false);
+        vr = method(model, host417 ? "LJJLIIIJLLLLLLLZ" : "LJJLIL", boolean.class, false);
         manifestCandidates = List.of(method(first, "LIZLLL", List.class, false, model),
                 method(second, "LIZLLL", List.class, false, model));
-        resolveTier = method(dash, "LIZJ", result, false, resolution);
+        resolveTier = method(dash, host417 ? "LIZIZ" : "LIZJ", result, false, resolution);
         tier = field(candidateType, "LIZ", resolution);
         width = field(candidateType, "LJIIL", int.class);
         height = field(candidateType, "LJIILIIL", int.class);

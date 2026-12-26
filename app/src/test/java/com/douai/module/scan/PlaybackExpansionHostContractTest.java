@@ -13,20 +13,22 @@ import static org.junit.Assume.assumeTrue;
 
 /** Original-APK contracts for the new controls; simulated Hook calls are separate tests. */
 public class PlaybackExpansionHostContractTest {
-    @Test public void douyin413ReportsPlaybackEventsFromItsFeedDispatcher() throws Exception {
+    @Test public void supportedHostsReportPlaybackEventsFromTheFeedDispatcher() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
         File apk = new File(path);
-        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
         String prefix = "Lcom/ss/android/ugc/aweme/";
         String string = "Ljava/lang/String;";
         String dispatcher = prefix + "feed/controller/refactor/impl_pm/PMPlayListenerDispatcherV2;";
         String panel = prefix + "feed/panel/BaseListFragmentPanel;";
         String manager = prefix + "video/IPlayerManager;";
         String info = prefix + "video/IPlayerInfoProvider;";
-        String owner = "LX/17tq;";
-        String modern = "LX/1UL7;";
-        String legacy = "LX/1UL6;";
+        String owner = host417 ? "LX/1W3U;" : "LX/17tq;";
+        String modern = host417 ? "LX/0I9D;" : "LX/1UL7;";
+        String legacy = host417 ? "LX/0I9E;" : "LX/1UL6;";
         Set<String> wanted = new HashSet<>(List.of(dispatcher, panel, manager, info, owner, modern, legacy));
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile zip = new ZipFile(apk)) {
@@ -49,7 +51,7 @@ public class PlaybackExpansionHostContractTest {
         PlaybackReadingHostContractTest.method(types, dispatcher, "onPausePlay", "V", string);
         PlaybackReadingHostContractTest.method(types, dispatcher, "onPlaying", "V", string);
         PlaybackReadingHostContractTest.method(types, dispatcher, "onPlayCompleted", "V", string);
-        PlaybackReadingHostContractTest.method(types, manager, "LJJIZ", "V");
+        PlaybackReadingHostContractTest.method(types, manager, host417 ? "LJLJL" : "LJJIZ", "V");
         PlaybackReadingHostContractTest.method(types, info, "isPlaying", "Z");
     }
 

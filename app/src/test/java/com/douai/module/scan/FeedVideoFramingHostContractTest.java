@@ -20,62 +20,68 @@ import static org.junit.Assume.assumeTrue;
 import static org.junit.Assert.*;
 
 public final class FeedVideoFramingHostContractTest {
-    @Test public void host413HasDistinctNativeBlackSpacesAndSelectedVideoRenderer() throws Exception {
+    @Test public void supportedHostsHaveDistinctNativeBlackSpacesAndSelectedVideoRenderer() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
-        assumeTrue(HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(new File(path));
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
         String feed = "Lcom/ss/android/ugc/aweme/feed/";
         String view = "Landroid/view/View;";
         String panel = feed + "panel/BaseListFragmentPanel;";
         String bottom = feed + "ui/bottom/BottomSpace;";
         String player = feed + "adapter/IFeedPlayerView;";
         try (ZipFile apk = new ZipFile(path)) {
-            Method spaces = method(type(apk, 30, panel), "LLLJL");
+            Method spaces = method(type(apk, host417 ? 33 : 30, panel), host417 ? "LLLLII" : "LLLJL");
             assertEquals("V", spaces.getReturnType());
             assertTrue(spaces.getParameterTypes().isEmpty());
             assertTrue(fieldAccess(spaces, panel, "i", view, "IGET_OBJECT"));
             assertTrue(fieldAccess(spaces, panel, "j", bottom, "IGET_OBJECT"));
             assertTrue(calls(spaces, view, "setVisibility"));
             assertTrue(calls(spaces, bottom, "LIZIZ"));
-            ClassDef bottomSpace = type(apk, 19, bottom);
+            ClassDef bottomSpace = type(apk, host417 ? 23 : 19, bottom);
             Method visibility = method(bottomSpace, "LIZIZ");
             assertEquals(java.util.List.of("I", "Ljava/lang/String;"), visibility.getParameterTypes());
             assertEquals("V", visibility.getReturnType());
             assertTrue(calls(visibility, view, "setVisibility"));
             assertTrue(calls(method(bottomSpace, "setVisibility"), bottom, "LIZIZ"));
 
-            ClassDef holder = type(apk, 30, feed + "adapter/VideoViewHolder;");
+            ClassDef holder = type(apk, host417 ? 33 : 30, feed + "adapter/VideoViewHolder;");
             var params = java.util.stream.StreamSupport.stream(holder.getFields().spliterator(), false)
-                    .filter(field -> field.getName().equals("A2")).findFirst().orElseThrow();
+                    .filter(field -> field.getName().equals(host417 ? "M2" : "A2")).findFirst().orElseThrow();
             assertEquals(feed + "model/VideoItemParams;", params.getType());
             assertEquals(player, method(holder, "getFeedPlayerView").getReturnType());
-            Method renderer = method(type(apk, 24, feed + "ui/FeedVideoPlayerView;"), "getVideoView");
+            Method renderer = method(type(apk, host417 ? 10 : 24, feed + "ui/FeedVideoPlayerView;"), "getVideoView");
             assertEquals(view, renderer.getReturnType());
-            assertTrue(calls(renderer, "LX/0umc;", "getView"));
-            Method state = method(type(apk, 46, "LX/1agb;"), "LJJIJIIJIL");
+            assertTrue(calls(renderer, host417 ? "LX/0Hnh;" : "LX/0umc;", "getView"));
+            Method state = host417 ? method(type(apk, 51, "LX/1gZX;"), "LJJIJIL")
+                    : method(type(apk, 46, "LX/1agb;"), "LJJIJIIJIL");
             assertEquals(java.util.List.of("Ljava/lang/String;", "Z"), state.getParameterTypes());
             assertEquals("V", state.getReturnType());
         }
     }
 
-    @Test public void host413MapsTheHolderSurfaceToTheVideoEnginesChildSurface() throws Exception {
+    @Test public void supportedHostsMapTheHolderSurfaceToTheVideoEnginesChildSurface() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
-        assumeTrue(HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_413);
-        String renderer = "LX/1UGX;";
-        String view = "LX/1UHI;";
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(new File(path));
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        String renderer = host417 ? "LX/0HEh;" : "LX/1UGX;";
+        String view = host417 ? "LX/0HlI;" : "LX/1UHI;";
         String surface = "Landroid/view/Surface;";
         String holder = "Landroid/view/SurfaceHolder;";
         String control = "Landroid/view/SurfaceControl;";
         String transaction = "Landroid/view/SurfaceControl$Transaction;";
-        String registry = "LX/1U7Q;";
+        String registry = host417 ? "LX/0HDA;" : "LX/1U7Q;";
         String map = "Ljava/util/concurrent/ConcurrentHashMap;";
         String weakReference = "Ljava/lang/ref/WeakReference;";
         String container = "Lcom/ss/android/ugc/aweme/player/sdk/util/SurfaceControlContainer;";
         String engine = "Lcom/ss/android/ugc/aweme/player/sdk/impl/MTTVideoEngine;";
-        String nativeSurfaceInfo = "LX/1U7e;";
+        String nativeSurfaceInfo = host417 ? "LX/0HCu;" : "LX/1U7e;";
+        String childGetter = host417 ? "LIZJ" : "LIZLLL";
         try (ZipFile apk = new ZipFile(path)) {
-            DexBackedDexFile playerDex = dex(apk, 42);
+            DexBackedDexFile playerDex = dex(apk, host417 ? 10 : 42);
             ClassDef outerRenderer = type(playerDex, renderer);
             Method outerSurface = method(outerRenderer, "getSurface");
             assertEquals(surface, outerSurface.getReturnType());
@@ -84,7 +90,7 @@ public final class FeedVideoFramingHostContractTest {
             assertTrue(fieldAccess(outerSurface, renderer, "a", view, "IGET_OBJECT"));
             assertTrue(calls(outerSurface, "Lcom/GlobalProxyLancet;", "LJLIL"));
             assertTrue(calls(outerSurface, holder, "getSurface"));
-            Method recordOuter = method(type(playerDex, "LX/1U7f;"), "LIZ");
+            Method recordOuter = method(type(playerDex, host417 ? "LX/0HDK;" : "LX/1U7f;"), "LIZ");
             assertEquals(List.of(holder), recordOuter.getParameterTypes());
             assertTrue(calls(recordOuter, holder, "getSurface"));
             assertTrue(calls(recordOuter, "Landroid/view/SurfaceView;", "getSurfaceControl"));
@@ -107,7 +113,7 @@ public final class FeedVideoFramingHostContractTest {
             assertTrue(fieldAccess(resolve, registry, "LJFF", map, "SGET_OBJECT"));
             assertTrue(calls(resolve, map, "get"));
             assertTrue(calls(resolve, "Ljava/lang/ref/Reference;", "get"));
-            assertTrue(calls(resolve, container, "LIZLLL"));
+            assertTrue(calls(resolve, container, childGetter));
 
             ClassDef child = type(playerDex, container);
             assertFalse(AccessFlags.STATIC.isSet(field(child, "mSurface", surface).getAccessFlags()));
@@ -117,7 +123,7 @@ public final class FeedVideoFramingHostContractTest {
                 assertFalse(AccessFlags.STATIC.isSet(access));
                 assertTrue(AccessFlags.VOLATILE.isSet(access));
             }
-            Method childSurface = method(child, "LIZLLL");
+            Method childSurface = method(child, childGetter);
             assertEquals(surface, childSurface.getReturnType());
             assertTrue(fieldAccess(childSurface, container, "mSurface", surface, "IGET_OBJECT"));
             assertTrue(fieldAccess(childSurface, container, "LIZIZ", control, "IGET_OBJECT"));
@@ -130,12 +136,12 @@ public final class FeedVideoFramingHostContractTest {
             Method bind = method(type(playerDex, engine), "setSurfaceHolder");
             assertEquals(List.of(holder), bind.getParameterTypes());
             assertTrue(calls(bind, holder, "getSurface"));
-            assertTrue(fieldAccess(bind, engine, "G", container, "IGET_OBJECT"));
+            assertTrue(fieldAccess(bind, engine, host417 ? "H" : "G", container, "IGET_OBJECT"));
             assertTrue(calls(bind, registry, "LJ"));
             assertTrue(fieldAccess(bind, nativeSurfaceInfo, "LIZ", control, "IGET_OBJECT"));
             assertTrue(fieldAccess(bind, container, "LIZ", control, "IPUT_OBJECT"));
             assertTrue(calls(bind, registry, "LIZIZ"));
-            assertTrue(calls(bind, container, "LIZLLL"));
+            assertTrue(calls(bind, container, childGetter));
             assertTrue(calls(bind, "Lcom/ss/ttvideoengine/TTVideoEngine;", "setSurface"));
         }
     }
@@ -203,10 +209,12 @@ public final class FeedVideoFramingHostContractTest {
         }
     }
 
-    @Test public void host413BuildsSeparateNativeColourBandsInItsDedicatedOverlay() throws Exception {
+    @Test public void supportedHostsBuildSeparateNativeColourBandsInTheDedicatedOverlay() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
-        assumeTrue(HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(new File(path));
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
         String feed = "Lcom/ss/android/ugc/aweme/feed/";
         String view = "Landroid/view/View;";
         String group = "Landroid/view/ViewGroup;";
@@ -214,17 +222,19 @@ public final class FeedVideoFramingHostContractTest {
         String presenter = feed + "quick/presenter/FeedFreeSpaceColouringPresenter;";
         String colouring = feed + "ui/colouring/VerticalVideoColouring;";
         try (ZipFile apk = new ZipFile(path)) {
-            Method overlay = method(type(apk, 23, "LX/055J;"), "LIZ");
+            int container = host417 ? 0x7f0a3eb9 : 0x7f0a3eed;
+            Method overlay = method(type(apk, host417 ? 2 : 23, host417 ? "LX/04ig;" : "LX/055J;"), "LIZ");
             assertTrue(creates(overlay, "Lcom/ss/android/ugc/aweme/view/MeasureOnceCheckDrawChildRelativeLayout;"));
-            assertTrue(literal(overlay, 0x7f0a3f3c));
-            assertTrue(literal(overlay, 0x7f0a3eed));
-            Method inflate = method(type(apk, 23, "LY/AgS546S0000000_2;"), "inflate$6");
+            assertTrue(literal(overlay, host417 ? 0x7f0a3f07 : 0x7f0a3f3c));
+            assertTrue(literal(overlay, container));
+            Method inflate = method(type(apk, host417 ? 2 : 23, host417 ? "LY/AgS563S0000000_1;" : "LY/AgS546S0000000_2;"), "inflate$6");
             assertTrue(creates(inflate, "Landroid/widget/FrameLayout;"));
-            assertTrue(literal(inflate, 0x7f0a3eed));
-            Method bind = method(type(apk, 30, feed + "quick/uimodule/FeedRootModule;"), "LJIIIZ");
-            assertTrue(literal(bind, 0x7f0a3eed));
+            assertTrue(literal(inflate, container));
+            Method bind = method(type(apk, host417 ? 33 : 30, feed + "quick/uimodule/FeedRootModule;"),
+                    host417 ? "LJIIIIZZ" : "LJIIIZ");
+            assertTrue(literal(bind, container));
             assertTrue(fieldAccess(bind, presenter, "coverContainer", group, "IPUT_OBJECT"));
-            ClassDef painter = type(apk, 21, colouring);
+            ClassDef painter = type(apk, host417 ? 5 : 21, colouring);
             for (String[] edge : new String[][]{{"LIZLLL", "getTop"}, {"LIZJ", "getBottom"}}) {
                 Method paint = method(painter, edge[0]);
                 assertTrue(calls(paint, view, edge[1]));
@@ -235,10 +245,12 @@ public final class FeedVideoFramingHostContractTest {
         }
     }
 
-    @Test public void host413LandscapeColourUsesTheDedicatedBackgroundImageInTheCardRoot() throws Exception {
+    @Test public void landscapeColourUsesTheDedicatedBackgroundImageInTheCardRoot() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
-        assumeTrue(HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(new File(path));
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
         String feed = "Lcom/ss/android/ugc/aweme/feed/";
         String image = "Landroid/widget/ImageView;";
         String view = "Landroid/view/View;";
@@ -246,50 +258,58 @@ public final class FeedVideoFramingHostContractTest {
         String basePlayer = feed + "ui/BaseFeedPlayerView;";
         String player = feed + "ui/FeedVideoPlayerView;";
         String presenter = feed + "quick/presenter/FeedFreeSpaceColouringPresenter;";
-        String horizontal = "LX/0q3X;";
+        String horizontal = host417 ? "LX/0vUq;" : "LX/0q3X;";
+        String rendererInterface = host417 ? "LX/0Hnh;" : "LX/0umc;";
+        String texture = host417 ? "LX/0HEr;" : "LX/0umh;";
+        String surface = host417 ? "LX/0HEh;" : "LX/1UGX;";
+        int playerDex = host417 ? 10 : 24;
+        int backgroundId = host417 ? 0x7f0a3ec9 : 0x7f0a3efe;
         try (ZipFile apk = new ZipFile(path)) {
-            Method root = method(type(apk, 23, "LX/056X;"), "LIZ");
+            Method root = method(type(apk, host417 ? 2 : 23, host417 ? "LX/04jH;" : "LX/056X;"), "LIZ");
             assertTrue(creates(root, "Lcom/ss/android/ugc/aweme/ad/feed/VideoViewHolderRootView;"));
-            assertTrue(literal(root, 0x7f0ad2c7));
-            assertTrue(literal(root, 0x7f0a3efe));
-            assertTrue(literal(root, 0x52));
+            assertTrue(literal(root, host417 ? 0x7f0ad1e5 : 0x7f0ad2c7));
+            assertTrue(literal(root, backgroundId));
+            assertTrue(literal(root, host417 ? 0x56 : 0x52));
             assertTrue(calls(root, group, "addView"));
-            assertFalse(literal(root, 0x7f0a3eed));
+            assertFalse(literal(root, host417 ? 0x7f0a3eb9 : 0x7f0a3eed));
 
-            Method inflate = method(type(apk, 23, "LY/AgS546S0000000_2;"), "inflate$0");
-            assertTrue(literal(inflate, 0x7f0a3efe));
+            Method inflate = method(type(apk, host417 ? 2 : 23, host417 ? "LY/AgS563S0000000_1;" : "LY/AgS546S0000000_2;"),
+                    host417 ? "inflate$1" : "inflate$0");
+            assertTrue(literal(inflate, backgroundId));
             assertTrue(creates(inflate, "Landroidx/appcompat/widget/AppCompatImageView;"));
             assertTrue(fieldAccess(inflate, "Landroid/widget/ImageView$ScaleType;", "CENTER_CROP",
                     "Landroid/widget/ImageView$ScaleType;", "SGET_OBJECT"));
             assertTrue(calls(inflate, image, "setScaleType"));
 
-            ClassDef nativePresenter = type(apk, 21, presenter);
+            ClassDef nativePresenter = type(apk, host417 ? 33 : 21, presenter);
             Method bind = method(nativePresenter, "onBindSafe");
             assertTrue(calls(bind, basePlayer, "LJII"));
-            assertTrue(literal(bind, 0x7f0a3efe));
+            assertTrue(literal(bind, backgroundId));
             assertTrue(fieldAccess(bind, presenter, "bgContainer", image, "IPUT_OBJECT"));
-            Method selectPainter = method(nativePresenter, "LLLJ");
+            Method selectPainter = method(nativePresenter, host417 ? "LLLL" : "LLLJ");
             assertTrue(fieldAccess(selectPainter, presenter, "bgContainer", image, "IGET_OBJECT"));
             assertTrue(creates(selectPainter, feed + "ui/colouring/HorizontalVideoLocalColouring;"));
-            assertTrue(creates(selectPainter, "LX/0q3Y;"));
-            Method paint = method(type(apk, 21, horizontal), "LJ");
+            assertTrue(creates(selectPainter, host417 ? "LX/0vUo;" : "LX/0q3Y;"));
+            Method paint = method(type(apk, host417 ? 30 : 21, horizontal), "LJ");
             assertTrue(fieldAccess(paint, horizontal, "d", image, "IGET_OBJECT"));
             assertTrue(calls(paint, view, "setBackgroundColor"));
-            Method colorCallback = method(type(apk, 21, "Lkotlin/jvm/internal/ALambdaS1820S0200000_27;"), "invoke");
+            Method colorCallback = host417
+                    ? method(type(apk, 30, "Lkotlin/jvm/internal/ALambdaS1830S0200000_29;"), "invoke$1")
+                    : method(type(apk, 21, "Lkotlin/jvm/internal/ALambdaS1820S0200000_27;"), "invoke");
             assertTrue(calls(colorCallback, horizontal, "LJ"));
 
-            ClassDef nativePlayer = type(apk, 24, player);
+            ClassDef nativePlayer = type(apk, playerDex, player);
             assertEquals(basePlayer, nativePlayer.getSuperclass());
             Method preferredBackground = method(nativePlayer, "LJII");
             assertEquals(image, preferredBackground.getReturnType());
-            assertTrue(calls(preferredBackground, "LX/0umc;", "LJJII"));
-            assertTrue(literal(method(nativePlayer, "LJIIJ"), 0x7f0a3efe));
-            ClassDef wrapper = type(apk, 24, "LX/0umf;");
-            assertTrue(calls(method(wrapper, "LJJII"), "LX/0umc;", "LJJII"));
-            Method choose = method(wrapper, "LJIILJJIL");
-            assertTrue(creates(choose, "LX/0umh;"));
-            assertTrue(creates(choose, "LX/1UGX;"));
-            for (ClassDef renderer : java.util.List.of(type(apk, 24, "LX/0umh;"), type(apk, 42, "LX/1UGX;"))) {
+            assertTrue(calls(preferredBackground, rendererInterface, "LJJII"));
+            assertTrue(literal(method(nativePlayer, "LJIIJ"), backgroundId));
+            ClassDef wrapper = type(apk, playerDex, host417 ? "LX/0Hng;" : "LX/0umf;");
+            assertTrue(calls(method(wrapper, "LJJII"), rendererInterface, "LJJII"));
+            Method choose = method(wrapper, host417 ? "LJIILIIL" : "LJIILJJIL");
+            assertTrue(creates(choose, texture));
+            assertTrue(creates(choose, surface));
+            for (ClassDef renderer : java.util.List.of(type(apk, playerDex, texture), type(apk, host417 ? 10 : 42, surface))) {
                 Method background = method(renderer, "LJJII");
                 assertEquals(image, background.getReturnType());
                 assertEquals(2, java.util.stream.StreamSupport.stream(

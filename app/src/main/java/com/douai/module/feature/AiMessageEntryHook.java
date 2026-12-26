@@ -350,7 +350,7 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
     }
 
     static final class InlineContacts {
-        // 41.3 RipsSessionListAdapter inflates this layout for NewRipsSessionViewHolder.
+        // RipsSessionListAdapter inflates this layout for NewRipsSessionViewHolder.
         private static final int NATIVE_ROW_LAYOUT = 0x7f0d1b3e;
         private static final int NATIVE_ROW_ID = 0x7f0aa6fa;
         private static final int NATIVE_ROW_AVATAR = 0x7f0a10e4;
@@ -454,7 +454,7 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
             Activity activity = (Activity) wrapper.getContext();
             minimumListRowHeight = dp(activity, 64);
             rowsHeight = dp(activity, 64 * models.size());
-            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+            if (HostAdaptation.is413Or417()) {
                 bindNativeRows(activity, models, open);
             } else bindLocalRows(activity, models, open);
             resize();
@@ -513,6 +513,7 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
 
         @SuppressLint("ResourceType") // Resource IDs belong to the verified host APK.
         private void bindNativeRows(Activity activity, List<AiModelConfig> models, Consumer<String> open) {
+            int layout = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? 0x7f0d1b14 : NATIVE_ROW_LAYOUT;
             int localHeight = minimumListRowHeight;
             int height = 0, largestRow = 0, nativeCount = 0;
             for (AiModelConfig model : models) {
@@ -520,7 +521,7 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
                 String stage = "inflate";
                 int rowHeight = localHeight;
                 try {
-                    row = LayoutInflater.from(activity).inflate(NATIVE_ROW_LAYOUT, rows, false);
+                    row = LayoutInflater.from(activity).inflate(layout, rows, false);
                     stage = "row_height";
                     ViewGroup.LayoutParams params = row.getLayoutParams();
                     if (params == null || params.height <= 0) {
@@ -548,15 +549,16 @@ public final class AiMessageEntryHook implements Application.ActivityLifecycleCa
         }
 
         static void bindNativeRow(View row, AiModelConfig model, Consumer<String> open) throws ReflectiveOperationException {
+            boolean host417 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417;
             View title = row.findViewById(NATIVE_ROW_TITLE);
             View hint = row.findViewById(NATIVE_ROW_HINT);
-            View avatar = row.findViewById(NATIVE_ROW_AVATAR);
-            if (row.getId() != NATIVE_ROW_ID || !(avatar instanceof ImageView)) {
+            View avatar = row.findViewById(host417 ? 0x7f0a10f3 : NATIVE_ROW_AVATAR);
+            if (row.getId() != (host417 ? 0x7f0aa683 : NATIVE_ROW_ID) || !(avatar instanceof ImageView)) {
                 throw new IllegalStateException("Unexpected native conversation row controls");
             }
             // The host holder initializes this BoringLayout label from an IM session timestamp.
             // Local AI rows have no IM session and must leave the label out of measurement.
-            View timestamp = row.findViewById(NATIVE_ROW_TIMESTAMP);
+            View timestamp = row.findViewById(host417 ? 0x7f0ab77b : NATIVE_ROW_TIMESTAMP);
             if (timestamp != null) timestamp.setVisibility(View.GONE);
             setNativeRowText(title, model.messageContactDisplayName());
             setNativeRowText(hint, modelCaption(model));

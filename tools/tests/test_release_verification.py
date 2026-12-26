@@ -378,6 +378,20 @@ class ReleaseGateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.VerificationError, "Required host-contract suite"):
             gate.test_inventory(self.root)
 
+    def test_inventory_tracks_apk_helpers_without_marking_unrelated_methods(self):
+        test_root = self.root / "app/src/test/java/example"
+        self.write(test_root / "ExampleHostContractTest.java", '''package example;
+            class ExampleHostContractTest {
+              @Test public void readsHost() { readDex(); }
+              @Test public void readsFirstDex() { readDex(1); }
+              @Test public void localOnly() { String name = "readDex()"; }
+              private static String readDex() { return readDex(0); }
+              private static String readDex(int index) { return System.getenv("DOUAI_TEST_APK"); }
+            }''')
+        result = gate.test_inventory(self.root, require_contracts=False)
+        self.assertEqual({"readsHost": "host-apk", "readsFirstDex": "host-apk"},
+                         result["hostContracts"]["example.ExampleHostContractTest"])
+
     def test_nested_java_and_kotlin_suites_match_complete_gradle_report_fixture(self):
         fixture = Path(__file__).parent / "fixtures/nested"
         inventory = gate.test_inventory(fixture, require_contracts=False)

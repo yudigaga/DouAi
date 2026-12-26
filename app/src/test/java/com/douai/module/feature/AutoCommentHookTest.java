@@ -1429,15 +1429,16 @@ public final class AutoCommentHookTest {
         assertFalse(audio.exists());
     }
 
-    @Test public void longAiVoiceCommentKeepsFullJsonContentAndPublishesOnlyAudio() throws Throwable {
-        String prose = "作品细节值得认真欣赏。".repeat(120) + "\n\uD83D\uDC4D";
+    @Test public void longAiVoiceCommentKeepsEverySentenceAndStoresTheOriginalReply() throws Throwable {
+        String first = "作品细节值得认真欣赏。".repeat(120);
+        String prose = first + "👍\n最后一段也要保留！✨";
         String output = new JSONObject().put("comment", prose).toString();
         assertTrue(prose.length() > 1000);
         assertTrue(output.length() <= 4000);
         java.io.File audio = voiceFile();
         long duration = 120_001;
         useVoicePreparer((context, text, options, maximum, valid) -> {
-            assertEquals(prose, text);
+            assertEquals(first + "\n最后一段也要保留！", text);
             assertEquals(Long.MAX_VALUE, maximum);
             assertTrue(valid.getAsBoolean());
             return new SpeechPreparation.Audio(audio, duration);
@@ -1445,12 +1446,17 @@ public final class AutoCommentHookTest {
         try (MockWebServer server = new MockWebServer()) {
             server.enqueue(modelResponse(output));
             Map<String, Object> values = aiOptions(server, false);
+            values.remove("comment_prompt");
             values.put(LocalOptions.COMMENT_VOICE, true);
             setOptions(new LocalOptions(values));
             generate(); flushDispatch();
             assertEquals(1, server.getRequestCount());
+            RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(request);
+            assertTrue(request.getBody().readUtf8().contains("根据当前作品自然地写一条评论。"));
             assertEquals(1, Request.attempts);
             assertVoiceModel(Request.models.get(0), audio, duration);
+            assertEquals(prose, entry("work").output);
             assertEquals("sent", entry("work").status);
             assertFalse(audio.exists());
         }
@@ -1506,7 +1512,7 @@ public final class AutoCommentHookTest {
             throw new IllegalStateException("voice unavailable");
         });
         try (MockWebServer server = new MockWebServer()) {
-            server.enqueue(modelResponse("{\"comment\":\"同一份作品评论\"}"));
+            server.enqueue(modelResponse("{\"comment\":\"同一份作品评论👍\"}"));
             Map<String, Object> values = aiOptions(server, false);
             values.put(LocalOptions.COMMENT_VOICE, true);
             setOptions(new LocalOptions(values));
@@ -1520,7 +1526,8 @@ public final class AutoCommentHookTest {
             assertEquals(Arrays.asList("同一份作品评论", "同一份作品评论", "同一份作品评论"), synthesized);
             assertEquals(1, server.getRequestCount());
             assertEquals(1, Request.attempts);
-            assertEquals("同一份作品评论", Request.models.get(0).a);
+            assertEquals("同一份作品评论👍", Request.models.get(0).a);
+            assertEquals("同一份作品评论👍", entry("work").output);
             assertNull(Request.models.get(0).A);
             assertEquals("sent", entry("work").status);
             assertEquals("text", entry("work").deliveryMode);
@@ -1636,6 +1643,25 @@ public final class AutoCommentHookTest {
             assertEquals(1, server.getRequestCount());
             assertEquals(0, Request.attempts);
             assertEquals("", entry("work").output);
+        }
+    }
+
+    @Test public void emojiOnlyAiCommentSkipsSynthesisAndTextFallback() throws Throwable {
+        int[] preparations = {0};
+        useVoicePreparer((context, text, options, maximum, valid) -> {
+            preparations[0]++;
+            throw new IllegalStateException("No spoken words");
+        });
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(modelResponse("{\"comment\":\"👍🏽🎉\"}"));
+            Map<String, Object> values = aiOptions(server, false);
+            values.put(LocalOptions.COMMENT_VOICE, true);
+            setOptions(new LocalOptions(values));
+            generate(); flushDispatch();
+            advanceSeconds(1); advanceSeconds(2); advanceSeconds(10);
+            assertEquals(1, server.getRequestCount());
+            assertEquals(0, preparations[0]);
+            assertEquals(0, Request.attempts);
         }
     }
 

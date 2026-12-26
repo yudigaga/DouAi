@@ -24,7 +24,6 @@ import java.util.function.Consumer;
 /** Retains an independently verified native cover for a bounded renderer handoff. */
 final class FeedFramingCover implements AutoCloseable {
     private static final int COVER_ID = 0x7f0a257b;
-    private static final int CARD_ID = 0x7f0ad2c7;
     private static final long MAX_HOLD_MS = 1_000;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final BehaviorHookGroup hooks;
@@ -61,13 +60,13 @@ final class FeedFramingCover implements AutoCloseable {
 
     static FeedFramingCover install(XposedInterface api, ClassLoader loader, Consumer<View> requestPredraw,
                                     Consumer<String> log) throws ReflectiveOperationException {
-        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) {
-            throw new IllegalStateException("Feed cover handoff requires a verified 41.3 host");
+        if (!HostAdaptation.is413Or417()) {
+            throw new IllegalStateException("Feed cover handoff requires a verified host");
         }
         String presenterName = "com.ss.android.ugc.aweme.feed.quick.presenter.FeedCoverPresenter";
         Class<?> presenter = load(loader, presenterName);
         Class<?> observer = load(loader, presenterName + "$observeVM$5");
-        Class<?> listener = load(loader, "X.16CC");
+        Class<?> listener = load(loader, HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? "X.10wE" : "X.16CC");
         Class<?> rendererCover = load(loader, "com.ss.android.ugc.aweme.feed.widget.CoverImageView");
         Class<?> model = load(loader, "com.ss.android.ugc.aweme.kiwi.model.QModel");
         Class<?> imageRequest = load(loader, "com.bytedance.lighten.core.LightenImageRequestBuilder");
@@ -123,7 +122,7 @@ final class FeedFramingCover implements AutoCloseable {
     void sync(View card, View render, Object params, Object work, Object dispatcher,
               boolean rendererTransformOwned, Alignment alignment, BooleanSupplier stillCurrent) {
         if (!onMain()) return;
-        if (card == null || render == null || card.getId() != CARD_ID || params == null
+        if (card == null || render == null || card.getId() != FeedVideoFraming.ordinaryCardId() || params == null
                 || dispatcher == null || work == null || !safe(stillCurrent)) {
             release();
             alignment.restore();
@@ -163,7 +162,7 @@ final class FeedFramingCover implements AutoCloseable {
     @android.annotation.SuppressLint("ResourceType") // Adjacent previews use the same checked native cover.
     boolean alignPreview(View card, View render, Object params, Object work,
                          boolean rendererTransformOwned, Alignment alignment) {
-        if (!onMain() || card == null || render == null || card.getId() != CARD_ID) return false;
+        if (!onMain() || card == null || render == null || card.getId() != FeedVideoFraming.ordinaryCardId()) return false;
         View cover = card.findViewById(COVER_ID);
         Load load = cover instanceof ImageView image ? loads.get(image) : null;
         if (!usable(card, render, params, work, load)) {
@@ -242,7 +241,7 @@ final class FeedFramingCover implements AutoCloseable {
 
     @android.annotation.SuppressLint("ResourceType") // Exact original card and presenter-owned image.
     GlassPoster glassPoster(View card, View render, Object params, Object work) {
-        if (closed || !onMain() || card == null || render == null || card.getId() != CARD_ID
+        if (closed || !onMain() || card == null || render == null || card.getId() != FeedVideoFraming.ordinaryCardId()
                 || !(card.findViewById(COVER_ID) instanceof ImageView image)) return null;
         Load load = loads.get(image);
         if (load == null || !load.completed || load.params.get() != params || load.work.get() != work

@@ -11,7 +11,10 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.inspector.WindowInspector;
 import android.widget.FrameLayout;
+import java.util.List;
 import java.util.function.Consumer;
 
 /** A single decor-attached ring, with a saved free position and isolated touch handling. */
@@ -79,6 +82,17 @@ public final class CommentRingOverlay {
             held = true;
             ring.setPressed(false);
         };
+        ring.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                view.postDelayed(maintenance, 1000);
+            }
+
+            @Override public void onViewDetachedFromWindow(View view) {
+                // Dismissal can detach the dialog before the next refresh can reach its handler.
+                view.removeCallbacks(hold);
+                view.removeCallbacks(maintenance);
+            }
+        });
         touchSlop = ViewConfiguration.get(application).getScaledTouchSlop();
         normalizedX = normalized(preferences.getFloat(positionX, 0));
         normalizedY = normalized(preferences.getFloat(positionY, reply ? .48f : .35f));
@@ -86,10 +100,15 @@ public final class CommentRingOverlay {
 
     void avoid(CommentRingOverlay other) { peer = other; }
 
-    @android.annotation.SuppressLint("ClickableViewAccessibility") // touch() calls performClick after excluding drag and hold.
     public void show(Activity activity, int queueCount, int retriesLeft, String phase, float progress) {
+        show(activity, queueCount, retriesLeft, phase, progress, false);
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility") // touch() calls performClick after excluding drag and hold.
+    void show(Activity activity, int queueCount, int retriesLeft, String phase, float progress, boolean commentReply) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed() || activity.getWindow() == null) return;
         View decor = activity.getWindow().getDecorView();
+        if (commentReply) decor = commentWindow(decor);
         if (!(decor instanceof ViewGroup)) return;
         // The host can remove or reparent our View without changing its Activity/decor.
         if (parent != decor || ring.getParent() != decor) {
@@ -111,19 +130,47 @@ public final class CommentRingOverlay {
             diagnostic("attach", activity);
             lastShift = SystemClock.uptimeMillis();
             wake(false);
-            ring.postDelayed(maintenance, 1000);
         }
         boolean changed = ring.getQueueCount() != Math.max(0, queueCount) || !ring.getPhase().equals(phase);
         ring.setState(queueCount, retriesLeft, phase, progress);
-        if (changed) wake(false);
+        if (changed || commentReply && ring.getAlpha() <= 0) wake(false);
         applyPosition();
         ring.setVisibility(View.VISIBLE);
+        if (commentReply) {
+            // bringToFront only settles drawing order among children with equal Z.
+            float front = ring.getElevation();
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View child = parent.getChildAt(i);
+                if (!(child instanceof CommentRingView) && child.getVisibility() == View.VISIBLE) {
+                    front = Math.max(front, child.getZ());
+                }
+            }
+            ring.setTranslationZ(front - ring.getElevation());
+        } else if (ring.getTranslationZ() != 0) ring.setTranslationZ(0);
         ring.bringToFront();
     }
 
+    boolean hasExpectedParent() { return parent != null && ring.getParent() == parent; }
+
+    private static View commentWindow(View decor) {
+        // A full-screen comment dialog has its own decor but shares the resumed Activity's token.
+        if (Build.VERSION.SDK_INT < 29 || decor.hasWindowFocus()
+                || !(decor.getLayoutParams() instanceof WindowManager.LayoutParams owner) || owner.token == null) return decor;
+        List<View> windows = WindowInspector.getGlobalWindowViews();
+        for (int i = windows.size() - 1; i >= 0; i--) {
+            View view = windows.get(i);
+            if (view == decor || !(view instanceof FrameLayout)
+                    || !(view.getLayoutParams() instanceof WindowManager.LayoutParams params)
+                    || params.token != owner.token || params.type != WindowManager.LayoutParams.TYPE_APPLICATION
+                    || (params.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) != 0
+                    || !view.isAttachedToWindow() || !view.isShown() || view.getAlpha() <= 0) continue;
+            if ((params.width == ViewGroup.LayoutParams.MATCH_PARENT || view.getWidth() >= decor.getWidth())
+                    && (params.height == ViewGroup.LayoutParams.MATCH_PARENT || view.getHeight() >= decor.getHeight())) return view;
+        }
+        return decor;
+    }
+
     public void detach() {
-        ring.removeCallbacks(hold);
-        ring.removeCallbacks(maintenance);
         shiftStep = 0;
         shiftX = shiftY = 0;
         ring.setAlpha(1);

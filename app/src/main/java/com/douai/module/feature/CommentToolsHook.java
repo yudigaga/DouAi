@@ -124,7 +124,7 @@ public final class CommentToolsHook implements AutoCloseable {
                     .intercept(hook::afterBind);
             if (handle == null) throw new IllegalStateException("Framework returned an empty hook handle");
             hook.handles.add(handle);
-            if (profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413) {
+            if (profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile)) {
                 try {
                     hook.installVisiblePanel(framework, bind.getParameterTypes()[0], profile);
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
@@ -192,7 +192,8 @@ public final class CommentToolsHook implements AutoCloseable {
 
     @android.annotation.SuppressLint("ResourceType") // The action list is owned by the host APK.
     static LinearLayout actionList(View groupRoot, HostAdaptation.Profile profile) {
-        int id = profile == HostAdaptation.PROFILE_413 ? HOST_ACTION_LIST_413 : HOST_ACTION_LIST_41;
+        int id = profile == HostAdaptation.PROFILE_417 ? 0x7f0acf20
+                : profile == HostAdaptation.PROFILE_413 ? HOST_ACTION_LIST_413 : HOST_ACTION_LIST_41;
         View list = groupRoot == null ? null : groupRoot.findViewById(id);
         return list instanceof LinearLayout && ((LinearLayout)list).getOrientation()==LinearLayout.VERTICAL ? (LinearLayout)list : null;
     }
@@ -590,7 +591,7 @@ public final class CommentToolsHook implements AutoCloseable {
     }
 
     private Object findNativeImageSaveAction(Object qModel, Object currentItemModel, Object comment) {
-        if (nativeImageSaveActionClass == null || HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) return null;
+        if (nativeImageSaveActionClass == null || HostAdaptation.is413Or417()) return null;
         if (isEligibleNativeImageSaveAction(currentItemModel, comment)) return currentItemModel;
         if (qModel == null) return null;
         for (Class<?> type = qModel.getClass(); type != null; type = type.getSuperclass()) {
@@ -612,7 +613,7 @@ public final class CommentToolsHook implements AutoCloseable {
     }
 
     private Object nativeSaveForMenu(LinearLayout list, Object panel, Object comment) {
-        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413) {
+        if (!HostAdaptation.is413Or417()) {
             return findNativeImageSaveAction(panel, null, comment);
         }
         if (nativeImageSaveActionClass == null) return null;
@@ -633,8 +634,8 @@ public final class CommentToolsHook implements AutoCloseable {
             if (!nativeImageSaveActionClass.isInstance(model)) return false;
             Object params = itemParamsField.get(model);
             return params != null && paramsCommentField.get(params) == comment
-                    && Boolean.TRUE.equals(invokeNoArg(model, "LJJII"))
-                    && Boolean.FALSE.equals(invokeNoArg(model, "LJIJJLI"));
+                    && Boolean.TRUE.equals(invokeNoArg(model, HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? "LJJI" : "LJJII"))
+                    && Boolean.FALSE.equals(invokeNoArg(model, HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? "LJIJI" : "LJIJJLI"));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             return false;
         }
@@ -912,9 +913,9 @@ public final class CommentToolsHook implements AutoCloseable {
                 throw new IllegalStateException("Native image-save action type changed");
             }
             HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-            if (profile == HostAdaptation.PROFILE_413) {
-                if (actionClass.getMethod("LJJII").getReturnType() != boolean.class
-                        || actionClass.getMethod("LJIJJLI").getReturnType() != boolean.class) {
+            if (HostAdaptation.is413Or417(profile)) {
+                if (actionClass.getMethod(profile == HostAdaptation.PROFILE_417 ? "LJJI" : "LJJII").getReturnType() != boolean.class
+                        || actionClass.getMethod(profile == HostAdaptation.PROFILE_417 ? "LJIJI" : "LJIJJLI").getReturnType() != boolean.class) {
                     throw new NoSuchMethodException("Unexpected native image-save eligibility signature");
                 }
             } else {

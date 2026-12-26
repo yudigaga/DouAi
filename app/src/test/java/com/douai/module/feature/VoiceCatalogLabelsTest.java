@@ -101,6 +101,10 @@ public final class VoiceCatalogLabelsTest {
         assertChange(base, FishSpeechSettings.BASE_URL, "https://different.example.test", marker);
         assertChange(base, FishSpeechSettings.API_KEY, "changed-key", marker);
         assertChange(base, FishSpeechSettings.VOICE_SCOPE, "self", marker);
+        assertChange(base, FishSpeechSettings.VOICE_SOURCE, "[\"pvc\"]", marker);
+        Map<String, Object> own = new java.util.LinkedHashMap<>(base);
+        own.put(FishSpeechSettings.VOICE_SCOPE, "self");
+        assertChange(own, FishSpeechSettings.VOICE_VISIBILITY, "private", key(own));
         assertChange(base, FishSpeechSettings.VOICE_SEARCH, "new title", marker);
         assertChange(base, FishSpeechSettings.VOICE_LANGUAGE, "[\"en\"]", marker);
         assertChange(base, FishSpeechSettings.VOICE_TITLE_LANGUAGE, "[\"en\"]", marker);
@@ -204,8 +208,8 @@ public final class VoiceCatalogLabelsTest {
         assertNotEquals(key(first), key(second));
         assertNotEquals(key(settings(SpeechSettings.FISH)), key(settings(SpeechSettings.BREEZE)));
         SpeechSettings fish = speech(settings(SpeechSettings.FISH)), breeze = speech(settings(SpeechSettings.BREEZE));
-        assertEquals(Collections.singletonList("zh"), fish.fishSettings.voiceLanguages);
-        assertEquals("zh", breeze.breezeSettings.voiceLanguage);
+        assertTrue(fish.fishSettings.voiceLanguages.isEmpty());
+        assertEquals("", breeze.breezeSettings.voiceLanguage);
     }
 
     @Test public void thirdPartyAndMiniMaxMarkersFollowAccountEndpointAndCatalogShape() {

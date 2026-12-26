@@ -24,6 +24,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 import com.douai.module.scan.HostRuleSet;
+import com.douai.module.network.ProviderNetwork;
 import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanCache;
 import com.douai.module.scan.HostScanReport;
@@ -217,7 +218,10 @@ public final class DouAiModule extends XposedModule {
                 "module=" + BuildConfig.VERSION_NAME + ";api=" + getApiVersion());
         moduleLog(3, TAG, "DouAi " + BuildConfig.VERSION_NAME + " / API " + getApiVersion()
                 + " loaded in " + param.getProcessName());
-        if (isMainProcess) installHostApplicationHook();
+        if (isMainProcess) {
+            ProviderNetwork.markHost();
+            installHostApplicationHook();
+        }
     }
 
     @Override
@@ -325,6 +329,7 @@ public final class DouAiModule extends XposedModule {
         try {
             operation.stage("await_context", "archive_count=" + archives.size());
             Context hostContext = awaitHostContext();
+            ProviderNetwork.attachHost(hostContext);
             targetContext = hostContext;
             try {
                 DebugLog.initialize(hostContext);
@@ -445,6 +450,7 @@ public final class DouAiModule extends XposedModule {
                             Object result = chain.proceed();
                             if (application instanceof Application) {
                                 if (TARGET_PACKAGE.equals(((Application) application).getPackageName())) {
+                                    ProviderNetwork.attachHost((Application) application);
                                     hostApplicationCreated = true;
                                     ensureVideoQualityHook(true);
                                 }
@@ -912,8 +918,10 @@ public final class DouAiModule extends XposedModule {
         FeedAdFilterHook filter = feedAdFilterHook;
         addConfiguration(nodes, "feed_filter.settings", filter, feed, false, true, s -> filter.setSettings(s.features));
         addConfiguration(nodes, "feed_filter.options", filter, feed, false, true, s -> filter.setOptions(s.options));
-        SeenWorkHook seen = seenWorkHook;
-        addConfiguration(nodes, "seen_work", seen, feed, false, false, s -> seen.setOptions(s.features.feedFilterEnabled, s.options));
+        if (!HostAdaptation.is413Or417()) {
+            SeenWorkHook seen = seenWorkHook;
+            addConfiguration(nodes, "seen_work", seen, feed, false, false, s -> seen.setOptions(s.features.feedFilterEnabled, s.options));
+        }
         HostBehaviorHooks behavior = hostBehaviorHooks;
         nodes.add(configurationBinding("host_behavior", behavior, initial || changes.affects(Feature.HOST_BEHAVIOR), s -> behavior.prepareOptions(s.options)));
         FeedGestureToolsHook gesture = feedGestureToolsHook;
@@ -924,8 +932,10 @@ public final class DouAiModule extends XposedModule {
         addConfiguration(nodes, "sidebar_module", sidebarModule, initial || changes.affects(Feature.SIDEBAR), true, true, s -> sidebarModule.setOptions(s.options));
         VideoQualityHook quality = videoQualityHook;
         addConfiguration(nodes, "video_quality", quality, initial || changes.affects(Feature.VIDEO_QUALITY), true, true, s -> quality.setOptions(s.options));
-        CommentAiAnalysisHook ai = commentAiAnalysisHook;
-        nodes.add(configurationBinding("manual_ai", ai, initial || changes.affects(Feature.MANUAL_AI), s -> ai.prepareOptions(s.options)));
+        if (!HostAdaptation.is413Or417()) {
+            CommentAiAnalysisHook ai = commentAiAnalysisHook;
+            nodes.add(configurationBinding("manual_ai", ai, initial || changes.affects(Feature.MANUAL_AI), s -> ai.prepareOptions(s.options)));
+        }
         PlaybackBehaviorHooks playback = playbackBehaviorHooks;
         addConfiguration(nodes, "playback", playback, initial || changes.affects(Feature.PLAYBACK), true, true, s -> playback.setOptions(s.options));
         ProfileSpoofHook spoof = profileSpoofHook;
@@ -1611,7 +1621,7 @@ public final class DouAiModule extends XposedModule {
             }
         }
         if (hashLongPressVoiceHook == null && nativeCommentSpeechHook != null
-                && (directMessageSpeechHook != null || hostProfile == HostAdaptation.PROFILE_413)) {
+                && (directMessageSpeechHook != null || HostAdaptation.is413Or417(hostProfile))) {
             HashLongPressVoiceHook candidate = null;
             try {
                 candidate = HashLongPressVoiceHook.install(hookFramework(), hostScanReport, hostClassLoader,
@@ -1654,6 +1664,7 @@ public final class DouAiModule extends XposedModule {
             runtime.put("dm_speech_enabled", localOptions.enabled("dm_tts") || localOptions.enabled("dm_voice_replace"));
             runtime.put("comment_enhancements_enabled", localOptions.enabled("comment_append_suffix") || localOptions.enabled("colored_comment"));
             HostAdaptation.Profile commentsProfile = HostAdaptation.currentProfile();
+            runtime.put("feature.comment_ai.native_only", HostAdaptation.is413Or417(commentsProfile));
             runtime.put("comment_tools_enabled", (extendedSettings != null && (extendedSettings.copyCommentText
                     || extendedSettings.commentMediaTools || extendedSettings.copySourceData))
                     || (LoadedCommentSearchHook.supportsTranscript(commentsProfile) && localOptions.enabled("comment_transcript_enabled"))
@@ -1721,8 +1732,11 @@ public final class DouAiModule extends XposedModule {
         snapshot.putBoolean("feature.author_speed.installed", feedGestureToolsHook != null
                 && feedGestureToolsHook.authorSpeedBindingsReady());
         snapshot.putBoolean("feature.temporary_feed_rules.installed", reading41 && seenWorkHook != null);
-        snapshot.putBoolean("feature.comment_bookmarks.installed", reading41 && commentToolsHook != null);
-        snapshot.putBoolean("feature.subtitle_notes.installed", reading41 && feedGestureToolsHook != null);
+        snapshot.putBoolean("feature.comment_bookmarks.installed", commentToolsHook != null
+                && FeedGestureToolsHook.supportsFeedAction(HostAdaptation.currentProfile(), "comment_bookmarks"));
+        snapshot.putBoolean("feature.subtitle_notes.installed", feedGestureToolsHook != null
+                && FeedGestureToolsHook.supportsFeedAction(HostAdaptation.currentProfile(), "subtitle_export")
+                && FeedGestureToolsHook.supportsFeedAction(HostAdaptation.currentProfile(), "subtitle_ask"));
         snapshot.putString("feature.local_analytics.failure", localAnalyticsHookFailure);
         for (String key : new String[]{"remove_splash_ads", "remove_update_dialog", "remove_teen_dialog",
                 "hide_video_black_edges", "hide_camera_plus", "disable_double_tap_like",

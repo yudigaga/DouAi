@@ -30,43 +30,49 @@ public final class FeedRenderScaleHostContractTest {
     private static final String DELEGATE = "Lcom/ss/android/ugc/aweme/pad_api/business/feed/IPadBusinessFeedServiceDelegate;";
     private static final String INTERFACE = "Lcom/ss/android/ugc/aweme/pad_api/business/feed/IPadBusinessFeedService;";
     private static final String MULTI_SCREEN = "Lcom/ss/android/ugc/aweme/pad_api/multi_screen/multi_screen/IPadMultiScreenService;";
-    private static final String LAYOUT_HELPER = "LX/16rq;";
-    private static final List<String> ARGUMENTS = List.of("Landroid/content/Context;", VIEW,
+    private static List<String> arguments(boolean host417) {
+        return List.of("Landroid/content/Context;", VIEW,
             "Lcom/ss/android/ugc/aweme/feed/model/Aweme;", "Lcom/ss/android/ugc/aweme/feed/model/Video;",
-            "I", "I", "LX/16s5;", "Lcom/ss/android/ugc/aweme/feed/model/OcrLocation;",
-            "I", "I", "Ljava/lang/String;", "LY/AObjectS1298S0100000_35;");
+            "I", "I", host417 ? "LX/10ul;" : "LX/16s5;", "Lcom/ss/android/ugc/aweme/feed/model/OcrLocation;",
+            "I", "I", "Ljava/lang/String;", host417 ? "LY/AObjectS1272S0100000_32;" : "LY/AObjectS1298S0100000_35;");
+    }
 
-    @Test public void host413OrdinaryFeedLayoutUsesAServiceThatCanResetItsRendererScale() throws Exception {
+    @Test public void ordinaryFeedLayoutUsesAServiceThatCanResetItsRendererScale() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
         File apk = new File(path);
-        assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        String layoutHelper = host417 ? "LX/10vR;" : "LX/16rq;";
+        String serviceMethod = host417 ? "LJI" : "LIZLLL";
+        List<String> args = arguments(host417);
         Map<String, ClassDef> classes = new HashMap<>();
-        Set<String> required = Set.of(SERVICE, DELEGATE, LAYOUT_HELPER);
+        Set<String> required = Set.of(SERVICE, DELEGATE, layoutHelper);
         try (ZipFile zip = new ZipFile(apk);
-             var input = new BufferedInputStream(zip.getInputStream(zip.getEntry("classes30.dex")))) {
+             var input = new BufferedInputStream(zip.getInputStream(zip.getEntry(host417 ? "classes33.dex" : "classes30.dex")))) {
             for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
                 if (required.contains(type.getType())) classes.put(type.getType(), type);
             }
         }
         assertEquals(required, classes.keySet());
 
-        Method helper = method(classes.get(LAYOUT_HELPER), "LJJ", "V", ARGUMENTS.subList(0, ARGUMENTS.size() - 1));
-        assertTrue(calls(helper, DELEGATE, "LIZLLL", "Z", ARGUMENTS));
-        Method delegate = method(classes.get(DELEGATE), "LIZLLL", "Z", ARGUMENTS);
-        assertTrue(calls(delegate, INTERFACE, "LIZLLL", "Z", ARGUMENTS));
+        Method helper = method(classes.get(layoutHelper), "LJJ", "V", args.subList(0, args.size() - 1));
+        assertTrue(calls(helper, DELEGATE, serviceMethod, "Z", args));
+        Method delegate = method(classes.get(DELEGATE), serviceMethod, "Z", args);
+        assertTrue(calls(delegate, INTERFACE, serviceMethod, "Z", args));
 
-        Method layout = method(classes.get(SERVICE), "LIZLLL", "Z", ARGUMENTS);
+        Method layout = method(classes.get(SERVICE), serviceMethod, "Z", args);
         assertTrue(AccessFlags.PUBLIC.isSet(layout.getAccessFlags()));
         assertFalse(AccessFlags.STATIC.isSet(layout.getAccessFlags()));
         assertFalse(AccessFlags.SYNTHETIC.isSet(layout.getAccessFlags()));
-        assertTrue(calls(layout, MULTI_SCREEN, "LLIFFJFJJ", "Z", List.of()));
+        assertTrue(calls(layout, MULTI_SCREEN, host417 ? "LLII" : "LLIFFJFJJ", "Z", List.of()));
         assertResetsRendererScale(layout);
     }
 
     private static void assertResetsRendererScale(Method layout) {
         // The method is an instance method with twelve single-register parameters.
-        int renderer = layout.getImplementation().getRegisterCount() - ARGUMENTS.size() + 1;
+        int renderer = layout.getImplementation().getRegisterCount() - layout.getParameterTypes().size() + 1;
         int rendererCopy = -1;
         int scaleOne = -1;
         Set<String> resets = new HashSet<>();

@@ -80,6 +80,7 @@ public final class FeedGestureToolsHookTest {
     public static class Holder {
         public FrameLayout w;
         public ItemParams A2;
+        public ItemParams M2;
         public String aid = "video-1";
         Aweme downloadAweme;
         public Aweme getAweme() { return downloadAweme == null ? new Aweme(aid) : downloadAweme; }
@@ -295,6 +296,7 @@ public final class FeedGestureToolsHookTest {
     public interface IPlayerInfo {
         float getSpeed();
         default boolean isPlaying() { return true; }
+        default Aweme LJJJJLI() { return null; }
     }
     public interface IPlayerManager extends IPlayerInfo {
         void setSpeed(float speed);
@@ -2318,6 +2320,77 @@ public final class FeedGestureToolsHookTest {
         }
     }
 
+    public static final class CallbackSpeedPlayer implements IPlayerManager {
+        final Object requested = new Object(), measured = new Object();
+        Aweme media = new Aweme("video-1");
+        float target = 1.25f, effective = -1f;
+        int writes, measurements;
+        @Override public void resumePlay() { }
+        @Override public String play() { return null; }
+        @Override public Aweme LJJJJLI() { return media; }
+        @Override public float getSpeed() { return target; }
+        @Override public void setSpeed(float speed) { writes++; target = speed; }
+        public Object query(Object command) {
+            if (command == requested) return target;
+            assertSame(measured, command);
+            measurements++;
+            return effective;
+        }
+        void select(Fixture fixture) throws Throwable {
+            fixture.panel.currentPlayer = this;
+            HostTargets.field(FeedGestureToolsHook.class, "speedReader").set(fixture.hook,
+                    HostPlaybackSpeedAccess.of(getClass().getMethod("query", Object.class), requested, measured));
+            fixture.select();
+        }
+    }
+
+    @Test public void inheritedNormalSpeedWaitsForTheNativeCallbackWithoutRepeatingTheWrite() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        try (SpeedReadbackLogs logs = new SpeedReadbackLogs();
+             Fixture f = new Fixture(Map.of(LocalOptions.MODULE_ONLY_SPEED, true))) {
+            CallbackSpeedPlayer player = new CallbackSpeedPlayer();
+            player.select(f);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(1000));
+            assertEquals(3, player.measurements);
+            assertEquals(1f, player.target, 0f);
+            assertFalse(logs.hasOutcome("speed_getter_readback", "success", null));
+            assertFalse(logs.hasOutcome("readback_unavailable", "unconfirmed", null));
+            player.effective = 1f;
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(750));
+            assertTrue(logs.hasOutcome("speed_getter_readback", "success", "reported=1.0"));
+            assertEquals(1, player.writes);
+        }
+    }
+
+    @Test public void host417MissingCallbackStaysUnconfirmedAfterTheBoundedWait() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        try (SpeedReadbackLogs logs = new SpeedReadbackLogs();
+             Fixture f = new Fixture(Map.of(LocalOptions.MODULE_ONLY_SPEED, true))) {
+            CallbackSpeedPlayer player = new CallbackSpeedPlayer();
+            player.select(f);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofSeconds(6));
+            assertEquals(1, player.writes);
+            assertEquals(6, player.measurements);
+            assertTrue(logs.hasOutcome("readback_unavailable", "unconfirmed", "attempts=6;engine_sample_pending=true"));
+            assertFalse(logs.hasOutcome("speed_getter_readback", "success", null));
+        }
+    }
+
+    @Test public void host417ReusedManagerCannotConfirmAnEarlierSessionEvenWithTheSameAid() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        try (SpeedReadbackLogs logs = new SpeedReadbackLogs();
+             Fixture f = new Fixture(Map.of(LocalOptions.MODULE_ONLY_SPEED, true))) {
+            CallbackSpeedPlayer player = new CallbackSpeedPlayer();
+            player.select(f);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(1000));
+            player.media = new Aweme("video-1");
+            player.effective = 1f;
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofSeconds(4));
+            assertTrue(logs.hasOutcome("readback_media_changed", "cancelled", null));
+            assertFalse(logs.hasOutcome("speed_getter_readback", "success", null));
+        }
+    }
+
     @Test public void targetFeedbackPreservesMismatchUnavailableAndExactReadbackDiagnostics() throws Throwable {
         IPlayerManager[] players = {new FixedEngineReadbackPlayerManager(1.7f),
                 new UnreportedPlayerManager(), new FixedEngineReadbackPlayerManager(2f)};
@@ -3321,6 +3394,7 @@ public final class FeedGestureToolsHookTest {
             holder.w = root;
             holder.A2 = new ItemParams();
             holder.A2.mFeedContext = panel;
+            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417) holder.M2 = holder.A2;
             if (modern) ((ModernHolder) holder).B2 = holder.A2;
             panel.current = holder;
             hook = FeedGestureToolsHook.install(harness.framework, report(holder.getClass()), getClass().getClassLoader(),

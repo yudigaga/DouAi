@@ -202,7 +202,8 @@ final class HostNativeChatViews {
         Method backgroundFactory = hostClass("X.0vMA", loader).getMethod("LIZ", boolean.class);
         receivedBackground = backgroundResource(backgroundFactory.invoke(null, false), resourceId(0x7f083b0a));
         sentBackground = backgroundResource(backgroundFactory.invoke(null, true), resourceId(0x7f083b0d));
-        tintReceivedBackground = hostClass("X.0uuG", loader).getMethod("LJII", GradientDrawable.class);
+        tintReceivedBackground = hostClass("X.0uuG", loader).getMethod(
+                profile == HostAdaptation.PROFILE_417 ? "LJI" : "LJII", GradientDrawable.class);
         Class<?> backgroundUi = hostClass(HOST_PACKAGE
                 + ".im.business.chat.msgcell.common.bg.NewBgContentCellUI", loader);
         Object insets = backgroundUi.getMethod(HostResourceProfile.chatMethod(profile, "LJJJIL")).invoke(backgroundUi.getConstructor().newInstance());
@@ -342,7 +343,8 @@ final class HostNativeChatViews {
 
     ViewGroup createMessageShell(ViewGroup parent) throws ReflectiveOperationException {
         Object created = hostClass("X.0uok", activity.getClass().getClassLoader())
-                .getMethod("LIZJ", Context.class).invoke(null, activity);
+                .getMethod(profile == HostAdaptation.PROFILE_417 ? "LIZIZ" : "LIZJ", Context.class)
+                .invoke(null, activity);
         if (!(created instanceof FrameLayout)) throw incompatible("官方消息行类型");
         FrameLayout view = (FrameLayout) created;
         // The native RecyclerView.LayoutParams top margin is lost when ListView creates
@@ -443,7 +445,7 @@ final class HostNativeChatViews {
         try {
             android.content.pm.ApplicationInfo info = context.getPackageManager().getApplicationInfo(HOST_PACKAGE, 0);
             HostAdaptation.Profile profile = com.douai.module.scan.HostApkProfile.read(new java.io.File(info.sourceDir));
-            if (profile == null) throw incompatible("当前支持抖音 40.6.0 / 40.8.0（40809900）/ 41.0.0（41009900）/ 41.3.0（41309900）");
+            if (profile == null) throw incompatible("当前支持抖音 40.6.0 / 40.8.0（40809900）/ 41.0.0（41009900）/ 41.3.0（41309900）/ 41.7.0（41709900）");
             return profile;
         } catch (android.content.pm.PackageManager.NameNotFoundException | java.io.IOException failure) {
             throw new ReflectiveOperationException("无法读取抖音版本", failure);

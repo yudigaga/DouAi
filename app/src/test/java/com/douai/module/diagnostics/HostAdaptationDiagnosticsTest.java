@@ -71,6 +71,28 @@ public final class HostAdaptationDiagnosticsTest {
             assertTrue(HostAdaptationDiagnostics.describe(version).contains("构建 " + build));
         }
     }
+    @Test public void host417ChecksOnlyTheThreeAutomaticHiddenRemovalTasks() {
+        HostAdaptation.Profile profile = HostAdaptation.PROFILE_417;
+        List<RuleScanResult> results = new ArrayList<>();
+        for (String id : List.of("adv_ui_hidden_recall_task", "adv_ui_hidden_background_task",
+                "adv_ui_hidden_list_recall_task")) {
+            results.add(new RuleScanResult(id, "fixture", List.of(
+                    new HostCandidate("base.apk", "classes.dex", "Lfixture/Owner;", id, "()V"))));
+        }
+        Bundle snapshot = new Bundle();
+        snapshot.putBoolean("hidden_skip_enabled", true);
+        snapshot.putBoolean("hidden_skip_installed", true);
+        HostAdaptationDiagnostics.append(snapshot, version(profile.versionName, profile.versionCode),
+                profile.fingerprint, new HostScanReport("fixture", results, false));
+        assertTrue(snapshot.getBoolean("capability.prevent_skip_hidden.rules_unique"));
+        assertTrue(HostAdaptationDiagnostics.describe(snapshot).contains("三处 Hook 完整安装"));
+        results.remove(2);
+        HostAdaptationDiagnostics.append(snapshot, version(profile.versionName, profile.versionCode),
+                profile.fingerprint, new HostScanReport("fixture", results, false));
+        assertEquals("adv_ui_hidden_list_recall_task=MISSING",
+                snapshot.getString("capability.prevent_skip_hidden.rule_gaps"));
+    }
+
     @Test public void hiddenSkipSeparatesTheRequestedSwitchFromCompleteInstallationAndRuntimeCounts() {
         Bundle snapshot = new Bundle();
         snapshot.putBoolean("hidden_skip_enabled", true);

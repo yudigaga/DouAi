@@ -7,6 +7,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.PopupWindow;
 import android.widget.TextView;
+import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -62,9 +63,10 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
         installRouting(framework,controller,hostClassLoader,log);
     }
     private void installTopTitleSize(XposedInterface framework,LiquidGlassController controller,ClassLoader loader,Consumer<String> log) {
-        if(loader==null || !HomeUiHostContract.is413())return;
+        if(loader==null || !HostAdaptation.is413Or417())return;
+        boolean is417=HostAdaptation.currentProfile()==HostAdaptation.PROFILE_417;
         try {
-            Class<?> delegate=Class.forName("X.0lmV",false,loader);
+            Class<?> delegate=Class.forName(is417?"X.0gnp":"X.0lmV",false,loader);
             Field title=HostReflectionCache.REFLECTION.field(delegate,"j");
             if(title.getDeclaringClass()!=delegate || Modifier.isStatic(title.getModifiers())
                     || !"com.bytedance.dux.text.DuxTextView".equals(title.getType().getName())
@@ -84,8 +86,9 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
             return;
         }
         try {
-            Class<?> measurer=Class.forName("X.0lis",false,loader);
-            Method remeasure=HostReflectionCache.REFLECTION.declaredMethod(measurer,"LJII","(LX/0lil;Z)V");
+            Class<?> measurer=Class.forName(is417?"X.0gki":"X.0lis",false,loader);
+            Method remeasure=HostReflectionCache.REFLECTION.declaredMethod(measurer,"LJII",
+                    is417?"(LX/0gka;Z)V":"(LX/0lil;Z)V");
             // ART can inline the tiny setter into the verified host remeasure loop.
             if(remeasure==null || Modifier.isStatic(remeasure.getModifiers()) || !framework.deoptimize(remeasure))
                 reportRouting(log,"liquid_glass: native_top_title_remeasure_deopt_unconfirmed");

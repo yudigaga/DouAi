@@ -17,6 +17,22 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.Assert.*;
 
 public final class HostApkProfileTest {
+    @Test public void onlyExact417IdentitySelectsTheNewRules() throws Exception {
+        String target = HostAdaptation.TARGET_PACKAGE;
+        for (boolean utf8 : new boolean[]{true, false}) {
+            assertSame(HostAdaptation.PROFILE_417, HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                    target, "41.7.0", 410701, utf8, 41709900L))));
+        }
+        for (long build : new long[]{41309900L, 41709901L, -1L}) {
+            assertNull(HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                    target, "41.7.0", 410701, true, build))));
+        }
+        assertNull(HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                target, "41.7.0", 410301, true, 41709900L))));
+        assertNull(HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(
+                "other.application", "41.7.0", 410701, true, 41709900L))));
+    }
+
     @Test public void onlyExact413IdentitySelectsAnIndependentProfile() throws Exception {
         String target = HostAdaptation.TARGET_PACKAGE;
         HostAdaptation.Profile profile = HostApkProfile.read(apk(BinaryHostManifestFixture.manifest(

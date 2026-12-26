@@ -9,9 +9,13 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
@@ -19,6 +23,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -122,6 +127,43 @@ public class SkillHttpsTransportTest {
             assertArrayEquals(JSON, sent.getBody().readByteArray());
             assertEquals(1, resolutions.get());
             assertEquals(1, admissions.get());
+        }
+    }
+
+    @Test public void moduleVerifiesTlsThenChecksTheHostGrantBeforeSendingTheRequest() throws Exception {
+        try (TlsFixture fixture = tlsFixture();
+             ServerSocket listener = new ServerSocket(0, 1, LOOPBACK);
+             Socket host = new Socket(LOOPBACK, listener.getLocalPort());
+             Socket module = listener.accept()) {
+            host.setSoTimeout(8_000);
+            module.setSoTimeout(8_000);
+            fixture.server.enqueue(new MockResponse().setHeader("Content-Type", "application/json").setBody("{}"));
+            AtomicInteger stage = new AtomicInteger();
+            FutureTask<Void> service = new FutureTask<>(() -> {
+                SkillNetwork.serve(new DataInputStream(module.getInputStream()),
+                        new DataOutputStream(module.getOutputStream()), hostName -> {
+                            assertEquals(HOST, hostName);
+                            assertEquals(0, stage.getAndIncrement());
+                            return List.of(LOOPBACK);
+                        }, LOOPBACK::equals, fixture.context.getSocketFactory(), fixture.trust);
+                return null;
+            });
+            new Thread(service).start();
+            var response = SkillNetwork.exchange(new DataInputStream(host.getInputStream()),
+                    new DataOutputStream(host.getOutputStream()), SkillHttpsTransport.Method.POST,
+                    SkillHttpsTransport.Format.JSON, false, fixture.url(HOST), BEARER, JSON, deadline(), 256, () -> {
+                        assertEquals(1, stage.getAndIncrement());
+                        assertEquals(0, fixture.server.getRequestCount());
+                    });
+            service.get(2, TimeUnit.SECONDS);
+            assertEquals(2, stage.get());
+            assertEquals(200, response.status());
+            assertEquals("application/json", response.contentType());
+            assertEquals("{}", new String(response.body(), StandardCharsets.UTF_8));
+            assertEquals(1, fixture.server.getRequestCount());
+            RecordedRequest sent = fixture.server.takeRequest(1, TimeUnit.SECONDS);
+            assertEquals("Bearer " + BEARER, sent.getHeader("Authorization"));
+            assertArrayEquals(JSON, sent.getBody().readByteArray());
         }
     }
 

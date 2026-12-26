@@ -72,7 +72,7 @@ public final class NativeCommentSpeechHook implements AutoCloseable {
         Class<?> attachment = HostTargets.type(report, "comment_attachment_model", loader);
         Class<?> audio = HostTargets.type(report, "comment_audio_model", loader);
         Method checked = HostTargets.method(report, "comment_publish_submit_checked", loader);
-        boolean host413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        boolean host413 = HostAdaptation.is413Or417();
         CommentRoute route = null;
         if (host413) {
             if (Modifier.isStatic(checked.getModifiers()) || checked.getReturnType() != boolean.class

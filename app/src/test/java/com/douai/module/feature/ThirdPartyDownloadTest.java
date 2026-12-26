@@ -36,6 +36,8 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
 public final class ThirdPartyDownloadTest {
+    @org.junit.After public void finishDownloadWorkers() { DownloadTaskTestIdle.afterTest(); }
+
     @Test public void selectedFieldsControlFilesAndOrderedNamesWhileOtherValuesBecomeMetadata() {
         ThirdPartyResponse response = ThirdPartyResponse.parse("{\"data\":{"
                 + "\"id\":\"7696151596120622001\",\"text\":\"caption\","
@@ -133,6 +135,40 @@ public final class ThirdPartyDownloadTest {
         assertEquals("https://www.douyin.com/note/7696151596120622001", ThirdPartyDownload.shareUrl(work));
         try { ThirdPartyDownload.shareUrl(new Object()); fail("missing share link"); }
         catch (IllegalArgumentException expected) { assertNotNull(expected.getMessage()); }
+    }
+
+    @Test public void editorAndDownloadUseParserTransportWhileAssetsUseMediaTransport() throws Exception {
+        provider();
+        DownloadTransfer.Connections parser = ThirdPartyGetClient.parserConnections;
+        DownloadTransfer.Connections media = MediaStoreDownloader.connections;
+        List<String> parserPaths = new ArrayList<>();
+        List<String> mediaPaths = new ArrayList<>();
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            ThirdPartyGetClient.parserConnections = uri -> {
+                parserPaths.add(uri.getPath());
+                return parser.open(uri);
+            };
+            MediaStoreDownloader.connections = uri -> {
+                mediaPaths.add(uri.getPath());
+                return media.open(uri);
+            };
+            ThirdPartyDownloadSettings config = retrySettings(server);
+            String response = "{\"video\":[\"" + server.url("/clip.mp4") + "\",\""
+                    + server.url("/other.mp4") + "\"]}";
+            server.enqueue(new MockResponse().setBody(response));
+            server.enqueue(new MockResponse().setBody(response));
+            server.enqueue(video("clip"));
+            server.enqueue(video("other"));
+            assertEquals(response, new ThirdPartyGetClient.Request().fetch(config, ""));
+            new ThirdPartyDownload.BundleWork(RuntimeEnvironment.getApplication(), config, "", "", null, null)
+                    .run(new DownloadTransfer());
+            assertEquals(List.of("/parse", "/parse"), parserPaths);
+            assertEquals(List.of("/clip.mp4", "/other.mp4"), mediaPaths);
+        } finally {
+            ThirdPartyGetClient.parserConnections = parser;
+            MediaStoreDownloader.connections = media;
+        }
     }
 
     @Test public void bundleRetryParsesAgainAndKeepsOriginalSelection() throws Exception {

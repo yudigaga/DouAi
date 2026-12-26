@@ -27,6 +27,7 @@ import com.douai.module.config.HomeUiCustomizationSettings.IconState;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.ui.BuiltInNavigationIcons;
 import org.json.JSONObject;
+import com.douai.module.scan.HostAdaptation;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -141,9 +142,8 @@ public final class HomeUiCustomization implements AutoCloseable {
         long workStarted=slowReports<6?SystemClock.elapsedRealtimeNanos():0;
         try {
             nativeGeneration++;
-            Set<String> wanted=encodedAssets();
-            for(String encoded:wanted)asset(encoded);
-            missingAssets=0;for(String encoded:wanted)if(!assets.containsKey(encoded))missingAssets++;
+            Set<String> wanted=new HashSet<>();
+            missingAssets=0;
             List<View> nodes=snapshot.nodes;
             discoveryLimited=snapshot.truncated || nodes.size()>=4096;
             boolean complete=!discoveryLimited;
@@ -167,7 +167,10 @@ public final class HomeUiCustomization implements AutoCloseable {
                             NavigationItemVisibility hidden=hiddenItems.get(view);
                             if(hidden==null){hidden=new NavigationItemVisibility(view);hiddenItems.put(view,hidden);}
                             hidden.hide();
-                        }else if(configured(target.key))bindImage(target.image,target.key,view,foundImages);
+                        }else if(configured(target.key)) {
+                            preload(target.key,wanted);
+                            bindImage(target.image,target.key,view,foundImages);
+                        }
                     }
                     continue;
                 }
@@ -188,6 +191,8 @@ public final class HomeUiCustomization implements AutoCloseable {
                             }
                             NavigationItemVisibility previousHidden=hiddenItems.remove(view);
                             if(previousHidden!=null)previousHidden.close();
+                            if(!titles.isEmpty() || content instanceof ImageView && within((View)content,view))
+                                preload(key,wanted);
                             foundNavigation.add(view);
                             NavigationState feedback=navigation.get(view);
                             if(feedback==null){feedback=new NavigationState(view);navigation.put(view,feedback);}
@@ -222,6 +227,7 @@ public final class HomeUiCustomization implements AutoCloseable {
                         previous.close();images.remove(image);continue;
                     }
                 }
+                preload(key,wanted);
                 bindImage(image,key,null,foundImages);
             }
             if(complete) {
@@ -251,6 +257,8 @@ public final class HomeUiCustomization implements AutoCloseable {
                 foundLabels=Collections.unmodifiableMap(retainedLabels);
             }
             syncNavigation();
+            // A truncated scan cannot tell which of the previous targets have disappeared.
+            if(!complete)for(var entry:icons.values())wanted.addAll(entry.values());
             Set<Asset> retained=Collections.newSetFromMap(new IdentityHashMap<>());
             for(ImageState state:images.values())if(state.asset!=null)retained.add(state.asset);
             for (Iterator<Map.Entry<String,Asset>> it = assets.entrySet().iterator(); it.hasNext();) {
@@ -316,7 +324,7 @@ public final class HomeUiCustomization implements AutoCloseable {
     }
 
     int nativeTopTitleSize(TextView title,int requestedPx) {
-        if(closed || requestedPx<0 || !HomeUiHostContract.is413())return requestedPx;
+        if(closed || requestedPx<0 || !HostAdaptation.is413Or417())return requestedPx;
         LabelState state=labels.get(title);
         if(state==null || !state.top || !within(title,state.owner) || !within(state.owner,root))return requestedPx;
         state.originalSize=requestedPx;
@@ -556,7 +564,7 @@ public final class HomeUiCustomization implements AutoCloseable {
             if(hidden)return 0;
             float cap=TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,top?14:11,text.getResources().getDisplayMetrics());
             float size=Math.min(originalSize,cap);
-            return top && HomeUiHostContract.is413()?(int)size:size;
+            return top && HostAdaptation.is413Or417()?(int)size:size;
         }
         @Override public void close() {
             Drawable[] current=text.getCompoundDrawables(); boolean changed=false;
@@ -577,11 +585,14 @@ public final class HomeUiCustomization implements AutoCloseable {
         if(state==null){state=new ImageState(image,key,owner,selectionView);images.put(image,state);}
         Asset next=cached(state,collectRole(image));if(next==null)state.close();else if(state.apply(next))imageWrites++;
     }
-    /** Shared selection states use legacy day keys; persisted night artwork remains compatibility data. */
-    private Set<String> encodedAssets() {
-        Set<String> wanted=new HashSet<>();for(var entry:icons.entrySet())if(!hiddenNavigation.contains(entry.getKey()))
-            for(var state:entry.getValue().entrySet())if(!state.getKey().night && state.getValue()!=null)wanted.add(state.getValue());
-        return wanted;
+    /** Load both day-keyed states during discovery so selection changes never decode on a frame. */
+    private void preload(String key,Set<String> wanted) {
+        Map<IconState,String> states=icons.get(key);
+        if(states==null)return;
+        for(var state:states.entrySet()) {
+            String encoded=state.getValue();
+            if(!state.getKey().night && encoded!=null && wanted.add(encoded) && asset(encoded)==null)missingAssets++;
+        }
     }
     private boolean insideHiddenNavigation(View view) {
         for(int depth=0;view!=null && depth<=64;depth++) {

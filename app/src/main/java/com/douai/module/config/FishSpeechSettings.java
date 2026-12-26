@@ -53,6 +53,8 @@ public final class FishSpeechSettings {
     public static final String VOICE_TITLE_LANGUAGE = "tts_fish_voice_title_language";
     public static final String VOICE_AUTHOR_ID = "tts_fish_voice_author_id";
     public static final String VOICE_LICENSED = "tts_fish_voice_licensed";
+    public static final String VOICE_SOURCE = "tts_fish_voice_source";
+    public static final String VOICE_VISIBILITY = "tts_fish_voice_visibility";
     public static final String VOICE_SORT = "tts_fish_voice_sort";
     public static final String VOICE_SAMPLE = "tts_fish_voice_sample";
     public static final String MODEL_SAMPLE = "tts_fish_model_sample";
@@ -66,8 +68,8 @@ public final class FishSpeechSettings {
             TEMPERATURE, TOP_P, NORMALIZE, LANGUAGE, LATENCY, CHUNK_LENGTH, MIN_CHUNK_LENGTH,
             MAX_NEW_TOKENS, REPETITION_PENALTY, CONDITION_ON_PREVIOUS_CHUNKS, EARLY_STOP_THRESHOLD,
             QUALITY_GUARD, PRONUNCIATION_DICTIONARY, VOICE_SCOPE, VOICE_SEARCH, VOICE_LANGUAGE, VOICE_TAGS,
-            VOICE_TITLE_LANGUAGE, VOICE_AUTHOR_ID, VOICE_LICENSED, VOICE_SORT};
-    public static final String[] ENGINES = {"s2.1-pro", "s2.1-pro-free", "s2-pro", "s1", "drama-3"};
+            VOICE_TITLE_LANGUAGE, VOICE_AUTHOR_ID, VOICE_LICENSED, VOICE_SOURCE, VOICE_VISIBILITY, VOICE_SORT};
+    public static final String[] ENGINES = {"s3-pro", "s3-pro-free", "s2.1-pro", "s2.1-pro-free", "s2-pro", "s1", "drama-3"};
     public static final String[] MODELS = ENGINES;
     public static final String[] FORMATS = {"mp3", "wav", "opus"};
     public static final String[] SAMPLE_RATES = {"8000", "16000", "24000", "32000", "44100", "48000"};
@@ -80,6 +82,8 @@ public final class FishSpeechSettings {
     public static final String[] VOICE_SCOPES = {"self", "public"};
     public static final String[] VOICE_SORTS = {"score", "task_count", "created_at"};
     public static final String[] VOICE_LICENSED_VALUES = {"", "true", "false"};
+    public static final String[] VOICE_SOURCES = {"pvc", "licensed", "voice_design", "normal"};
+    public static final String[] VOICE_VISIBILITIES = {"", "public", "private", "unlist"};
     public static final String[] VOICE_MODES = {"single", "multi", "references"};
     /** Module editor budgets, not limits advertised by the remote API. */
     public static final int MAX_REFERENCE_GROUPS = 8;
@@ -88,9 +92,9 @@ public final class FishSpeechSettings {
     private final LocalOptions options;
     public final String apiKey, baseUrl, engine, referenceId, referenceName, format, language, latency;
     public final String pronunciationDictionary, voiceScope, voiceSearch, voiceLanguage;
-    public final String voiceAuthorId, voiceLicensed, voiceSort;
+    public final String voiceAuthorId, voiceLicensed, voiceVisibility, voiceSort;
     public final List<String> voiceLanguages, voiceTitleLanguages;
-    public final List<String> voiceTags;
+    public final List<String> voiceTags, voiceSources;
     public final String voiceMode, referenceSamples;
     public final List<String> referenceIds;
     public final double speed, volumeDb, temperature, topP, repetitionPenalty, earlyStopThreshold;
@@ -121,6 +125,11 @@ public final class FishSpeechSettings {
         voiceTitleLanguages = savedVoiceLanguages(value(VOICE_TITLE_LANGUAGE));
         voiceAuthorId = value(VOICE_AUTHOR_ID);
         voiceLicensed = value(VOICE_LICENSED);
+        voiceVisibility = value(VOICE_VISIBILITY);
+        List<String> savedSources;
+        try { savedSources = parseVoiceSources(value(VOICE_SOURCE)); }
+        catch (IllegalArgumentException invalid) { savedSources = Collections.emptyList(); }
+        voiceSources = savedSources;
         voiceSort = value(VOICE_SORT);
         List<String> savedTags;
         try { savedTags = parseVoiceTags(value(VOICE_TAGS)); }
@@ -168,15 +177,14 @@ public final class FishSpeechSettings {
         if (MP3_BITRATE.equals(key)) return "128";
         if (OPUS_BITRATE.equals(key)) return "-1000";
         if (TEMPERATURE.equals(key) || TOP_P.equals(key)) return "0.7";
-        if (LATENCY.equals(key)) return "normal";
+        if (LATENCY.equals(key)) return "balanced";
         if (CHUNK_LENGTH.equals(key)) return "300";
         if (MIN_CHUNK_LENGTH.equals(key)) return "50";
         if (MAX_NEW_TOKENS.equals(key)) return "1024";
         if (REPETITION_PENALTY.equals(key)) return "1.2";
         if (QUALITY_GUARD.equals(key)) return "false";
         if (VOICE_SCOPE.equals(key)) return "public";
-        if (VOICE_LANGUAGE.equals(key)) return "zh";
-        if (VOICE_TITLE_LANGUAGE.equals(key)) return "[]";
+        if (VOICE_LANGUAGE.equals(key) || VOICE_TITLE_LANGUAGE.equals(key) || VOICE_SOURCE.equals(key)) return "[]";
         if (VOICE_SORT.equals(key)) return "score";
         if (VOICE_TAGS.equals(key)) return "[]";
         if (VOICE_MODE.equals(key)) return "single";
@@ -202,7 +210,7 @@ public final class FishSpeechSettings {
             throw new IllegalArgumentException("Fish Audio 当前格式不支持所选采样率，请选择接口默认或兼容采样率");
         }
         if ("s1".equals(engine) && "multi".equals(voiceMode)) {
-            throw new IllegalArgumentException("Fish Audio S1 不支持多说话人，请切换 S2 系列或单音色模式");
+            throw new IllegalArgumentException("Fish Audio S1 不支持多说话人，请切换引擎或使用单音色模式");
         }
         if ("s1".equals(engine) && "references".equals(voiceMode) && referenceGroups().size() > 1) {
             throw new IllegalArgumentException("Fish Audio S1 的参考音频只能使用一个说话人分组");
@@ -226,15 +234,19 @@ public final class FishSpeechSettings {
 
     public boolean hasCatalogFilter() {
         return "self".equals(voiceScope) || !voiceLanguages.isEmpty() || !voiceTitleLanguages.isEmpty()
-                || !voiceSearch.isEmpty() || !voiceTags.isEmpty() || !voiceAuthorId.isEmpty() || "true".equals(voiceLicensed);
+                || !voiceSearch.isEmpty() || !voiceTags.isEmpty() || !voiceSources.isEmpty()
+                || !voiceAuthorId.isEmpty() || "true".equals(voiceLicensed);
+    }
+
+    public boolean supportsNormalizeLoudness() {
+        return "s2-pro".equals(engine) || "s2.1-pro".equals(engine) || "s2.1-pro-free".equals(engine);
     }
 
     public void validateCatalog() {
         for (String key : new String[]{BASE_URL, API_KEY, VOICE_SCOPE, VOICE_SEARCH, VOICE_LANGUAGE, VOICE_TAGS,
-                VOICE_TITLE_LANGUAGE, VOICE_AUTHOR_ID, VOICE_LICENSED, VOICE_SORT}) {
+                VOICE_TITLE_LANGUAGE, VOICE_AUTHOR_ID, VOICE_LICENSED, VOICE_SOURCE, VOICE_VISIBILITY, VOICE_SORT}) {
             validateValue(key, options.text(key, defaultValue(key)));
         }
-        if (!hasCatalogFilter()) throw new IllegalArgumentException("请先设置 Fish Audio 音色筛选条件");
     }
 
     public static String[] sampleRates(String format) {
@@ -274,6 +286,8 @@ public final class FishSpeechSettings {
             return text;
         }
         if (VOICE_LICENSED.equals(key)) return choice(text, VOICE_LICENSED_VALUES, "Fish Audio 授权音色筛选无效");
+        if (VOICE_SOURCE.equals(key)) return new JSONArray(parseVoiceSources(text)).toString();
+        if (VOICE_VISIBILITY.equals(key)) return choice(text, VOICE_VISIBILITIES, "Fish Audio 音色可见范围无效");
         if (VOICE_SORT.equals(key)) return choice(text, VOICE_SORTS, "Fish Audio 音色排序无效");
         if (REFERENCE_SAMPLES.equals(key)) {
             return encodeReferenceGroups(parseReferenceGroups(text));
@@ -392,6 +406,18 @@ public final class FishSpeechSettings {
         }
     }
 
+    private static List<String> parseVoiceSources(String text) {
+        Object parsed = ConfigJson.parse(text, 1024, VOICE_SOURCES.length);
+        if (!(parsed instanceof JSONArray values)) throw new IllegalArgumentException("Fish Audio 音色来源需为 JSON 数组");
+        java.util.Set<String> sources = new java.util.LinkedHashSet<>();
+        for (int index = 0; index < values.length(); index++) {
+            Object raw = values.opt(index);
+            if (!Arrays.asList(VOICE_SOURCES).contains(raw)) throw new IllegalArgumentException("Fish Audio 音色来源无效");
+            sources.add((String) raw);
+        }
+        return Collections.unmodifiableList(new ArrayList<>(sources));
+    }
+
     private static List<String> parseVoiceTags(String text) {
         try {
             Object parsed = ConfigJson.parse(text, 8192, 5);
@@ -442,9 +468,17 @@ public final class FishSpeechSettings {
                     for (int itemIndex = 0; itemIndex < items.length(); itemIndex++) {
                         JSONObject item = items.optJSONObject(itemIndex);
                         if (item == null || !(item.opt("key") instanceof String) || !(item.opt("value") instanceof String)
-                                || item.length() != (item.has("case_sensitive") ? 3 : 2)
+                                || item.length() != 2 + (item.has("case_sensitive") ? 1 : 0) + (item.has("type") ? 1 : 0)
                                 || item.has("case_sensitive") && !(item.opt("case_sensitive") instanceof Boolean)) throw new IllegalArgumentException();
                         String key = item.getString("key"), value = item.getString("value");
+                        Object type = item.opt("type");
+                        if ("alias".equals(type)) {
+                            if (key.isEmpty() || Character.isSpaceChar(key.charAt(0)) || Character.isSpaceChar(key.charAt(key.length() - 1))
+                                    || containsControl(key) || key.chars().anyMatch(c -> "<>()[]".indexOf(c) >= 0)
+                                    || value.contains("<|") || value.contains("|>")) throw new IllegalArgumentException();
+                        } else if (type != null && type != JSONObject.NULL && !"phoneme".equals(type)) {
+                            throw new IllegalArgumentException();
+                        }
                         int keyChars = key.codePointCount(0, key.length()), valueChars = value.codePointCount(0, value.length());
                         if (keyChars < 1 || keyChars > 256 || valueChars < 1 || valueChars > 1024
                                 || reservedPhonemeMarker(key) || reservedPhonemeMarker(value)) throw new IllegalArgumentException();

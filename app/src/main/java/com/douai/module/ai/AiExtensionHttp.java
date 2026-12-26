@@ -1,6 +1,7 @@
 package com.douai.module.ai;
 
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.network.ProviderNetwork;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -8,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ConnectException;
+import java.net.HttpURLConnection;
 import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -24,7 +26,6 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLException;
 
 /** One bounded HTTPS exchange for explicitly authorized AI extensions. */
@@ -71,7 +72,7 @@ public final class AiExtensionHttp {
     }
 
     @FunctionalInterface interface ConnectionFactory {
-        HttpsURLConnection open(URI endpoint) throws IOException;
+        HttpURLConnection open(URI endpoint) throws IOException;
     }
 
     private static final int MAX_REQUEST_BYTES = 1024 * 1024;
@@ -123,7 +124,7 @@ public final class AiExtensionHttp {
                                 long deadlineNanos, int maxResponseBytes, ResponseReader<T> reader,
                                 DouAiLog.Operation imageTrace) throws Failure {
         return request(endpoint, method, headers, body, deadlineNanos, maxResponseBytes, reader, imageTrace,
-                uri -> (HttpsURLConnection) uri.toURL().openConnection());
+                uri -> ProviderNetwork.open(uri.toURL()));
     }
 
     static <T> T request(String endpoint, String method, Map<String, String> headers, byte[] body,
@@ -192,7 +193,7 @@ public final class AiExtensionHttp {
     private static <T> T exchange(URI uri, String method, Map<String, String> headers, byte[] body,
                                   long deadline, int maxResponseBytes, ResponseReader<T> reader,
                                   Attempt attempt, ConnectionFactory factory) throws Failure {
-        HttpsURLConnection connection = null;
+        HttpURLConnection connection = null;
         try {
             attempt.phase(Phase.OPEN_CONNECTION, 0);
             connection = factory.open(uri);
@@ -278,7 +279,7 @@ public final class AiExtensionHttp {
         private int status;
         private volatile boolean cancelled;
         private volatile boolean sent;
-        private HttpsURLConnection connection;
+        private HttpURLConnection connection;
 
         Attempt(DouAiLog.Operation imageTrace) {
             this.imageTrace = imageTrace;
@@ -305,7 +306,7 @@ public final class AiExtensionHttp {
                     + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
         }
 
-        synchronized void attach(HttpsURLConnection opened, long deadline) throws Failure {
+        synchronized void attach(HttpURLConnection opened, long deadline) throws Failure {
             remainingMillis(deadline);
             connection = opened;
         }
@@ -318,7 +319,7 @@ public final class AiExtensionHttp {
         }
 
         void cancel() {
-            HttpsURLConnection active;
+            HttpURLConnection active;
             synchronized (this) {
                 cancelled = true;
                 active = connection;

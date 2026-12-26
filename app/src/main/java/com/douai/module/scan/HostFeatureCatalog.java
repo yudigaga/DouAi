@@ -111,6 +111,33 @@ public final class HostFeatureCatalog {
         public final String installedKey;
         public final List<String> rules;
 
+        public List<String> rulesFor(HostAdaptation.Profile profile) {
+            if (HostAdaptation.is413Or417(profile)) {
+                if ("comment_voice".equals(id)) {
+                    return List.of("comment_voice_preview_recorded", "comment_voice_preview_model");
+                }
+                if ("dm_speech".equals(id)) {
+                    return List.of("dm_speech_send", "dm_speech_input_api", "dm_speech_content", "dm_speech_edit_text",
+                            "dm_speech_send_click", "dm_speech_conversation", "dm_speech_private_session",
+                            "dm_speech_audio_destroy", "dm_speech_record_event", "dm_speech_record_model", "dm_speech_record_state");
+                }
+            }
+            if (profile != HostAdaptation.PROFILE_417) return rules;
+            if ("prevent_skip_hidden".equals(id)) {
+                return List.of("adv_ui_hidden_recall_task", "adv_ui_hidden_background_task", "adv_ui_hidden_list_recall_task");
+            }
+            String additional = switch (id) {
+                case "comment_reply" -> "comment_reply_notice_is_reply";
+                case "spoof_profile" -> "adv_profile_number";
+                case "recall_background" -> "adv_im_cell_recycle";
+                default -> null;
+            };
+            if (additional == null) return rules;
+            java.util.ArrayList<String> required = new java.util.ArrayList<>(rules);
+            required.add(additional);
+            return Collections.unmodifiableList(required);
+        }
+
         private Feature(String id, String label, String installedKey, String[] rules) {
             this.id = id;
             this.label = label;

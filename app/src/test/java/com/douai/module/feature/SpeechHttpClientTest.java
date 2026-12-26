@@ -13,13 +13,17 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
@@ -223,6 +227,46 @@ public final class SpeechHttpClientTest {
             assertThrows(CancellationException.class, () -> request.fetchText(server.url("/voices").toString(), "{}"));
             assertEquals(1, server.getRequestCount());
         } finally { worker.shutdownNow(); }
+    }
+
+    @Test public void slowDisconnectDoesNotHoldTheCallerOrAnotherRequestsDeadline() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicInteger disconnects = new AtomicInteger();
+        HttpURLConnection blocked = new HttpURLConnection(new URL("https://example.test/model")) {
+            @Override public void connect() { }
+            @Override public boolean usingProxy() { return false; }
+            @Override public void disconnect() {
+                disconnects.incrementAndGet();
+                entered.countDown();
+                try { release.await(8, TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            }
+        };
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try (MockWebServer server = new MockWebServer();
+             SpeechHttpClient.Request first = new SpeechHttpClient.Request();
+             SpeechHttpClient.Request next = new SpeechHttpClient.Request()) {
+            var connection = SpeechHttpClient.Request.class.getDeclaredField("connection");
+            connection.setAccessible(true);
+            connection.set(first, blocked);
+            Future<?> cancelled = caller.submit(first::cancel);
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            cancelled.get(1, TimeUnit.SECONDS);
+            assertThrows(CancellationException.class, first::ensureActive);
+            first.close();
+            assertEquals(1, disconnects.get());
+
+            server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+            String url = server.url("/voices").toString();
+            next.limitDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(800), "breeze");
+            Future<?> waiting = caller.submit(() -> next.getProviderJson(url, "{}", "breeze"));
+            assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
+            ExecutionException expired = assertThrows(ExecutionException.class, () -> waiting.get(3, TimeUnit.SECONDS));
+            assertTrue(expired.getCause().getMessage().contains("超时"));
+        } finally {
+            release.countDown();
+            caller.shutdownNow();
+        }
     }
 
     @Test public void originsIncludeSchemeHostAndEffectivePort() {

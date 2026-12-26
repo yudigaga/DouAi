@@ -24,7 +24,7 @@ public final class CommentBookmarks {
  private static final ExecutorService IO=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"DouAi-comment-bookmarks");t.setDaemon(true);return t;});
  private static final Handler MAIN=new Handler(Looper.getMainLooper());
  private CommentBookmarks(){}
- static boolean enabled(){return HostAdaptation.currentProfile()==HostAdaptation.PROFILE_410;}
+ static boolean enabled(){return FeedGestureToolsHook.supportsFeedAction(HostAdaptation.currentProfile(),"comment_bookmarks");}
  private static boolean alive(Activity a){return a!=null&&!a.isFinishing()&&!a.isDestroyed();}
  private static String account(){return NativeFollowLists.currentAccountUid();}
  private static boolean current(Activity a,String uid){return alive(a)&&uid.equals(account());}

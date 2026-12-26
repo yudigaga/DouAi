@@ -58,6 +58,9 @@ public final class HiddenVideoHostContractTest {
     private static final Map<String, ClassDef> classes = new HashMap<>();
     private static boolean legacy;
     private static boolean latest;
+    private static boolean host417;
+    private static String recallMethod;
+    private static final String LIST_TASK = "Lkotlin/jvm/internal/ALambdaS171S1300000_9;";
     private static int recallBranch, genericBranch;
     private static String deleteMethod;
 
@@ -70,18 +73,22 @@ public final class HiddenVideoHostContractTest {
         HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
         legacy = profile == HostAdaptation.PROFILE_406;
         latest = profile == HostAdaptation.PROFILE_410;
-        RESPONSE_CALLBACK = legacy ? "LX/06hv;" : latest ? "LX/1R0w;" : "LX/12bV;";
-        CURRENT_TASK = legacy ? "Lkotlin/jvm/internal/ALambdaS32S1500000_4;"
+        host417 = profile == HostAdaptation.PROFILE_417;
+        recallMethod = host417 ? "LJIIIIZZ" : "LJI";
+        RESPONSE_CALLBACK = host417 ? "LX/10wz;" : legacy ? "LX/06hv;" : latest ? "LX/1R0w;" : "LX/12bV;";
+        CURRENT_TASK = host417 ? "Lkotlin/jvm/internal/ALambdaS28S1500000_9;"
+                : legacy ? "Lkotlin/jvm/internal/ALambdaS32S1500000_4;"
                 : latest ? "Lkotlin/jvm/internal/ALambdaS43S1500000_47;"
                 : "Lkotlin/jvm/internal/ALambdaS38S1500000_35;";
-        BACKGROUND_TASK = legacy ? "LX/06ht;" : latest ? "LX/1R3E;" : "LX/12bW;";
-        DELETE_TASK_SOURCE = "LX/1R0v;";
-        RECALL = legacy ? "LX/06R8;" : latest ? "LX/07jF;" : "LX/07Zg;";
+        BACKGROUND_TASK = host417 ? "LX/0I1t;" : legacy ? "LX/06ht;" : latest ? "LX/1R3E;" : "LX/12bW;";
+        DELETE_TASK_SOURCE = host417 ? "LX/10wy;" : "LX/1R0v;";
+        RECALL = host417 ? "LX/11zz;" : legacy ? "LX/06R8;" : latest ? "LX/07jF;" : "LX/07Zg;";
         recallBranch = latest ? 2 : 0;
         genericBranch = latest ? 3 : 1;
-        deleteMethod = latest || legacy ? "LJIIIIZZ" : "LJIIIZ";
+        deleteMethod = host417 || latest || legacy ? "LJIIIIZZ" : "LJIIIZ";
         Set<String> required = new HashSet<>(Arrays.asList(RESPONSE_CALLBACK, CURRENT_TASK, BACKGROUND_TASK, RECALL, DEFAULTS));
-        if (latest) required.add(DELETE_TASK_SOURCE);
+        if (latest || host417) required.add(DELETE_TASK_SOURCE);
+        if (host417) required.add(LIST_TASK);
         try (ZipFile archive = new ZipFile(apk)) {
             for (ZipEntry entry : HostApkTestProfile.dexEntries(archive)) {
                 if (required.isEmpty()) break;
@@ -128,24 +135,25 @@ public final class HiddenVideoHostContractTest {
                 ((OneRegisterInstruction) code.at(dispatch)).getRegisterA());
         Set<Integer> one = reachable(code, code.switchBranch(recallBranch));
         Set<Integer> two = reachable(code, code.switchBranch(genericBranch));
-        assertTrue("The profile's recall discriminator must reach the recall manager", calls(code, one, RECALL, "LJI"));
+        assertTrue("The profile's recall discriminator must reach the recall manager", calls(code, one, RECALL, recallMethod));
         assertFalse(calls(code, one, DEFAULTS, "LIZIZ"));
-        if (latest) {
+        if (latest || host417) {
             assertTrue("The other safety-recall discriminator deletes through FeedDataContext defaults",
                     calls(code, two, DEFAULTS, "LIZIZ"));
             assertTrue("The separate delete branch still reports the safety-recall event",
                     containsString(code, two, "safety_check_recall"));
             assertUnitReturn(code, two);
+            if (host417) return;
             Set<Integer> drawAd = reachable(code, code.switchBranch(0));
             assertTrue(containsString(code, drawAd, "draw_ad"));
             assertFalse(calls(code, drawAd, DEFAULTS, "LIZIZ"));
-            assertFalse(calls(code, drawAd, RECALL, "LJI"));
+            assertFalse(calls(code, drawAd, RECALL, recallMethod));
             Set<Integer> delayed = reachable(code, code.switchBranch(1));
             assertFalse(calls(code, delayed, DEFAULTS, "LIZIZ"));
-            assertFalse(calls(code, delayed, RECALL, "LJI"));
+            assertFalse(calls(code, delayed, RECALL, recallMethod));
         } else {
             assertTrue("The legacy generic branch retains its direct delete", calls(code, two, DEFAULTS, "LIZIZ"));
-            assertFalse(calls(code, two, RECALL, "LJI"));
+            assertFalse(calls(code, two, RECALL, recallMethod));
         }
         for (String panel : Arrays.asList("Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;",
                 "Lcom/ss/android/ugc/aweme/feed/panel/FullFeedFragmentPanel;")) {
@@ -153,17 +161,36 @@ public final class HiddenVideoHostContractTest {
         }
     }
 
-    @Test public void targetListItemSafetyDeleteSchedulesTheFourthRecallBranch() {
-        if (!latest) return;
-        Method source = method(DELETE_TASK_SOURCE, "LIZ", "V", "Ljava/util/ArrayList;", "LX/07jw;");
+    @Test public void targetListItemSafetyDeleteSchedulesTheVerifiedRecallBranch() {
+        if (!latest && !host417) return;
+        Method source = method(DELETE_TASK_SOURCE, "LIZ", "V", "Ljava/util/ArrayList;", host417 ? "LX/0I17;" : "LX/07jw;");
         Code code = new Code(source);
         int constructor = callIndex(code, CURRENT_TASK, "<init>", 0);
         RegisterRangeInstruction task = (RegisterRangeInstruction) code.at(constructor);
         assertEquals(8, task.getRegisterCount());
         int discriminator = task.getStartRegister() + task.getRegisterCount() - 1;
-        assertEquals("Non-current safety-recall items use the second suppressed discriminator", 3,
+        assertEquals("Non-current safety-recall items use the second suppressed discriminator", genericBranch,
                 precedingLiteral(code, constructor, discriminator));
         assertScheduledObject(code, constructor);
+    }
+
+    @Test public void listRecallUsesOnlyTheFourthBranchOfTheSharedPlayerTask() {
+        Assume.assumeTrue(host417);
+        Code source = new Code(method(DELETE_TASK_SOURCE, "LIZ", "V", "Ljava/util/ArrayList;", "LX/0I17;"));
+        int constructor = callIndex(source, LIST_TASK, "<init>", 0);
+        RegisterRangeInstruction task = (RegisterRangeInstruction) source.at(constructor);
+        assertEquals(6, task.getRegisterCount());
+        assertEquals(3, precedingLiteral(source, constructor, task.getStartRegister() + 5));
+        assertScheduledObject(source, constructor);
+        Code code = new Code(method(LIST_TASK, "invoke", OBJECT));
+        assertTrue(AccessFlags.FINAL.isSet(field(LIST_TASK, "$t", "I").getAccessFlags()));
+        Set<Integer> branch = reachable(code, code.switchBranch(3));
+        assertTrue(calls(code, branch, RECALL, recallMethod));
+        assertTrue(containsString(code, branch, "safety_check_recall"));
+        assertUnitReturn(code, branch);
+        for (int key = 0; key < 3; key++) {
+            assertFalse(calls(code, reachable(code, code.switchBranch(key)), RECALL, recallMethod));
+        }
     }
 
     @Test public void backgroundTaskPassesSafetyCheckAsTheDirectDeleteReasonRatherThanUsingLegacyPanelDeletion() {
@@ -179,18 +206,18 @@ public final class HiddenVideoHostContractTest {
                 ((FiveRegisterInstruction) code.at(delete)).getRegisterE());
         Set<Integer> body = reachable(code, 0);
         assertTrue(body.contains(delete));
-        assertFalse(calls(code, body, RECALL, "LJI"));
+        assertFalse(calls(code, body, RECALL, recallMethod));
         assertFalse(calls(code, body, "Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;", "LJLJL"));
         assertFalse(calls(code, body, "Lcom/ss/android/ugc/aweme/feed/panel/FullFeedFragmentPanel;", "LJLJL"));
     }
 
     @Test public void responseCacheBookkeepingPrecedesBothAsynchronousTasksWithTheirActualDiscriminators() {
         Code code = new Code(method(RESPONSE_CALLBACK, "LIZ", "V", "Ljava/util/ArrayList;",
-                legacy ? "LX/06fP;" : latest ? "LX/07jw;" : "LX/07hG;"));
-        int cache = latest ? -1 : callIndex(code, legacy ? "LX/04Ov;" : "LX/0Bj9;", "LIZJ", 0);
+                host417 ? "LX/0I17;" : legacy ? "LX/06fP;" : latest ? "LX/07jw;" : "LX/07hG;"));
+        int cache = latest || host417 ? -1 : callIndex(code, legacy ? "LX/04Ov;" : "LX/0Bj9;", "LIZJ", 0);
         int currentConstructor = callIndex(code, CURRENT_TASK, "<init>", 0);
         int backgroundConstructor = callIndex(code, BACKGROUND_TASK, "<init>", 0);
-        if (!latest) {
+        if (!latest && !host417) {
             assertTrue("Cache bookkeeping must remain before the current-item destructive task", cache < currentConstructor);
             assertTrue("Cache bookkeeping must remain before the background destructive task", cache < backgroundConstructor);
         }
@@ -206,15 +233,15 @@ public final class HiddenVideoHostContractTest {
         assertEquals(-1, callIndexOrMissing(code, CURRENT_TASK, "<init>", currentConstructor + 1));
         assertEquals(-1, callIndexOrMissing(code, BACKGROUND_TASK, "<init>", backgroundConstructor + 1));
         assertEquals("These callbacks schedule the mutations rather than directly deleting from the cache stage", -1,
-                callIndexOrMissing(code, RECALL, "LJI", 0));
+                callIndexOrMissing(code, RECALL, recallMethod, 0));
         assertEquals(-1, callIndexOrMissing(code, FEED_DATA, deleteMethod, 0));
     }
 
     @Test public void recallAddsTheGlobalMarkerBeforeNotifyingPanelsAndTheGenericDeleteDefaultHasNoSafetyReason() {
-        Code recall = new Code(method(RECALL, "LJI", "V", STRING));
+        Code recall = new Code(method(RECALL, recallMethod, "V", STRING));
         int add = callIndex(recall, "Ljava/util/Set;", "add", 0);
         int notify = callIndex(recall, "Lcom/ss/android/ugc/aweme/feed/adapter/FeedRecallHelper$FeedRecallCallBack;",
-                legacy ? "LLILLL" : latest ? "LLJILLL" : "LLIZ", 0);
+                host417 ? "LLIZLLLIL" : legacy ? "LLILLL" : latest ? "LLJILLL" : "LLIZ", 0);
         assertTrue("Blocking only the later event would leave the recall set mutated", add < notify);
         Code defaults = new Code(method(DEFAULTS, "LIZIZ", DELETE_RESULT, FEED_DATA, STRING));
         int none = stringIndex(defaults, "none");

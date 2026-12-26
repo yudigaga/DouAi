@@ -112,6 +112,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private boolean jumpLeftOrigin;
     private Runnable jumpPoll;
     private Method speedHolderAccessor;
+    private Method speedMedia;
     private Method getSpeed;
     private HostPlaybackSpeedAccess speedReader;
     private SpeedGestureNativeGate nativeSpeedGate;
@@ -320,12 +321,12 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         return settingsBlocks(aid) || needsPlaybackGuard() && expansion.blocks(aid);
     }
     private boolean needsPlaybackGuard() {
-        return expansion != null && (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413
+        return expansion != null && (!HostAdaptation.is413Or417()
                 || expansion.loop.configured());
     }
     private void installPlaybackExpansion(XposedInterface framework,HostScanReport report,ClassLoader loader) {
         if(positions==null)return;
-        boolean needsExplicitSeek=HostAdaptation.currentProfile()==HostAdaptation.PROFILE_413;
+        boolean needsExplicitSeek=HostAdaptation.is413Or417();
         BehaviorHookGroup group=newGroup("playback_expansion");
         try {
             if(needsExplicitSeek&&isPlaying==null)throw new IllegalStateException("Current video playing state unavailable");
@@ -389,7 +390,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
 
     public static boolean supportsResumePlayback(HostAdaptation.Profile profile) {
-        return profile==HostAdaptation.PROFILE_410||profile==HostAdaptation.PROFILE_413;
+        return profile==HostAdaptation.PROFILE_410||HostAdaptation.is413Or417(profile);
     }
 
     public static boolean supportsFeedAction(HostAdaptation.Profile profile, String action) {
@@ -404,7 +405,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 return AuthorSpeedRules.supports(profile);
             case "comment_search":
                 return LoadedCommentSearchHook.supportsLoadedSearch(profile);
-            case "comment_bookmarks": case "stop_budget":
+            case "comment_bookmarks":
+                return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_417;
+            case "stop_budget":
             case "filter_author_temp": case "filter_music_temp": case "temporary_feed_rules":
                 return profile == HostAdaptation.PROFILE_410;
             default:
@@ -770,13 +773,13 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
 
     public static boolean supportsGestureSeek(HostAdaptation.Profile profile, String prefix) {
         return profile == HostAdaptation.PROFILE_410
-                || (profile == HostAdaptation.PROFILE_413 && "double_tap".equals(prefix));
+                || (HostAdaptation.is413Or417(profile) && "double_tap".equals(prefix));
     }
 
     public static boolean supportsGestureAction(HostAdaptation.Profile profile, String prefix, String action) {
         if ("seek_back_10".equals(action) || "seek_forward_10".equals(action)) return supportsGestureSeek(profile, prefix);
         if ("like".equals(action)) return profile == HostAdaptation.PROFILE_410
-                || profile == HostAdaptation.PROFILE_413 && "double_tap".equals(prefix);
+                || HostAdaptation.is413Or417(profile) && "double_tap".equals(prefix);
         return supportsFeedAction(profile, action);
     }
 
@@ -956,7 +959,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
 
     private static Method assignedLikeHolder(HostScanReport report, ClassLoader loader, Method target) {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        if (profile != HostAdaptation.PROFILE_410 && profile != HostAdaptation.PROFILE_413) return null;
+        if (profile != HostAdaptation.PROFILE_410 && !HostAdaptation.is413Or417(profile)) return null;
         try {
             Method current = HostTargets.method(report, "auto_slide_current_holder", loader);
             if (!Modifier.isStatic(current.getModifiers()) && current.getParameterCount() == 0
@@ -1005,6 +1008,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             managerPause = HostTargets.method(report, "adv_gesture_player_pause", loader);
             Class<?> manager = setSpeed.getDeclaringClass();
             Class<?> info = getSpeed.getDeclaringClass();
+            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417) {
+                speedMedia = PlaybackPositionAccess.mediaGetter(info);
+            }
             if (!manager.isInterface() || !info.isInterface() || !info.isAssignableFrom(manager)
                     || !manager.isAssignableFrom(playerAccessor.getReturnType())
                     || speedHolderAccessor.getDeclaringClass() != playerAccessor.getDeclaringClass()
@@ -2208,7 +2214,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     public boolean authorSpeedBindingsReady() {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         return !closed && AuthorSpeedRules.supports(profile) && playerAccessor != null
-                && speedReader != null && setSpeed != null && (profile != HostAdaptation.PROFILE_413 || positions != null);
+                && speedReader != null && setSpeed != null && (!HostAdaptation.is413Or417(profile) || positions != null);
     }
 
     private boolean authorSpeedEnabled() {
@@ -2256,7 +2262,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             setAuthorSpeedWatching(automatic && target != null && aid != null);
             Object player = playerAccessor.invoke(currentPanel);
             if (player == null || !setSpeed.getDeclaringClass().isInstance(player)) return;
-            if (automatic && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+            if (automatic && HostAdaptation.is413Or417()) {
                 PlaybackPositionAccess.Snapshot current = playbackSnapshot(holder, root);
                 if (current == null || current.player != player || !current.aid.equals(aid)) return;
             }
@@ -2364,7 +2370,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             manualSpeedAid = aid;
             safeLog("Gesture speed submitted=" + requested + "; player=" + player.getClass().getName());
             operation.stage("speed_submitted", "requested=" + requested + ";readback_pending=true");
-            scheduleSpeedReadback(holder, root, player, requested, speedRevision, 0, operation, speedFlow);
+            scheduleSpeedReadback(holder, root, player, requested, speedRevision, 0, null, operation, speedFlow);
             if (announce) toast(root.getContext(), manualSpeedEnabled ? "倍速锁定目标：" + speedLabel(requested) + "x"
                     : "已选择正常播放：1x");
         } catch (ReflectiveOperationException | RuntimeException failure) {
@@ -2418,7 +2424,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private DouAiLog.Operation speedOperation;
 
     private void scheduleSpeedReadback(Object holder, View root, Object player,
-                                       float requested, long revision, int attempt, DouAiLog.Operation operation, com.douai.module.analytics.LocalAnalytics.FlowOperation speedFlow) {
+                                       float requested, long revision, int attempt, WeakReference<Object> expectedMedia,
+                                       DouAiLog.Operation operation, com.douai.module.analytics.LocalAnalytics.FlowOperation speedFlow) {
         WeakReference<Object> expectedHolder = new WeakReference<>(holder);
         WeakReference<View> expectedRoot = new WeakReference<>(root);
         WeakReference<Object> expectedPlayer = new WeakReference<>(player);
@@ -2438,6 +2445,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 if (speedOperation == operation) speedOperation = null;
                 return;
             }
+            WeakReference<Object> mediaSession = expectedMedia;
             try {
                 Object currentPanel = panel(currentHolder);
                 if (currentPanel == null || speedHolderAccessor.invoke(currentPanel) != currentHolder
@@ -2446,9 +2454,19 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                     if (speedOperation == operation) speedOperation = null;
                     return;
                 }
-                float reported = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413
+                // A reused manager may still expose the preceding item's engine at selection time.
+                Object media = speedMedia == null ? null : speedMedia.invoke(currentPlayer);
+                boolean bound = speedMedia == null || PlaybackPositionAccess.matchesMedia(media, expectedAid);
+                if (mediaSession != null && (!bound || mediaSession.get() != media)) {
+                    operation.finish(DouAiLog.Outcome.CANCELLED, "readback_media_changed", "requested=" + requested);
+                    if (speedOperation == operation) speedOperation = null;
+                    return;
+                }
+                if (bound && media != null && mediaSession == null) mediaSession = new WeakReference<>(media);
+                float reported = !bound ? Float.NaN : HostAdaptation.is413Or417()
                         ? speedReader.readEffectiveOrPending(currentPlayer) : speedReader.readEffective(currentPlayer);
-                if (revision != speedRevision || ownedSpeedPlayer.get() != currentPlayer) {
+                if (revision != speedRevision || ownedSpeedPlayer.get() != currentPlayer
+                        || (bound && speedMedia != null && speedMedia.invoke(currentPlayer) != media)) {
                     operation.finish(DouAiLog.Outcome.CANCELLED, "readback_revision_changed", "requested=" + requested);
                     if (speedOperation == operation) speedOperation = null;
                     return;
@@ -2462,30 +2480,33 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                     safeLog("Gesture speed readback confirmed: requested=" + requested + "; reported=" + reported);
                     return;
                 }
-                if (attempt == 2) {
-                    boolean awaitingSample = Float.isNaN(reported);
+                boolean awaitingSample = Float.isNaN(reported);
+                // 41.7 populates the effective command from an asynchronous speed-change callback.
+                if (attempt >= (speedMedia != null && awaitingSample ? 5 : 2)) {
                     operation.finish(DouAiLog.Outcome.UNCONFIRMED,
                             awaitingSample ? "readback_unavailable" : "readback_mismatch",
                             "requested=" + requested + ";reported=" + (awaitingSample ? "pending" : reported)
-                                    + ";attempts=3;engine_sample_pending=" + awaitingSample);
+                                    + ";attempts=" + (attempt + 1) + ";engine_sample_pending=" + (bound && awaitingSample)
+                                    + (bound ? "" : ";media_target_pending=true"));
                     if (speedOperation == operation) speedOperation = null;
                     safeLog("Gesture speed readback unconfirmed: requested=" + requested + "; reported="
                             + (awaitingSample ? "pending" : reported) + "; setter completed, playback may update asynchronously");
+                    return;
                 }
             } catch (ReflectiveOperationException | RuntimeException failure) {
                 operation.error("speed_readback", failure);
-                if (attempt == 2) {
-                    operation.finish(DouAiLog.Outcome.UNCONFIRMED, "readback_unavailable", "setter_returned=true;attempts=3");
+                if (attempt >= 2) {
+                    operation.finish(DouAiLog.Outcome.UNCONFIRMED, "readback_unavailable",
+                            "setter_returned=true;attempts=" + (attempt + 1));
                     if (speedOperation == operation) speedOperation = null;
-                }
-                if (attempt == 2) {
                     safeLog("Gesture speed readback unavailable: " + failure.getMessage());
+                    return;
                 }
             }
-            if (attempt < 2 && revision == speedRevision) scheduleSpeedReadback(currentHolder, currentRoot, currentPlayer,
-                    requested, revision, attempt + 1, operation, speedFlow);
+            if (revision == speedRevision) scheduleSpeedReadback(currentHolder, currentRoot, currentPlayer,
+                    requested, revision, attempt + 1, mediaSession, operation, speedFlow);
         });
-        main.postDelayed(speedReadback, attempt == 0 ? 150L : attempt == 1 ? 350L : 500L);
+        main.postDelayed(speedReadback, attempt == 0 ? 150L : attempt == 1 ? 350L : 250L * attempt);
     }
 
     private void cancelSpeedReadback() {

@@ -76,7 +76,7 @@ final class NativeCommentPublisher implements AutoCloseable {
         resolveAweme = HostTargets.method(report, "portrait_comment_aweme_resolver", loader);
         modelText = HostTargets.field(modelConstructor.getDeclaringClass(), "a");
         modelContext = HostTargets.field(modelConstructor.getDeclaringClass(), "y");
-        douyin413 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        douyin413 = HostAdaptation.is413Or417();
         if (!douyin413) voice = resolveAudioBinding();
         this.log = log;
         diagnostics = new CommentAudioDiagnostics(log, namespace);
@@ -232,7 +232,8 @@ final class NativeCommentPublisher implements AutoCloseable {
     private static boolean correctAudioCallback(Object callback, Field selector) {
         if (selector == null) return true;
         if (!selector.getDeclaringClass().isInstance(callback)) return false;
-        try { return selector.getInt(callback) == 0x7e; }
+        int expected = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? 153 : 126;
+        try { return selector.getInt(callback) == expected; }
         catch (IllegalAccessException | RuntimeException unavailable) { return false; }
     }
 

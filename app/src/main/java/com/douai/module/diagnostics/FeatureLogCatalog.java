@@ -176,6 +176,10 @@ public final class FeatureLogCatalog {
         Object failure = entry.installedKey.isEmpty() ? null : runtime.get(entry.installedKey
                 .replace(".installed", ".failure").replace("_installed", "_failure"));
         boolean failed = failure != null && !String.valueOf(failure).isEmpty();
+        if ("comment_ai".equals(entry.id) && Boolean.TRUE.equals(runtime.get("feature.comment_ai.native_only"))
+                && !installed && !failed) {
+            return new State(enabled, "native_only", "not_required", DouAiLog.reference(""), "not_required");
+        }
         String dependencies = dependencyState(entry, runtime);
         String availability = failed ? "unavailable" : !configurationReady ? "pending"
                 : "missing".equals(dependencies) ? "dependency_missing"

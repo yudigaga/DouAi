@@ -755,10 +755,16 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         if (!suppressed.isEmpty()) { replyRing.detach(); replyPresentation(activity, suppressed, "", 0); return; }
         Pending item = currentReply();
         int count = 0;
-        for (Pending value : pending.values()) if (isReply(value.kind) && enabled(value.kind) && value.state.get() < FINISHED) count++;
+        boolean hasCommentReply = false;
+        for (Pending value : pending.values()) {
+            if (!isReply(value.kind) || !enabled(value.kind) || value.state.get() >= FINISHED) continue;
+            count++;
+            if (AutomationHistoryStore.COMMENT_REPLY.equals(value.kind)) hasCommentReply = true;
+        }
         Pending unknown = submittedReply != null && enabled(submittedReply.kind) ? submittedReply : null;
         Entry failure = lastReplyFailure();
         if (item == null && unknown == null && failure == null) { replyRing.detach(); replyPresentation(activity, "empty", "", 0); return; }
+        if (item == null) hasCommentReply = AutomationHistoryStore.COMMENT_REPLY.equals(unknown == null ? failure.kind : unknown.kind);
         String phase = item == null ? unknown == null ? "failed" : "submitted" : item.phase;
         float progress = -1;
         int seconds = 0;
@@ -777,7 +783,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
             progress = -1;
         }
         try {
-            replyRing.show(activity, count, seconds, phase, progress);
+            replyRing.show(activity, count, seconds, phase, progress, hasCommentReply);
             replyPresentation(activity, "show", phase, count);
         } catch (RuntimeException unavailable) {
             replyPresentation(activity, "attach_failed", phase, count);
@@ -796,10 +802,10 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         CommentRingView view = replyRing.view();
         boolean attached = view.isAttachedToWindow();
         boolean shown = view.isShown();
-        boolean parentMatch = activity != null && activity.getWindow() != null
-                && view.getParent() == activity.getWindow().getDecorView();
+        boolean parentMatch = activity != null && replyRing.hasExpectedParent();
+        boolean dialog = parentMatch && activity.getWindow() != null && view.getParent() != activity.getWindow().getDecorView();
         String next = state + '|' + phase + '|' + count + '|' + owner + '|' + kind
-                + '|' + attached + '|' + shown + '|' + parentMatch + '|' + tipEnabled(AutomationHistoryStore.REPLY)
+                + '|' + attached + '|' + shown + '|' + parentMatch + '|' + dialog + '|' + tipEnabled(AutomationHistoryStore.REPLY)
                 + '|' + (item == null ? "" : item.trace.traceId());
         if (next.equals(replyPresentation)) return;
         replyPresentation = next;
@@ -807,7 +813,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
                 + " activity=" + owner + " tip=" + tipEnabled(AutomationHistoryStore.REPLY));
         String evidence = "kind=" + kind + ";phase=" + phase + ";count=" + count + ";activity=" + owner
                 + ";tip=" + tipEnabled(AutomationHistoryStore.REPLY) + ";attached=" + attached
-                + ";shown=" + shown + ";parent_match=" + parentMatch;
+                + ";shown=" + shown + ";parent_match=" + parentMatch + ";dialog=" + dialog;
         // A request and observed View flags do not prove visibility above other windows.
         Runnable record = () -> DouAiLog.event("automation_dispatch", "reply_overlay_state",
                 "show".equals(state) ? "show_requested" : state, evidence);

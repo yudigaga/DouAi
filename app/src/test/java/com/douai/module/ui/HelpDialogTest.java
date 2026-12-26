@@ -154,6 +154,25 @@ public final class HelpDialogTest {
         assertFalse(text.contains("0.25 至 4"));
     }
 
+    @Test public void apiNetworkHelpIsSearchableByAppAndExplainsSurfingRules() {
+        AlertDialog help = openHelp();
+        View root = help.getWindow().getDecorView();
+        EditText search = root.findViewWithTag("help.search");
+        for (String query : new String[]{"API 网络分流", "surfing tts", "io.github.yudigaga.douai"}) {
+            search.setText(query);
+            assertNotNull(query, root.findViewWithTag("help.topic.api_network"));
+        }
+        root.findViewWithTag("help.topic.api_network").performClick();
+        ShadowLooper.idleMainLooper();
+        String text = ((TextView) root.findViewWithTag("help.body")).getText().toString();
+        assertTrue(text.contains("无需把抖音加入代理"));
+        assertTrue(text.contains("不会改由抖音发起"));
+        assertTrue(text.contains("白名单模式下，保留原有应用"));
+        assertTrue(text.contains("0:io.github.yudigaga.douai"));
+        assertTrue(text.contains("黑名单模式下，确保 DouAi 未被排除"));
+        assertTrue(text.contains("取决于分流规则"));
+    }
+
     @Test public void modelHelpSeparatesSavingProfilesFromChoosingAFeatureOrGlobalDefault() {
         HelpContent.Section models = HelpContent.search("模型管理").stream()
                 .filter(section -> "models".equals(section.id)).findFirst().get();
@@ -168,6 +187,19 @@ public final class HelpDialogTest {
         assertFalse(text.contains("添加并启用"));
         assertFalse(text.contains("全局启用模型"));
         assertFalse(text.contains("先启用全局"));
+    }
+
+    @Test public void speechHelpExplainsUnfilteredBrowsingAndTheLocalCache() {
+        String voices = helpPart("speech", "音色标签、搜索与中文译名");
+        assertTrue(voices.contains("默认不限语言"));
+        assertTrue(voices.contains("查看音色"));
+        assertTrue(voices.contains("重置筛选"));
+        assertTrue(voices.contains("加载更多"));
+        assertTrue(voices.contains("从上次的进度继续加载"));
+        assertTrue(voices.contains("全部有效缓存"));
+        assertTrue(helpPart("speech", "Breeze Blue 语音指令").contains("自动、开启或关闭"));
+        assertTrue(helpPart("speech", "配置 Fish Audio").contains("s3-pro-free"));
+        assertTrue(helpPart("speech", "Fish Audio 朗读与高级设置").contains("balanced"));
     }
 
     @Test public void autoCommentSwitchAndHelpExplainWhenACommentCanStillBeCancelled() {

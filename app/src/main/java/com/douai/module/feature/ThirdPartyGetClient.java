@@ -2,6 +2,7 @@ package com.douai.module.feature;
 
 import com.douai.module.config.ThirdPartyDownloadSettings;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.network.ProviderNetwork;
 
 import org.json.JSONObject;
 
@@ -30,6 +31,7 @@ import java.util.regex.Pattern;
 
 /** GET-only adapter for user-configured share-link parsers. */
 public final class ThirdPartyGetClient {
+    static DownloadTransfer.Connections parserConnections = uri -> ProviderNetwork.open(uri.toURL());
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 30_000;
@@ -57,9 +59,10 @@ public final class ThirdPartyGetClient {
         private boolean started;
         private HttpURLConnection connection;
 
-        public Request() { this(null, uri -> (HttpURLConnection) uri.toURL().openConnection()); }
-        Request(DownloadTransfer transfer, DownloadTransfer.Connections connections) {
-            this.transfer = transfer; this.connections = connections;
+        public Request() { this(null); }
+        Request(DownloadTransfer transfer) {
+            this.transfer = transfer;
+            this.connections = parserConnections;
         }
 
         public String fetch(String template, String shareText, String appId,

@@ -91,7 +91,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
                                       LocalOptions options, Consumer<String> log) throws Exception {
         this.options = options;
         this.log = log;
-        recordOnly = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        recordOnly = HostAdaptation.is413Or417();
         inputApi = recordOnly ? null : HostTargets.method(report, "dm_speech_input_api", loader);
         content = recordOnly ? null : HostTargets.method(report, "dm_speech_content", loader);
         editText = recordOnly ? null : HostTargets.method(report, "dm_speech_edit_text", loader);
@@ -145,7 +145,7 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
                     hook.textSpeech413 = DirectMessageSpeech413.install(framework, report, loader, messaging,
                             () -> hook.options, () -> hook.context);
                 } catch (Exception | LinkageError unavailable) {
-                    DouAiLog.failure("dm_tts", "native_413_installation", unavailable);
+                    DouAiLog.failure("dm_tts", "native_text_send_installation", unavailable);
                 }
             }
             return hook;
@@ -447,7 +447,8 @@ public final class DirectMessageSpeechHook implements AutoCloseable {
     private boolean isPrivateRecording(Object callback, Object owner) {
         try {
             Object session = recordSession.get(owner);
-            return recordVariant.getInt(callback) == 2 && privateSession.isInstance(session)
+            int variant = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? 1 : 2;
+            return recordVariant.getInt(callback) == variant && privateSession.isInstance(session)
                     && conversationId.invoke(session) instanceof String id && !id.isEmpty();
         } catch (ReflectiveOperationException | RuntimeException unavailable) { return false; }
     }

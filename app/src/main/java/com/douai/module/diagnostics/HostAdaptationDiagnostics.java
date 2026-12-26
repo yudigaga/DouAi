@@ -62,7 +62,7 @@ public final class HostAdaptationDiagnostics {
         int uninstalled = 0;
         for (HostFeatureCatalog.Feature feature : HostFeatureCatalog.getFeatures()) {
             StringBuilder missing = new StringBuilder();
-            for (String rule : feature.rules) {
+            for (String rule : feature.rulesFor(profile)) {
                 RuleScanResult result = report == null ? null : report.getResults().get(rule);
                 if (result == null || result.getStatus() != RuleScanResult.Status.UNIQUE) {
                     if (missing.length() > 0) missing.append(", ");
@@ -106,7 +106,7 @@ public final class HostAdaptationDiagnostics {
                 if (message.startsWith(prefix)) {
                     String rule = message.substring(prefix.length());
                     for (HostFeatureCatalog.Feature feature : HostFeatureCatalog.getFeatures()) {
-                        if (feature.rules.contains(rule)) { contract = prefix + rule; break; }
+                        if (feature.rulesFor(HostAdaptation.currentProfile()).contains(rule)) { contract = prefix + rule; break; }
                     }
                 }
             }
@@ -240,7 +240,9 @@ public final class HostAdaptationDiagnostics {
         if (snapshot.containsKey("hidden_skip_enabled")) {
             detail.append("\n视频跳过保护：开关")
                     .append(snapshot.getBoolean("hidden_skip_enabled") ? "开启" : "关闭")
-                    .append(snapshot.getBoolean("hidden_skip_installed") ? "，四处 Hook 完整安装。" : "，Hook 未完整安装。")
+                    .append(!snapshot.getBoolean("hidden_skip_installed") ? "，Hook 未完整安装。"
+                            : HostAdaptation.PROFILE_417.versionName.equals(snapshot.getString("host_version_name"))
+                            ? "，三处 Hook 完整安装。" : "，四处 Hook 完整安装。")
                     .append("\n当前安全召回：命中 ").append(hiddenCount(snapshot, "hidden_skip_current_hits"))
                     .append("，拦截 ").append(hiddenCount(snapshot, "hidden_skip_current_blocked"))
                     .append("；后台自动移除：命中 ").append(hiddenCount(snapshot, "hidden_skip_background_hits"))

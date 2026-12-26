@@ -64,7 +64,7 @@ public final class CommentVoiceHook implements AutoCloseable {
                                             Consumer<String> log) throws Exception {
         CommentVoiceHook hook = new CommentVoiceHook(options, log == null ? ignored -> { } : log);
         try {
-            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+            if (HostAdaptation.is413Or417()) {
                 hook.installRecordingPreview(framework, report, loader);
                 return hook;
             }

@@ -37,7 +37,7 @@ public final class PlaybackReadingDialog {
     public static void showExport(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek){open(owner,aweme,current,stableOwner,seek,"export");}
     public static void showAsk(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek){open(owner,aweme,current,stableOwner,seek,"ask");}
     public static boolean supports(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
     private static void open(Activity owner,Object aweme,BooleanSupplier current,BooleanSupplier stableOwner,LongPredicate seek,String action){
         if(!supports(HostAdaptation.currentProfile()))return;

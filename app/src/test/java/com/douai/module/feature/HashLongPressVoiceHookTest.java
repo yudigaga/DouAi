@@ -5,6 +5,7 @@ import android.view.View;
 import android.widget.EditText;
 
 import com.douai.module.config.LocalOptions;
+import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -21,6 +22,23 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
 public final class HashLongPressVoiceHookTest {
+    @Test public void replyIdentity417UsesTheBoundCommentFieldAndRejectsAnEmptyTarget() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            class ContextFields { public String groupId = "123", serviceId; }
+            class Reply { public String cid = "456"; }
+            ContextFields context = new ContextFields();
+            Reply reply = new Reply();
+            assertArrayEquals(new String[]{"123", "", "456"}, HashLongPressVoiceHook.commentKey(context, reply));
+            assertArrayEquals(new String[]{"123", "", ""}, HashLongPressVoiceHook.commentKey(context, null));
+            reply.cid = "";
+            assertThrows(IllegalStateException.class, () -> HashLongPressVoiceHook.commentKey(context, reply));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
     @Test public void nonHashDelegatesToTheOriginalNativeLongListenerExactlyOnce() throws Throwable {
         Fixture f = new Fixture(true);
         f.editor.setText("native text");

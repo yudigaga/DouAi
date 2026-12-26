@@ -69,7 +69,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
     }
 
     enum HiddenSafetyTaskContract {
-        HOST_406(0, null, null), HOST_408(0, null, null), HOST_410(2, 3, null);
+        HOST_406(0, null, null), HOST_408(0, null, null), HOST_410(2, 3, null), HOST_417(0, 1, null);
         final int currentBranch;
         final Integer secondaryCurrentBranch;
         final Integer backgroundBranch;
@@ -87,6 +87,8 @@ public final class HostBehaviorHooks implements AutoCloseable {
                     && "LX/12bW;".equals(background)) return HOST_408;
             if ("Lkotlin/jvm/internal/ALambdaS43S1500000_47;".equals(current)
                     && "LX/1R3E;".equals(background)) return HOST_410;
+            if ("Lkotlin/jvm/internal/ALambdaS28S1500000_9;".equals(current)
+                    && "LX/0I1t;".equals(background)) return HOST_417;
             throw new IllegalStateException("Hidden video safety task profile combination changed");
         }
     }
@@ -108,7 +110,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
         if (profile != HostAdaptation.PROFILE_413) {
             hooks.installHiddenSkip(framework, report, loader, hiddenContract);
         }
-        if (profile == HostAdaptation.PROFILE_413) {
+        if (HostAdaptation.is413Or417(profile)) {
             // The shared insertion helpers also serve manual playback and safety reminders.
             hooks.suppress(framework, report, loader, "prevent_insert_video", false,
                     "adv_ui_insert_recommend_push", "adv_ui_insert_rank_data", "adv_ui_insert_rank_panel");
@@ -120,7 +122,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
         hooks.suppress(framework, report, loader, "block_long_press_speed", null,
                 "adv_ui_long_press_speed");
         boolean scopedBottomSpace = hooks.installBlackEdges(framework, report, loader);
-        if (profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413) {
+        if (profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile)) {
             try {
                 hooks.videoFraming = FeedVideoFraming.install(framework, report, loader,
                         VideoCropSettings.read(options), hooks.log,
@@ -319,28 +321,41 @@ public final class HostBehaviorHooks implements AutoCloseable {
                                    HiddenSafetyTaskContract fixtureContract) {
         BehaviorHookGroup group = newGroup(HIDDEN_SKIP);
         try {
-            Method baseDelete = HostTargets.method(report, "adv_ui_delete_aweme", loader);
-            Method fullDelete = HostTargets.method(report, "adv_ui_delete_aweme_full_feed", loader);
             Method currentTask = HostTargets.method(report, "adv_ui_hidden_recall_task", loader);
             Method backgroundTask = HostTargets.method(report, "adv_ui_hidden_background_task", loader);
             HiddenSafetyTaskContract contract = fixtureContract != null ? fixtureContract
                     : HiddenSafetyTaskContract.resolve(
                             HostTargets.candidate(report, "adv_ui_hidden_recall_task").getClassDescriptor(),
                             HostTargets.candidate(report, "adv_ui_hidden_background_task").getClassDescriptor());
-            for (Method target : new Method[]{baseDelete, fullDelete}) {
+            boolean host417 = contract == HiddenSafetyTaskContract.HOST_417;
+            if (host417 != (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417)) {
+                throw new IllegalStateException("Hidden video task profile mismatch");
+            }
+            // 41.7 also removes and reinserts an existing card when reordering the feed.
+            Method[] panelDeletes = host417 ? new Method[0] : new Method[]{
+                    HostTargets.method(report, "adv_ui_delete_aweme", loader),
+                    HostTargets.method(report, "adv_ui_delete_aweme_full_feed", loader)};
+            Method listTask = host417 ? HostTargets.method(report, "adv_ui_hidden_list_recall_task", loader) : null;
+            if (host417 && fixtureContract == null && !"Lkotlin/jvm/internal/ALambdaS171S1300000_9;".equals(
+                    HostTargets.candidate(report, "adv_ui_hidden_list_recall_task").getClassDescriptor())) {
+                throw new IllegalStateException("Hidden video list task changed");
+            }
+            for (Method target : panelDeletes) {
                 Class<?>[] parameters = target.getParameterTypes();
                 if (Modifier.isStatic(target.getModifiers()) || target.getReturnType() != void.class
                         || parameters.length != 2 || parameters[0] != int.class || parameters[1].isPrimitive()) {
                     throw new IllegalStateException("Hidden video legacy removal contract changed");
                 }
             }
-            for (Method target : new Method[]{currentTask, backgroundTask}) {
+            for (Method target : new Method[]{currentTask, backgroundTask, listTask}) {
+                if (target == null) continue;
                 if (Modifier.isStatic(target.getModifiers()) || target.getParameterCount() != 0
                         || target.getReturnType() != Object.class || !"invoke".equals(target.getName())) {
                     throw new IllegalStateException("Hidden video safety task contract changed");
                 }
             }
             Field discriminator = currentTask.getDeclaringClass().getDeclaredField("$t");
+            Field listDiscriminator = host417 ? listTask.getDeclaringClass().getDeclaredField("$t") : null;
             Field backgroundDiscriminator = null;
             if (contract.backgroundBranch != null) {
                 backgroundDiscriminator = backgroundTask.getDeclaringClass().getDeclaredField("$t");
@@ -349,7 +364,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
                     if ("$t".equals(field.getName())) throw new IllegalStateException("Dedicated safety task unexpectedly has a discriminator");
                 }
             }
-            for (Field field : new Field[]{discriminator, backgroundDiscriminator}) {
+            for (Field field : new Field[]{discriminator, listDiscriminator, backgroundDiscriminator}) {
                 if (field == null) continue;
                 if (field.getType() != int.class || Modifier.isStatic(field.getModifiers())) {
                     throw new IllegalStateException("Hidden video safety task discriminator changed");
@@ -365,25 +380,29 @@ public final class HostBehaviorHooks implements AutoCloseable {
             Object hostUnit = instance.get(null);
             if (!unitType.isInstance(hostUnit)) throw new IllegalStateException("Host Kotlin Unit instance unavailable");
 
-            // Ready remains false until all four handles exist, including during partial installation.
-            group.add(framework, baseDelete, chain -> enabled(HIDDEN_SKIP) ? null : chain.proceed());
-            group.add(framework, fullDelete, chain -> enabled(HIDDEN_SKIP) ? null : chain.proceed());
-            group.add(framework, currentTask, chain -> {
-                if (closed || !hiddenSkipReady || !group.isActive()) return chain.proceed();
-                int branch;
-                try { branch = discriminator.getInt(chain.getThisObject()); }
-                catch (ReflectiveOperationException | RuntimeException failure) {
-                    hiddenSkipReady = false;
-                    group.fail(failure);
-                    return chain.proceed();
-                }
-                if (!contract.blocksCurrentBranch(branch)) return chain.proceed();
-                hiddenCurrentHits.incrementAndGet();
-                if (!enabled(HIDDEN_SKIP)) return chain.proceed();
-                hiddenCurrentBlocked.incrementAndGet();
-                logHiddenSkipOnce(hiddenCurrentLogged, "current");
-                return hostUnit;
-            });
+            for (Method target : panelDeletes) {
+                group.add(framework, target, chain -> enabled(HIDDEN_SKIP) ? null : chain.proceed());
+            }
+            for (Method task : host417 ? new Method[]{currentTask, listTask} : new Method[]{currentTask}) {
+                Field branchField = task == listTask ? listDiscriminator : discriminator;
+                group.add(framework, task, chain -> {
+                    if (closed || !hiddenSkipReady || !group.isActive()) return chain.proceed();
+                    int branch;
+                    try { branch = branchField.getInt(chain.getThisObject()); }
+                    catch (ReflectiveOperationException | RuntimeException failure) {
+                        hiddenSkipReady = false;
+                        group.fail(failure);
+                        return chain.proceed();
+                    }
+                    // The list lambda also dispatches playback and seek callbacks on branches 0–2.
+                    if (task == listTask ? branch != 3 : !contract.blocksCurrentBranch(branch)) return chain.proceed();
+                    hiddenCurrentHits.incrementAndGet();
+                    if (!enabled(HIDDEN_SKIP)) return chain.proceed();
+                    hiddenCurrentBlocked.incrementAndGet();
+                    logHiddenSkipOnce(hiddenCurrentLogged, "current");
+                    return hostUnit;
+                });
+            }
             group.add(framework, backgroundTask, chain -> {
                 if (closed || !hiddenSkipReady || !group.isActive()) return chain.proceed();
                 if (backgroundBranchField != null) {
@@ -403,7 +422,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
                 return hostUnit;
             });
             hiddenSkipReady = true;
-            reportInstalled(HIDDEN_SKIP, 4);
+            reportInstalled(HIDDEN_SKIP, host417 ? 3 : 4);
         } catch (Throwable failure) {
             hiddenSkipReady = false;
             group.fail(failure);
@@ -425,7 +444,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
     private void installUpdates(XposedInterface framework, HostScanReport report, ClassLoader loader) {
         String key = "remove_update_dialog";
         BehaviorHookGroup group = newGroup(key);
-        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413) {
+        if (HostAdaptation.is413Or417()) {
             installOptionalUpdates413(framework, report, loader, key, group);
             return;
         }
@@ -498,7 +517,7 @@ public final class HostBehaviorHooks implements AutoCloseable {
     private boolean installBlackEdges(XposedInterface framework, HostScanReport report, ClassLoader loader) {
         String key = "hide_video_black_edges";
         BehaviorHookGroup group = newGroup(key);
-        boolean scopedBottomSpace = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413;
+        boolean scopedBottomSpace = HostAdaptation.is413Or417();
         try {
             Method method = HostTargets.method(report, "adv_ui_black_spaces", loader);
             Field top = HostTargets.field(method.getDeclaringClass(), "i");

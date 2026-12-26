@@ -67,7 +67,7 @@ public final class PlayerSpeedHostContractTest {
     private static final Map<String, ClassDef> TYPES = new HashMap<>();
     private static File apk;
     private static String infoImplementation, commandDispatcher, previousMetricGetter, nativeDetector, frameContainer,
-            mediaParamsCaller;
+            mediaParamsCaller, commandGetter, sdkProvider;
 
     @BeforeClass public static void readOriginalPlayerFacts() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
@@ -77,20 +77,29 @@ public final class PlayerSpeedHostContractTest {
         HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
         boolean legacy = profile == HostAdaptation.PROFILE_406;
         boolean modern = profile == HostAdaptation.PROFILE_410;
-        infoImplementation = legacy ? "LX/0DZZ;" : modern ? "LX/0Gi9;" : "LX/0G5v;";
-        commandDispatcher = legacy ? "LX/0DMZ;" : modern
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        boolean recent = HostAdaptation.is413Or417(profile);
+        commandGetter = recent ? "LJFF" : "LJI";
+        sdkProvider = host417 ? "LX/0HXQ;" : recent ? "LX/1U8R;" : "LX/0GmS;";
+        infoImplementation = host417 ? "LX/0HQk;" : recent ? "LX/1U8G;"
+                : legacy ? "LX/0DZZ;" : modern ? "LX/0Gi9;" : "LX/0G5v;";
+        commandDispatcher = legacy ? "LX/0DMZ;" : modern || recent
                 ? "Lcom/ss/android/ugc/aweme/o/oplayer/client/player/ability/DPlayAbility;" : "LX/0Fsa;";
-        nativeDetector = legacy ? "LX/1Z4d;" : modern ? "LX/1fN4;" : "LX/1eom;";
-        frameContainer = legacy ? "LX/06ns;" : modern ? "LX/0HI9;" : "LX/07rz;";
-        mediaParamsCaller = legacy ? "LX/0Cz1;" : modern ? "LX/0GGt;" : "LX/0FfW;";
-        previousMetricGetter = legacy || modern ? "LJFF" : "LJIIJ";
+        nativeDetector = host417 ? "LX/1ksN;" : recent ? "LX/1hhQ;"
+                : legacy ? "LX/1Z4d;" : modern ? "LX/1fN4;" : "LX/1eom;";
+        frameContainer = host417 ? "LX/0Hvz;" : recent ? "LX/0uk9;"
+                : legacy ? "LX/06ns;" : modern ? "LX/0HI9;" : "LX/07rz;";
+        mediaParamsCaller = host417 ? "LX/0GyA;" : recent ? "LX/0EdI;"
+                : legacy ? "LX/0Cz1;" : modern ? "LX/0GGt;" : "LX/0FfW;";
+        previousMetricGetter = host417 ? "LJIJJLI" : recent ? "LJIL" : legacy || modern ? "LJFF" : "LJIIJ";
         Set<String> wanted = new HashSet<>(Arrays.asList(INFO, WRAPPER, MANAGER, SPEED_COMMAND,
                 REAL_SPEED_COMMAND, ABILITY, infoImplementation, commandDispatcher, nativeDetector, GESTURE_CONTAINER, frameContainer,
                 VIDEO_ENGINE, CACHED_ENGINE, BASE_ENGINE, PLAYBACK_PARAMS, MEDIA_PLAYER, TT_MEDIA_PLAYER,
                 MEDIA_CLIENT, TT_PLAYER_CLIENT, TT_PLAYER, mediaParamsCaller));
         wanted.add(VIDEO_HOLDER);
         wanted.add(ITEM_PARAMS);
-        if (modern) wanted.add(OPERATE_PROVIDER);
+        if (host417) wanted.addAll(List.of("LX/0HFg;", "LX/0Gy8;", "LX/0Gy9;"));
+        if (modern || recent) wanted.add(OPERATE_PROVIDER);
         try (ZipFile archive = new ZipFile(apk)) {
             var entries = archive.entries();
             while (entries.hasMoreElements() && !wanted.isEmpty()) {
@@ -138,15 +147,16 @@ public final class PlayerSpeedHostContractTest {
             assertEquals(entry.getKey(), entry.getValue(), rule.getClassDescriptor());
             assertEquals("Speed reads must query PlayerCommand, not the legacy property-10 metric: " + entry.getKey(),
                     QUERY_DESCRIPTOR, rule.getMethodDescriptor());
-            assertEquals(entry.getKey(), "LJI", rule.getMethodName());
-            method(entry.getValue(), "LJI", "Ljava/lang/Object;", COMMAND);
+            assertEquals(entry.getKey(), commandGetter, rule.getMethodName());
+            method(entry.getValue(), commandGetter, "Ljava/lang/Object;", COMMAND);
         }
         assertCommandRule(rules, "adv_player_speed_command", SPEED_COMMAND);
         assertCommandRule(rules, "adv_player_real_speed_command", REAL_SPEED_COMMAND);
     }
 
     @Test public void allVerifiedProfilesSelectTheSameSemanticCommandContract() throws Exception {
-        for (HostAdaptation.Profile profile : HostApkTestProfile.profiles()) {
+        for (HostAdaptation.Profile profile : List.of(HostAdaptation.PROFILE_406, HostAdaptation.PROFILE_408,
+                HostAdaptation.PROFILE_410, HostAdaptation.PROFILE_413, HostAdaptation.PROFILE_417)) {
             String asset = profile.rulesAsset;
             HostRuleSet rules;
             try (FileInputStream input = new FileInputStream(HostApkTestProfile.assetFile(asset))) {
@@ -154,7 +164,7 @@ public final class PlayerSpeedHostContractTest {
             }
             for (String id : new String[]{"adv_player_get_speed", "adv_player_manager_get_speed", "adv_gesture_player_get_speed"}) {
                 assertEquals(asset + ":" + id, QUERY_DESCRIPTOR, rule(rules, id).getMethodDescriptor());
-                assertEquals(asset + ":" + id, "LJI", rule(rules, id).getMethodName());
+                assertEquals(asset + ":" + id, HostAdaptation.is413Or417(profile) ? "LJFF" : "LJI", rule(rules, id).getMethodName());
             }
             assertCommandRule(rules, "adv_player_speed_command", SPEED_COMMAND);
             assertCommandRule(rules, "adv_player_real_speed_command", REAL_SPEED_COMMAND);
@@ -162,8 +172,8 @@ public final class PlayerSpeedHostContractTest {
     }
 
     @Test public void originalFacadeQueriesForwardTheTypedCommandAndItsSingletonIsStaticFinal() {
-        assertTrue(calls(method(WRAPPER, "LJI", "Ljava/lang/Object;", COMMAND), ABILITY, "LJI", "Ljava/lang/Object;", COMMAND));
-        assertTrue(calls(method(MANAGER, "LJI", "Ljava/lang/Object;", COMMAND), INFO, "LJI", "Ljava/lang/Object;", COMMAND));
+        assertTrue(calls(method(WRAPPER, commandGetter, "Ljava/lang/Object;", COMMAND), ABILITY, commandGetter, "Ljava/lang/Object;", COMMAND));
+        assertTrue(calls(method(MANAGER, commandGetter, "Ljava/lang/Object;", COMMAND), INFO, commandGetter, "Ljava/lang/Object;", COMMAND));
         for (String command : new String[]{SPEED_COMMAND, REAL_SPEED_COMMAND}) {
             Field singleton = null;
             for (Field field : TYPES.get(command).getFields()) if ("f".equals(field.getName())) singleton = field;
@@ -191,9 +201,9 @@ public final class PlayerSpeedHostContractTest {
     }
 
     @Test public void desiredAndRealSpeedRemainSeparateHostContracts() throws Exception {
-        if (HostApkTestProfile.is410(apk)) {
-            Method dispatch = method(commandDispatcher, "LJI", "Ljava/lang/Object;", COMMAND);
-            assertTrue(calls(dispatch, OPERATE_PROVIDER, "LJI", "Ljava/lang/Object;", COMMAND));
+        if (commandDispatcher.equals(ABILITY)) {
+            Method dispatch = method(commandDispatcher, commandGetter, "Ljava/lang/Object;", COMMAND);
+            assertTrue(calls(dispatch, OPERATE_PROVIDER, commandGetter, "Ljava/lang/Object;", COMMAND));
             Method speed = method(infoImplementation, "LJIILL", "F");
             Method realSpeed = method(infoImplementation, "LJIILJJIL", "F");
             assertReadsSpeedCommand(speed, SPEED_COMMAND);
@@ -202,12 +212,43 @@ public final class PlayerSpeedHostContractTest {
                     calls(realSpeed, infoImplementation, "LJIILL", "F"));
             return;
         }
-        Method dispatch = method(commandDispatcher, "LJI", "Ljava/lang/Object;", COMMAND);
+        Method dispatch = method(commandDispatcher, commandGetter, "Ljava/lang/Object;", COMMAND);
         assertTrue(callsInCommandBranch(dispatch, SPEED_COMMAND, VIDEO_ENGINE, "getPlaybackParams", PLAYBACK_PARAMS));
         assertTrue(callsInCommandBranch(dispatch, SPEED_COMMAND, PLAYBACK_PARAMS, "getSpeed", "F"));
         assertFalse(callsInCommandBranch(dispatch, SPEED_COMMAND, VIDEO_ENGINE, "getRealSpeed", "F"));
         assertTrue(callsInCommandBranch(dispatch, REAL_SPEED_COMMAND, VIDEO_ENGINE, "getRealSpeed", "F"));
         assertFalse(callsInCommandBranch(dispatch, REAL_SPEED_COMMAND, VIDEO_ENGINE, "getPlaybackParams", PLAYBACK_PARAMS));
+    }
+
+    @Test public void host417ReadsTheCallbackFieldThatTheEngineResetsToNegativeOne() throws Exception {
+        Assume.assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_417);
+        Method dispatch = method("LX/0HFg;", commandGetter, "Ljava/lang/Object;", COMMAND);
+        assertTrue(callsInCommandBranch(dispatch, REAL_SPEED_COMMAND, VIDEO_ENGINE, "getRealSpeed", "F"));
+        assertTrue(calls(method(VIDEO_ENGINE, "getRealSpeed", "F"), "LX/0Gy8;", "getRealSpeed", "F"));
+        String sample = "LX/0GyA;->C3:F";
+        assertTrue(accesses(method("LX/0Gy8;", "getRealSpeed", "F"), Opcode.IGET, sample));
+        Method callback = method("LX/0Gy9;", "LIZIZ", "V", MEDIA_PLAYER, "I", "I");
+        assertTrue(accesses(callback, Opcode.IPUT, sample));
+        Instruction previous = null;
+        for (Instruction current : method("LX/0Gy8;", "LJLLJ", "V").getImplementation().getInstructions()) {
+            if (current.getOpcode() == Opcode.IPUT && current instanceof ReferenceInstruction ref
+                    && sample.equals(ref.getReference().toString())) {
+                assertTrue(previous instanceof NarrowLiteralInstruction);
+                assertEquals(Float.floatToIntBits(-1f), ((NarrowLiteralInstruction) previous).getNarrowLiteral());
+                assertEquals(((OneRegisterInstruction) previous).getRegisterA(), ((TwoRegisterInstruction) current).getRegisterA());
+                return;
+            }
+            previous = current;
+        }
+        fail("Missing effective-speed reset");
+    }
+
+    private static boolean accesses(Method method, Opcode opcode, String field) {
+        for (Instruction instruction : method.getImplementation().getInstructions()) {
+            if (instruction.getOpcode() == opcode && instruction instanceof ReferenceInstruction ref
+                    && field.equals(ref.getReference().toString())) return true;
+        }
+        return false;
     }
 
     @Test public void originalSdkBoundariesIncludeTheCachedOverrideAndItsSuperclassDelegation() throws Exception {
@@ -416,7 +457,7 @@ public final class PlayerSpeedHostContractTest {
         }
         assertTrue("Float getter queries its named speed command: " + command, readsSingleton);
         assertTrue("Float getter sends the command to the host info provider",
-                calls(getter, "LX/0GmS;", "LJI", "Ljava/lang/Object;", COMMAND));
+                calls(getter, sdkProvider, commandGetter, "Ljava/lang/Object;", COMMAND));
     }
 
     private static void assertReturnsOwnField(Method getter, String owner, String name, String type) {

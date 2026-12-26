@@ -22,14 +22,14 @@ public final class BreezeSpeechSettingsTest {
         assertEquals(BreezeSpeechSettings.AUTO_MODEL, speech.breezeSettings.model);
         assertEquals("sync", speech.breezeSettings.delivery);
         assertEquals("all", speech.breezeSettings.voiceType); assertEquals("", speech.breezeSettings.voiceSearch);
-        assertEquals("zh", speech.breezeSettings.voiceLanguage);
+        assertEquals("", speech.breezeSettings.voiceLanguage);
         assertEquals("", speech.breezeSettings.voiceGender); assertEquals("", speech.breezeSettings.voiceTone);
-        assertTrue(speech.breezeSettings.voiceTags.isEmpty()); assertTrue(speech.breezeSettings.hasCatalogFilter());
+        assertTrue(speech.breezeSettings.voiceTags.isEmpty()); assertFalse(speech.breezeSettings.hasCatalogFilter());
         assertEquals("", speech.breezeSettings.languageCode);
         assertEquals("mp3", speech.breezeSettings.outputFormat);
         assertEquals("", speech.breezeSettings.apiKey); assertEquals("", speech.breezeSettings.voiceId);
         assertEquals(1f, speech.breezeSettings.speed, 0); assertEquals(1f, speech.breezeSettings.volume, 0);
-        assertEquals(1f, speech.breezeSettings.guidanceScale, 0); assertFalse(speech.breezeSettings.speakerBoost);
+        assertEquals(1f, speech.breezeSettings.guidanceScale, 0); assertEquals("auto", speech.breezeSettings.speakerBoostMode);
         assertEquals("minimax-private-fixture", speech.minimaxApiKey); assertEquals("mini-voice", speech.minimaxVoiceId);
         assertEquals(1.7f, speech.minimaxSpeed, 0); assertEquals("third-party-voice", speech.selectedVoice);
         assertEquals(SpeechSettings.BREEZE, SpeechSettings.validateProvider(SpeechSettings.BREEZE));
@@ -93,7 +93,7 @@ public final class BreezeSpeechSettingsTest {
                 BreezeSpeechSettings.SPEAKER_BOOST, "true")).validateOptions();
     }
 
-    @Test public void encodedProfilesUseDocumentedCodecRateAndBitrateCombinations() {
+    @Test public void customEndpointsRetainTheirCodecRateAndBitrateCombinations() {
         for (String profile : new String[]{"mp3", "wav", "flac", "aac", "opus", "wav_48000", "flac_11025",
                 "mp3_22050_32", "mp3_24000_144", "mp3_44100_192", "aac_48000_137", "opus_48000_67"}) {
             assertEquals(profile, BreezeSpeechSettings.validateOutputFormat(profile));
@@ -114,6 +114,35 @@ public final class BreezeSpeechSettingsTest {
             assertThrows(IllegalArgumentException.class, () -> settings(Map.of(BreezeSpeechSettings.OUTPUT_FORMAT, raw,
                     BreezeSpeechSettings.API_KEY, "key", BreezeSpeechSettings.VOICE_ID, "voc_fixture")).validateForSynthesis());
         }
+    }
+
+    @Test public void officialApiUsesItsSupportedOutputProfilesWithoutRewritingCustomSettings() {
+        assertArrayEquals(new String[]{"mp3", "wav", "flac", "aac", "opus", "mp3_24000_64", "mp3_24000_96",
+                "mp3_24000_128", "mp3_24000_160", "wav_24000", "flac_24000", "aac_24000_128"},
+                BreezeSpeechSettings.OUTPUT_FORMATS);
+        for (String format : BreezeSpeechSettings.OUTPUT_FORMATS) {
+            for (String delivery : new String[]{"sync", "async"}) {
+                BreezeSpeechSettings official = settings(Map.of(BreezeSpeechSettings.DELIVERY, delivery,
+                        BreezeSpeechSettings.OUTPUT_FORMAT, format));
+                official.validateOptions();
+                assertEquals(format, official.requestOutputFormat());
+            }
+        }
+        for (String base : new String[]{"https://api.breeze.blue", "https://api.breeze.blue/v1/", "https://API.BREEZE.BLUE:443"}) {
+            BreezeSpeechSettings previous = settings(Map.of(BreezeSpeechSettings.BASE_URL, base,
+                    BreezeSpeechSettings.OUTPUT_FORMAT, "mp3_44100_192"));
+            assertTrue(previous.usesOfficialEndpoint());
+            assertEquals("mp3_44100_192", previous.outputFormat);
+            assertEquals("mp3", previous.requestOutputFormat());
+        }
+        assertEquals("wav", settings(Map.of(BreezeSpeechSettings.DELIVERY, "stream",
+                BreezeSpeechSettings.OUTPUT_FORMAT, "wav_24000")).requestOutputFormat());
+        assertEquals("mp3", settings(Map.of(BreezeSpeechSettings.DELIVERY, "stream",
+                BreezeSpeechSettings.OUTPUT_FORMAT, "mp3_24000_128")).requestOutputFormat());
+        BreezeSpeechSettings custom = settings(Map.of(BreezeSpeechSettings.BASE_URL, "https://api.breeze.blue.example.test",
+                BreezeSpeechSettings.OUTPUT_FORMAT, "mp3_44100_192"));
+        assertFalse(custom.usesOfficialEndpoint());
+        assertEquals("mp3_44100_192", custom.requestOutputFormat());
     }
 
     @Test public void candidateChecksDoNotMutateExistingSettingsOrInventUnsupportedControls() {
@@ -156,7 +185,14 @@ public final class BreezeSpeechSettingsTest {
                 BreezeSpeechSettings.INSTRUCTIONS, "Read calmly"));
         assertTrue(instruction.speakerBoost); assertFalse(instruction.effectiveSpeakerBoost());
         assertEquals(7, instruction.effectiveGuidanceScale(), 0); assertEquals("Read calmly", instruction.instructions);
-        BreezeSpeechSettings unboosted = settings(Map.of(BreezeSpeechSettings.GUIDANCE_SCALE, "4"));
+        BreezeSpeechSettings automatic = settings(Map.of(BreezeSpeechSettings.GUIDANCE_SCALE, "4",
+                BreezeSpeechSettings.SPEAKER_BOOST, "auto", BreezeSpeechSettings.INSTRUCTIONS, "  "));
+        automatic.validateOptions();
+        assertTrue(automatic.effectiveSpeakerBoost());
+        assertEquals(1, automatic.effectiveGuidanceScale(), 0);
+        assertFalse(settings(Map.of(BreezeSpeechSettings.INSTRUCTIONS, "Read calmly")).effectiveSpeakerBoost());
+        BreezeSpeechSettings unboosted = settings(Map.of(BreezeSpeechSettings.GUIDANCE_SCALE, "4",
+                BreezeSpeechSettings.SPEAKER_BOOST, "false"));
         assertFalse(unboosted.effectiveSpeakerBoost()); assertEquals(4, unboosted.effectiveGuidanceScale(), 0);
     }
 
@@ -194,9 +230,22 @@ public final class BreezeSpeechSettingsTest {
                 () -> BreezeSpeechSettings.validateValue(BreezeSpeechSettings.VOICE_TONE, invalid));
     }
 
+    @Test public void catalogTagsKeepTheFirstNormalizedSpellingAndAcceptTwentyUnicodeValues() throws Exception {
+        org.json.JSONArray tags = new org.json.JSONArray();
+        for (int i = 0; i < 20; i++) tags.put("😀".repeat(126) + i);
+        BreezeSpeechSettings all = settings(Map.of(BreezeSpeechSettings.VOICE_TAGS, tags.toString()));
+        all.validateCatalog();
+        assertEquals(20, all.voiceTags.size());
+        tags.put("extra");
+        assertThrows(IllegalArgumentException.class, () -> BreezeSpeechSettings.validateValue(
+                BreezeSpeechSettings.VOICE_TAGS, tags.toString()));
+        assertEquals(java.util.List.of("Café", "中文"), settings(Map.of(BreezeSpeechSettings.VOICE_TAGS,
+                "[\" Café \",\"CAFÉ\",\"中文\"]")).voiceTags);
+    }
+
     @Test public void invalidCatalogTagsAreStrictAndCannotUseSavedFallbacksToReachTheNetwork() {
         for (String value : new String[]{"", "{}", "null", "[null]", "[1]", "[\"\"]", "[\" \t\"]",
-                "[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\"]", "[\"" + "x".repeat(129) + "\"]", "[\"bad\\n\"]",
+                "[\"" + "x".repeat(129) + "\"]", "[\"bad\\n\"]",
                 "[\"bad\u200btag\"]", "[\"bad\u202etag\"]", "[\"tag\"] trailing", "['tag']"}) {
             assertThrows(IllegalArgumentException.class, () -> BreezeSpeechSettings.validateValue(BreezeSpeechSettings.VOICE_TAGS, value));
             BreezeSpeechSettings saved = settings(Map.of(BreezeSpeechSettings.VOICE_TAGS, value));
@@ -205,10 +254,10 @@ public final class BreezeSpeechSettingsTest {
         }
     }
 
-    @Test public void anAllLanguagesAllVoicesCatalogNeedsAFilterWithoutConstrainingSynthesis() {
+    @Test public void allLanguagesAndAllVoicesCanBeBrowsedWithoutConstrainingSynthesis() {
         Map<String, Object> values = new LinkedHashMap<>(); values.put(BreezeSpeechSettings.VOICE_LANGUAGE, "");
         BreezeSpeechSettings unfiltered = settings(values); unfiltered.validateOptions(); assertFalse(unfiltered.hasCatalogFilter());
-        assertEquals("请先设置 Breeze Blue 音色筛选条件", assertThrows(IllegalArgumentException.class, unfiltered::validateCatalog).getMessage());
+        unfiltered.validateCatalog();
         for (Map.Entry<String, String> filter : Map.of(BreezeSpeechSettings.VOICE_TYPE, "personal", BreezeSpeechSettings.VOICE_SEARCH, "温柔",
                 BreezeSpeechSettings.VOICE_GENDER, "female", BreezeSpeechSettings.VOICE_TONE, "warm", BreezeSpeechSettings.VOICE_TAGS, "[\"narration\"]").entrySet()) {
             Map<String, Object> filtered = new LinkedHashMap<>(values); filtered.put(filter.getKey(), filter.getValue());
@@ -220,7 +269,7 @@ public final class BreezeSpeechSettingsTest {
         synthesis.validateForSynthesis(); assertFalse(synthesis.hasCatalogFilter()); assertEquals("en", synthesis.languageCode);
     }
 
-    @Test public void allNewCatalogFilterKeysUseTheExistingBackupSchemaAndMissingLanguageDefaultsToChinese() throws Exception {
+    @Test public void catalogBackupsPreserveExplicitLanguageAndDefaultToAllLanguages() throws Exception {
         CatalogStore source = new CatalogStore(), target = new CatalogStore();
         source.putString(BreezeSpeechSettings.VOICE_LANGUAGE, "en"); source.putString(BreezeSpeechSettings.VOICE_GENDER, "female");
         source.putString(BreezeSpeechSettings.VOICE_TONE, "warm"); source.putString(BreezeSpeechSettings.VOICE_TAGS, "[\"温柔\"]");
@@ -236,7 +285,8 @@ public final class BreezeSpeechSettingsTest {
         assertEquals("all", settings(target.values).voiceAccentMode); assertEquals("cloned", settings(target.values).voiceOrigin);
         assertEquals("name", settings(target.values).voiceSort); assertEquals("asc", settings(target.values).voiceSortDirection);
         assertTrue(settings(target.values).voiceFavoritesOnly);
-        assertEquals("zh", settings(Map.of()).voiceLanguage); assertEquals("", settings(Map.of()).languageCode);
+        assertEquals("en", settings(target.values).voiceLanguage);
+        assertEquals("", settings(Map.of()).voiceLanguage); assertEquals("", settings(Map.of()).languageCode);
     }
 
     @Test public void breezeDemographicAndToneFiltersAcceptBareCodesOrCanonicalMultipleChoices() throws Exception {
@@ -268,7 +318,7 @@ public final class BreezeSpeechSettingsTest {
         assertEquals("desc", defaults.voiceSortDirection); assertFalse(defaults.voiceFavoritesOnly);
         assertEquals("", defaults.voiceCategory); assertEquals("", defaults.voiceAccent); assertEquals("", defaults.voiceOrigin);
         assertTrue(defaults.voiceAges.isEmpty()); assertEquals(13, BreezeSpeechSettings.VOICE_CATEGORIES.length);
-        assertEquals(25, BreezeSpeechSettings.VOICE_ACCENTS.length); assertEquals(4, BreezeSpeechSettings.VOICE_AGES.length);
+        assertEquals(37, BreezeSpeechSettings.VOICE_ACCENTS.length); assertEquals(4, BreezeSpeechSettings.VOICE_AGES.length);
         String[] keys = {BreezeSpeechSettings.VOICE_CATEGORY, BreezeSpeechSettings.VOICE_ACCENT, BreezeSpeechSettings.VOICE_ACCENT_MODE,
                 BreezeSpeechSettings.VOICE_ORIGIN, BreezeSpeechSettings.VOICE_SORT, BreezeSpeechSettings.VOICE_SORT_DIRECTION};
         String[][] choices = {BreezeSpeechSettings.VOICE_CATEGORIES, BreezeSpeechSettings.VOICE_ACCENTS, BreezeSpeechSettings.VOICE_ACCENT_MODES,
@@ -306,7 +356,7 @@ public final class BreezeSpeechSettingsTest {
             assertTrue(settings(values).hasCatalogFilter()); settings(values).validateCatalog();
         }
         base.put(BreezeSpeechSettings.VOICE_SORT, "name"); base.put(BreezeSpeechSettings.VOICE_SORT_DIRECTION, "asc");
-        assertFalse(settings(base).hasCatalogFilter()); assertThrows(IllegalArgumentException.class, () -> settings(base).validateCatalog());
+        assertFalse(settings(base).hasCatalogFilter()); settings(base).validateCatalog();
     }
 
     private static final class CatalogStore implements SettingsStore {

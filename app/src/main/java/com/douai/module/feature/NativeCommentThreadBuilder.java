@@ -7,7 +7,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.Map;
 
-/** Allocates the data-only builder whose Object constructor the verified 41.3 DEX inlines. */
+/** Allocates the data-only builder whose Object constructor the verified host DEX inlines. */
 final class NativeCommentThreadBuilder {
     private static final Map<String, String> FIELDS_413 = Map.ofEntries(
             Map.entry("LIZ", "X.0fg0"), Map.entry("LIZIZ", "int"),
@@ -38,14 +38,21 @@ final class NativeCommentThreadBuilder {
         try {
             return new NativeCommentThreadBuilder(type, type.getConstructor());
         } catch (NoSuchMethodException missing) {
-            if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_413
-                    || !"X.0fVv".equals(type.getName()) || type.getSuperclass() != Object.class
+            boolean host417 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417;
+            if (!HostAdaptation.is413Or417()
+                    || !(host417 ? "X.0cU0" : "X.0fVv").equals(type.getName()) || type.getSuperclass() != Object.class
                     || type.getModifiers() != (Modifier.PUBLIC | Modifier.FINAL)
                     || type.getInterfaces().length != 0 || type.getDeclaredConstructors().length != 0
                     || type.getDeclaredFields().length != FIELDS_413.size()) throw missing;
             for (Map.Entry<String, String> expected : FIELDS_413.entrySet()) {
                 Field field = type.getDeclaredField(expected.getKey());
-                if (field.getModifiers() != Modifier.PUBLIC || !field.getType().getName().equals(expected.getValue())) {
+                String fieldType = host417 ? switch (expected.getKey()) {
+                    case "LIZ" -> "X.0cag";
+                    case "LJIJJ" -> "X.0cjg";
+                    case "LJJI" -> "X.0cUE";
+                    default -> expected.getValue();
+                } : expected.getValue();
+                if (field.getModifiers() != Modifier.PUBLIC || !field.getType().getName().equals(fieldType)) {
                     throw new NoSuchFieldException("Unexpected native comment thread builder field");
                 }
             }

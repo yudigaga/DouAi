@@ -64,7 +64,8 @@ public final class HostDouyinSearchContractTest {
     private static HostAdaptation.Profile profile;
     private static String response, responseBase, tokenBase, token, assembler, assemblerOptions, apiFactory, apiHolder, operation;
 
-    private static String alias(String original, String douyin413) {
+    private static String alias(String original, String douyin413, String douyin417) {
+        if (profile == HostAdaptation.PROFILE_417) return douyin417;
         return profile == HostAdaptation.PROFILE_413 ? douyin413 : original;
     }
 
@@ -76,16 +77,16 @@ public final class HostDouyinSearchContractTest {
         assertTrue("DOUAI_TEST_APK must identify an original host APK", apk.isFile());
         profile = HostApkTestProfile.profile(apk);
         Assume.assumeTrue("This capability covers the reviewed original 41.x builds",
-                profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413);
-        response = alias("LX/0lv8;", "LX/0iNS;");
-        responseBase = alias("LX/0lrd;", "LX/0i1N;");
-        tokenBase = alias("LX/0fOQ;", "LX/0iTF;");
-        token = alias("LX/0fPi;", "LX/0hQH;");
-        assembler = alias("LX/0exj;", "LX/0iTD;");
-        assemblerOptions = alias("LX/0exk;", "LX/0iTG;");
-        apiFactory = alias("LX/0Uvf;", "LX/0iax;");
-        apiHolder = alias("LX/0Uqs;", "LX/0iaz;");
-        operation = alias("LX/0lrQ;", "LX/0i02;");
+                profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile));
+        response = alias("LX/0lv8;", "LX/0iNS;", "LX/0fMS;");
+        responseBase = alias("LX/0lrd;", "LX/0i1N;", "LX/0ewk;");
+        tokenBase = alias("LX/0fOQ;", "LX/0iTF;", "LX/0eGa;");
+        token = alias("LX/0fPi;", "LX/0hQH;", "LX/0eGW;");
+        assembler = alias("LX/0exj;", "LX/0iTD;", "LX/0fUQ;");
+        assemblerOptions = alias("LX/0exk;", "LX/0iTG;", "LX/0fUS;");
+        apiFactory = alias("LX/0Uvf;", "LX/0iax;", "LX/0fVl;");
+        apiHolder = alias("LX/0Uqs;", "LX/0iaz;", "LX/0fVo;");
+        operation = alias("LX/0lrQ;", "LX/0i02;", "LX/0exV;");
         Set<String> required = new HashSet<>(Arrays.asList(REQUEST, BASE_REQUEST, API, response,
                 OBSERVABLE, OBSERVER, DISPOSABLE, AWEME, USER, SHARE, SUMMARY, BASE_RESPONSE, RX_ASYNC, RX_SYNC,
                 UI_MODEL, responseBase, LOG_PB, tokenBase, token, assembler, assemblerOptions, apiFactory, apiHolder, operation));
@@ -132,7 +133,7 @@ public final class HostDouyinSearchContractTest {
         assertTrue(AccessFlags.STATIC.isSet(singleton.getAccessFlags()));
         assertTrue(AccessFlags.FINAL.isSet(singleton.getAccessFlags()));
         // The newer host constructs its native search token in the same class's static initializer.
-        assertTrue(strings(method(token, alias("<init>", "<clinit>"), "V")).contains("search"));
+        assertTrue(strings(method(token, alias("<init>", "<clinit>", "<clinit>"), "V")).contains("search"));
     }
 
     @Test public void continuationUsesTheReviewedCursorBooleanLogIdAndFinalExtrasOverlay() {
@@ -140,10 +141,10 @@ public final class HostDouyinSearchContractTest {
         instanceField(response, "hasMore", "Z");
         instanceField(responseBase, "logPb", LOG_PB);
         instanceField(LOG_PB, "imprId", STRING);
-        assertTrue(readsField(callable(response, alias("LJZI", "LJLLL"), "I", false), response, "cursor", "I"));
+        assertTrue(readsField(callable(response, alias("LJZI", "LJLLL", "LJLJI"), "I", false), response, "cursor", "I"));
         assertTrue(readsField(callable(response, "hasMore", "Z", false), response, "hasMore", "Z"));
         Method setSearchId = callable(BASE_REQUEST, "LJJII", "V", false, STRING);
-        assertTrue(readsField(setSearchId, BASE_REQUEST, "LJIILL", alias("LX/0mLS;", "LX/0iNY;")));
+        assertTrue(readsField(setSearchId, BASE_REQUEST, "LJIILL", alias("LX/0mLS;", "LX/0iNY;", "LX/0fMe;")));
         assertTrue(strings(method(BASE_REQUEST, "<init>", "V", STRING)).contains("search_id"));
         assertTrue(strings(method(REQUEST, "<init>", "V", STRING)).contains("offset"));
         Method parameters = callable(BASE_REQUEST, "LJJIIZ", MAP, false);
@@ -152,7 +153,7 @@ public final class HostDouyinSearchContractTest {
     }
 
     @Test public void reviewedObservableSearchUsesTheNativeApiObjectAndTheVideoEndpoint() {
-        Method api = callable(API, alias("LJJIIZI", "LJJIIJZLJL"), OBSERVABLE, false, MAP);
+        Method api = callable(API, alias("LJJIIZI", "LJJIIJZLJL", "LJJIIJZLJL"), OBSERVABLE, false, MAP);
         assertEquals("/aweme/v1/search/item/", annotationString(api.getAnnotations(), "Lretrofit2/http/POST;", "value"));
         assertNotNull(annotation(api.getAnnotations(), "Lretrofit2/http/FormUrlEncoded;"));
         assertNotNull(annotation(api.getParameters().get(0).getAnnotations(), "Lretrofit2/http/FieldMap;"));
@@ -164,18 +165,18 @@ public final class HostDouyinSearchContractTest {
     }
 
     @Test public void theSameEndpointHasARealVideoPageProducerAndResponseConsumer() {
-        Method producer = method(UI_MODEL, alias("LJJJJ", "LJJIJIIJIL"), "V", alias("LX/0lt8;", "LX/0i1G;"), "Z");
+        Method producer = method(UI_MODEL, alias("LJJJJ", "LJJIJIIJIL", "LJJIJIIJI"), "V", alias("LX/0lt8;", "LX/0i1G;", "LX/0f1d;"), "Z");
         assertTrue(calls(producer, REQUEST, "<init>", "V", STRING));
         assertTrue(calls(producer, "Lcom/ss/android/ugc/aweme/discover/presenter/SearchBaseModel;",
-                alias("LJIILLIIL", "LJIILJJIL"), "V", operation, "Z"));
-        assertTrue(calls(method(operation, "LIZ", OBJECT), assembler, "LIZLLL", OBJECT, tokenBase, BASE_REQUEST));
+                alias("LJIILLIIL", "LJIILJJIL", "LJIILIIL"), "V", operation, "Z"));
+        assertTrue(calls(method(operation, alias("LIZ", "LIZ", "LIZIZ"), OBJECT), assembler, "LIZLLL", OBJECT, tokenBase, BASE_REQUEST));
         assertTrue(calls(method(assembler, "LIZLLL", OBJECT, tokenBase, BASE_REQUEST),
                 API, "LJIIL", "Lcom/google/common/util/concurrent/ListenableFuture;", MAP));
-        String consumer = alias("LJJJIL", "LJJIJIIJI");
-        if (profile == HostAdaptation.PROFILE_413) {
-            assertTrue(calls(method(UI_MODEL, "LJJIJ", "V", response), UI_MODEL, consumer, "V", response));
+        String consumer = alias("LJJJIL", "LJJIJIIJI", "LJJIJ");
+        if (HostAdaptation.is413Or417(profile)) {
+            assertTrue(calls(method(UI_MODEL, alias("LJJIJ", "LJJIJ", "LJJIIZI"), "V", response), UI_MODEL, consumer, "V", response));
         }
-        assertTrue(calls(method(UI_MODEL, consumer, "V", response), response, alias("LJLZ", "LJLLI"), LIST));
+        assertTrue(calls(method(UI_MODEL, consumer, "V", response), response, alias("LJLZ", "LJLLI", "LJLILLLLZI"), LIST));
     }
 
     @Test public void normalizationReturnsAwemesAndTheSmallProjectionFieldsHaveReviewedTypes() {
@@ -183,7 +184,7 @@ public final class HostDouyinSearchContractTest {
         instanceField(response, "awemeFeeds", LIST);
         instanceField(BASE_RESPONSE, "status_code", "I");
         instanceField(BASE_RESPONSE, "error_code", "I");
-        Method normalize = callable(response, alias("LJLZ", "LJLLI"), LIST, false);
+        Method normalize = callable(response, alias("LJLZ", "LJLLI", "LJLILLLLZI"), LIST, false);
         assertTrue(calls(normalize, "Lcom/ss/android/ugc/aweme/newfollow/model/BaseFlowFeed;", "getAweme", AWEME));
         callable(AWEME, "getAid", STRING, false);
         instanceField(AWEME, "aid", STRING);

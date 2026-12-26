@@ -6,10 +6,12 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class PlaybackPositionAccessTest {
-    @Test public void profile413OnlyOffersGestureSeekOnDoubleTap() throws Exception {
+    @Test public void profiles413And417OnlyOfferGestureSeekOnDoubleTap() throws Exception {
         var allows = FeedGestureToolsHook.class.getMethod("supportsGestureSeek", HostAdaptation.Profile.class, String.class);
         assertEquals(true, allows.invoke(null, HostAdaptation.PROFILE_413, "double_tap"));
         assertEquals(false, allows.invoke(null, HostAdaptation.PROFILE_413, "long_press"));
+        assertEquals(true, allows.invoke(null, HostAdaptation.PROFILE_417, "double_tap"));
+        assertEquals(false, allows.invoke(null, HostAdaptation.PROFILE_417, "long_press"));
         assertEquals(true, allows.invoke(null, HostAdaptation.PROFILE_410, "long_press"));
         assertEquals(false, allows.invoke(null, HostAdaptation.PROFILE_408, "double_tap"));
     }

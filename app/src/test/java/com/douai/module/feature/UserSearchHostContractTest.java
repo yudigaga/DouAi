@@ -58,7 +58,7 @@ public final class UserSearchHostContractTest {
     private static final String RX = "Lio/reactivex/Observable;", GSON = "Lcom/google/gson/Gson;";
     private static final Map<String, ClassDef> classes = new HashMap<>();
     private static String response, responseBase, builder, channelGetter, apiMethod;
-    private static boolean host413;
+    private static boolean usesPageRequest, host417;
 
     @BeforeClass public static void readTheVerifiedOriginalHost() throws Exception {
         String configured = System.getenv("DOUAI_TEST_APK");
@@ -66,15 +66,16 @@ public final class UserSearchHostContractTest {
         File apk = new File(configured);
         assertTrue(apk.isFile());
         String version = HostApkTestProfile.profile(apk).versionName;
-        host413 = "41.3.0".equals(version);
-        builder = host413 ? "LX/0iTD;" : "40.6.0".equals(version) ? "LX/0fqT;" : "40.8.0".equals(version) ? "LX/0jA7;" : "LX/0exj;";
-        channelGetter = host413 ? "LLLZIIL" : "40.6.0".equals(version) ? "e" : "40.8.0".equals(version) ? "LLLLZIL" : "LLLZI";
-        apiMethod = host413 ? "LJJIJIIJIL" : "LJJIJL";
+        host417 = "41.7.0".equals(version);
+        usesPageRequest = host417 || "41.3.0".equals(version);
+        builder = host417 ? "LX/0fUQ;" : usesPageRequest ? "LX/0iTD;" : "40.6.0".equals(version) ? "LX/0fqT;" : "40.8.0".equals(version) ? "LX/0jA7;" : "LX/0exj;";
+        channelGetter = host417 ? "LLLZIL" : usesPageRequest ? "LLLZIIL" : "40.6.0".equals(version) ? "e" : "40.8.0".equals(version) ? "LLLLZIL" : "LLLZI";
+        apiMethod = usesPageRequest ? "LJJIJIIJIL" : "LJJIJL";
         Set<String> wanted = new HashSet<>(Arrays.asList(API, BASE, REQUEST, WRAPPER, USER, PATCH,
                 GSON_PROVIDER, GSON_COMPANION, GSON, LOG, builder, RX, ROOT + "base/api/BaseResponse;",
                 ROOT + "framework/services/IRetrofitService;", ROOT + "framework/services/IRetrofit;", ROOT + "app/api/Api;",
                 USER_MODULE, COMMON_MODULE));
-        if (host413) wanted.addAll(Arrays.asList(USER_FACTORY, DEFAULT_REQUEST, USER_PAGE_REQUEST));
+        if (usesPageRequest) wanted.addAll(Arrays.asList(USER_FACTORY, DEFAULT_REQUEST, USER_PAGE_REQUEST));
         load(apk, wanted);
         Matcher match = Pattern.compile("Lio/reactivex/Observable<(LX/[^;]+;)>;").matcher(
                 annotation(method(API, apiMethod, RX, MAP).getAnnotations(), "Ldalvik/annotation/Signature;"));
@@ -101,11 +102,11 @@ public final class UserSearchHostContractTest {
     }
 
     @Test public void typedRequestAndDynamicMapsPreserveKeywordAndOverlayContinuation() {
-        if (host413) {
+        if (usesPageRequest) {
             assertTrue(AccessFlags.STATIC.isSet(method(USER_FACTORY, "LIZ", USER_FACTORY).getAccessFlags()));
             Method create = method(USER_FACTORY, "create", ROOT + "discover/ui/feedcontainer/modules/page/module/IModule;", "Ljava/lang/Object;");
             assertTrue(allocates(create, USER_MODULE));
-            Method build = method(USER_MODULE, "LLLLZLLIL", DEFAULT_REQUEST, STRING);
+            Method build = method(USER_MODULE, host417 ? "LLLLZLLLI" : "LLLLZLLIL", DEFAULT_REQUEST, STRING);
             assertTrue(allocates(build, USER_PAGE_REQUEST));
             assertTrue(calls(build, DEFAULT_REQUEST, "<init>"));
             assertTrue(strings(build).contains("type"));
@@ -154,8 +155,9 @@ public final class UserSearchHostContractTest {
     }
 
     @Test public void nativeRequestNiceTypeDoesNotReplaceTheExplicitSearchChannel() {
-        Method userParameters = host413
-                ? method(USER_MODULE, "LLLLZLL", DEFAULT_REQUEST, "LX/0iRe;", DEFAULT_REQUEST)
+        Method userParameters = usesPageRequest
+                ? method(USER_MODULE, host417 ? "LLLLZLLIL" : "LLLLZLL", DEFAULT_REQUEST,
+                        host417 ? "LX/0fOh;" : "LX/0iRe;", DEFAULT_REQUEST)
                 : method(REQUEST, "<init>", "V", STRING);
         assertTrue(strings(userParameters).contains("user"));
         assertTrue(calls(userParameters, BASE, "LJIJJLI"));

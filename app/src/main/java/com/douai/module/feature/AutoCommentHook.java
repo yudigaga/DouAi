@@ -380,8 +380,9 @@ public final class AutoCommentHook implements Application.ActivityLifecycleCallb
                 operation.check();
                 if (!valid(task)) { result.accept("cancelled"); return; }
                 String text = task.text;
+                boolean aiComment = "ai".equals(task.options.text("comment_mode", "ai"));
                 if (text == null) {
-                    if ("ai".equals(task.options.text("comment_mode", "ai"))) {
+                    if (aiComment) {
                         AiModelSettings models = AiModelSettings.readForAutomation(task.options, AutomationHistoryStore.COMMENT);
                         task.model = models.selected().modelName;
                         task.stage = AutomationHistoryStore.Stage.MEDIA;
@@ -407,7 +408,7 @@ public final class AutoCommentHook implements Application.ActivityLifecycleCallb
                         task.trace.stage("model_request", "images=" + images.size() + ";model_ref=" + DouAiLog.reference(task.model));
                         String output = ai.reply(task.identity, task.input, images, models,
                                 CommentOutputPolicy.task(task.options.text("comment_prompt",
-                                        "根据当前作品自然地写一条评论。")), false, "", imageCount -> {
+                                        LocalOptions.DEFAULT_COMMENT_PROMPT)), false, "", imageCount -> {
                                     task.requestImageCount = imageCount;
                                     task.modelRequestSent = true;
                                     task.trace.stage("model_request_sent", "images=" + imageCount + ";business_success=false");
@@ -436,12 +437,18 @@ public final class AutoCommentHook implements Application.ActivityLifecycleCallb
                 }
                 if (voice(task) && task.audio == null) {
                     task.text = text;
+                    String spoken = aiComment ? AiSpeechText.clean(text) : text;
+                    if (spoken.isEmpty()) {
+                        task.trace.stage("speech_skipped", "reason=no_spoken_text");
+                        result.accept("cancelled");
+                        return;
+                    }
                     task.voiceAttempt = task.attempt;
                     dispatcher.commentStage(task.id, "generating");
                     stage = "speech";
                     task.trace.stage("speech", "chars=" + text.length() + ";cached_audio=false");
                     task.stage = AutomationHistoryStore.Stage.SPEECH;
-                    SpeechPreparation.Audio prepared = speechPreparer.prepare(context, text, task.options, Long.MAX_VALUE,
+                    SpeechPreparation.Audio prepared = speechPreparer.prepare(context, spoken, task.options, Long.MAX_VALUE,
                             () -> !operation.cancelled && valid(task));
                     synchronized (operation) {
                         if (operation.cancelled || !valid(task)) {

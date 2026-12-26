@@ -1,5 +1,7 @@
 package com.douai.module.feature;
 
+import com.douai.module.scan.HostAdaptation;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -15,6 +17,31 @@ import static org.junit.Assert.assertTrue;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
 public final class NativeRecall413Test {
+    private static class SdkOwner {
+        final Object sdkContext = new Object();
+    }
+
+    private static final class MainDao extends SdkOwner {
+        final Object imSdkContext = new Object();
+    }
+
+    private static final class SplitDao extends SdkOwner { }
+
+    @Test public void onlyThe417SplitDaoUsesTheInheritedSdkContext() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        MainDao main = new MainDao();
+        SplitDao split = new SplitDao();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            assertSame(split.sdkContext, NativeRecall413.sdkContext(split, SplitDao.class));
+            assertSame(main.imSdkContext, NativeRecall413.sdkContext(main, SplitDao.class));
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+            assertSame(main.imSdkContext, NativeRecall413.sdkContext(main, SplitDao.class));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
     @Test public void snapshotsRequireOrdinaryActorsAndRespectVisibilityControls() {
         assertTrue(NativeRecall413.ordinary(Map.of("s:recall_uid", "123"), 123, false));
         assertFalse(NativeRecall413.ordinary(Map.of("s:recall_uid", "456"), 123, false));

@@ -50,15 +50,16 @@ public final class VideoQualityHook implements AutoCloseable {
     }
 
     public static boolean supports(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
 
     public static VideoQualityHook installEarly(XposedInterface framework, ClassLoader loader,
                                                 HostAdaptation.Profile profile, LocalOptions options,
                                                 Consumer<String> log) throws Exception {
         if (!supports(profile)) throw new IllegalArgumentException("Unsupported video quality host profile");
-        if (profile == HostAdaptation.PROFILE_413) {
-            return new VideoQualityHook(options, null, new NativeVideoStreamQuality(loader), null, null, log);
+        if (HostAdaptation.is413Or417(profile)) {
+            return new VideoQualityHook(options, null,
+                    new NativeVideoStreamQuality(loader, profile == HostAdaptation.PROFILE_417), null, null, log);
         }
         NativeVideoQuality nativeAccess = NativeVideoQuality.resolve(loader, false);
         return installEarlyForTargets(framework, options, log, nativeAccess, nativeAccess.factoryMeet,

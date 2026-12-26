@@ -29,7 +29,7 @@ import java.lang.reflect.Proxy;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** The 41.3 IM video layout and player for a video already saved by the AI conversation. */
+/** The IM video layout and player for a video already saved by the AI conversation. */
 final class HostAiVideoViewer extends Dialog implements TextureView.SurfaceTextureListener {
     private static final int VIDEO_PAGE = 0x7f0d1785;
     private static final int VIDEO_ITEM = 0x7f0d1a64;
@@ -69,10 +69,11 @@ final class HostAiVideoViewer extends Dialog implements TextureView.SurfaceTextu
     static Dialog create(Activity owner, File file, Runnable onPlaybackFailure) {
         if (owner == null || owner.isFinishing() || owner.isDestroyed()) return null;
         try {
-            if (HostNativeChatViews.profileFor(owner) != HostAdaptation.PROFILE_413) return null;
+            HostAdaptation.Profile profile = HostNativeChatViews.profileFor(owner);
+            if (!HostAdaptation.is413Or417(profile)) return null;
             String path = localPath(file);
             if (path == null) return null;
-            return new HostAiVideoViewer(owner, path, onPlaybackFailure);
+            return new HostAiVideoViewer(owner, path, onPlaybackFailure, profile == HostAdaptation.PROFILE_417);
         } catch (IOException | ReflectiveOperationException | RuntimeException | LinkageError failure) {
             logFailure("bind_failed");
             return null;
@@ -86,7 +87,7 @@ final class HostAiVideoViewer extends Dialog implements TextureView.SurfaceTextu
         return file.getCanonicalPath();
     }
 
-    private HostAiVideoViewer(Activity owner, String path, Runnable onPlaybackFailure)
+    private HostAiVideoViewer(Activity owner, String path, Runnable onPlaybackFailure, boolean host417)
             throws ReflectiveOperationException {
         super(owner, android.R.style.Theme_Material_NoActionBar_Fullscreen);
         this.owner = owner;
@@ -97,10 +98,10 @@ final class HostAiVideoViewer extends Dialog implements TextureView.SurfaceTextu
         setOwnerActivity(owner);
         setCanceledOnTouchOutside(false);
         LayoutInflater inflater = LayoutInflater.from(owner);
-        ViewGroup page = (ViewGroup) inflater.inflate(VIDEO_PAGE, null);
-        View list = requireView(page, VIDEO_LIST, View.class);
+        ViewGroup page = (ViewGroup) inflater.inflate(host417 ? 0x7f0d1752 : VIDEO_PAGE, null);
+        View list = requireView(page, host417 ? 0x7f0a536d : VIDEO_LIST, View.class);
         View back = requireView(page, BACK, View.class);
-        FrameLayout item = (FrameLayout) inflater.inflate(VIDEO_ITEM, page, false);
+        FrameLayout item = (FrameLayout) inflater.inflate(host417 ? 0x7f0d1a3e : VIDEO_ITEM, page, false);
         ViewGroup.LayoutParams listParams = list.getLayoutParams();
         listParams.width = MATCH_PARENT;
         listParams.height = MATCH_PARENT;
@@ -109,12 +110,12 @@ final class HostAiVideoViewer extends Dialog implements TextureView.SurfaceTextu
         page.addView(item, index, listParams);
         back.setOnClickListener(view -> dismiss());
 
-        viewport = requireView(item, VIEWPORT, FrameLayout.class);
-        video = requireView(viewport, VIDEO_TEXTURE, TextureView.class);
+        viewport = requireView(item, host417 ? 0x7f0a6703 : VIEWPORT, FrameLayout.class);
+        video = requireView(viewport, host417 ? 0x7f0ab037 : VIDEO_TEXTURE, TextureView.class);
         getSurface = video.getClass().getMethod("getSurface");
-        requireView(viewport, VIDEO_COVER, View.class).setVisibility(View.GONE);
-        requireView(viewport, VIDEO_STATUS, View.class).setVisibility(View.GONE);
-        play = requireView(viewport, VIDEO_PLAY, View.class);
+        requireView(viewport, host417 ? 0x7f0a9c93 : VIDEO_COVER, View.class).setVisibility(View.GONE);
+        requireView(viewport, host417 ? 0x7f0a32ef : VIDEO_STATUS, View.class).setVisibility(View.GONE);
+        play = requireView(viewport, host417 ? 0x7f0a60ca : VIDEO_PLAY, View.class);
         play.setContentDescription("播放视频");
         play.setOnClickListener(view -> togglePlayback());
         viewport.setOnClickListener(view -> togglePlayback());
@@ -122,10 +123,10 @@ final class HostAiVideoViewer extends Dialog implements TextureView.SurfaceTextu
                 oldBottom) -> resizeVideo());
         video.setSurfaceTextureListener(this);
 
-        View controls = inflater.inflate(VIDEO_SEEK_LAYOUT, item, false);
+        View controls = inflater.inflate(host417 ? 0x7f0d18c2 : VIDEO_SEEK_LAYOUT, item, false);
         item.addView(controls, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM));
-        requireView(controls, VIDEO_SEEK_CONTAINER, View.class).setVisibility(View.VISIBLE);
-        seek = requireView(controls, VIDEO_SEEK, SeekBar.class);
+        requireView(controls, host417 ? 0x7f0a533e : VIDEO_SEEK_CONTAINER, View.class).setVisibility(View.VISIBLE);
+        seek = requireView(controls, host417 ? 0x7f0a5341 : VIDEO_SEEK, SeekBar.class);
         // The stock seek bar also supports the Android drag listener when the thumb is anchored.
         seek.getClass().getMethod("setAnchor", boolean.class).invoke(seek, true);
         seek.setContentDescription("视频进度");

@@ -738,10 +738,11 @@ public final class DownloadActionHook implements AutoCloseable {
         }
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         if (profile != HostAdaptation.PROFILE_406 && profile != HostAdaptation.PROFILE_408
-                && profile != HostAdaptation.PROFILE_410 && profile != HostAdaptation.PROFILE_413) {
+                && profile != HostAdaptation.PROFILE_410 && !HostAdaptation.is413Or417(profile)) {
             throw new IllegalArgumentException("Verified native download host profile is required");
         }
-        String factoryName = profile == HostAdaptation.PROFILE_413 ? "LJIL"
+        String factoryName = profile == HostAdaptation.PROFILE_417 ? "LJIJJLI"
+                : profile == HostAdaptation.PROFILE_413 ? "LJIL"
                 : profile == HostAdaptation.PROFILE_406 ? "LJJIFFI" : "LJJI";
         if (!factoryName.equals(viewFactory.getName()) || viewFactory.getParameterCount() != 2
                 || viewFactory.getParameterTypes()[0] != Context.class
@@ -749,7 +750,7 @@ public final class DownloadActionHook implements AutoCloseable {
                 || !View.class.isAssignableFrom(viewFactory.getReturnType())) {
             throw new IllegalArgumentException("Unexpected native download item factory signature");
         }
-        String clickName = profile == HostAdaptation.PROFILE_413 ? "LJJIJ"
+        String clickName = HostAdaptation.is413Or417(profile) ? "LJJIJ"
                 : profile == HostAdaptation.PROFILE_410 ? "LJJIJIIJIL" : "LJJIJIL";
         if (!clickName.equals(nativeClick.getName()) || nativeClick.getParameterCount() != 1
                 || nativeClick.getParameterTypes()[0] != View.class || nativeClick.getReturnType() != void.class) {

@@ -120,6 +120,19 @@ public final class HostResourceViewTest {
         assertNull(HostResourceCatalog.profile(resources));
     }
 
+    @Test public void douyin417MapsReusedIdsByRoleAndRejectsMixedTables() {
+        Resources base = RuntimeEnvironment.getApplication().getResources();
+        FixtureResources resources = new FixtureResources(base, HostAdaptation.PROFILE_417);
+        assertSame(HostAdaptation.PROFILE_417, HostResourceCatalog.profile(resources));
+        assertEquals(0x7f0a3017, HostResourceCatalog.runtimeId(0x7f0a30f7, resources));
+        assertEquals(0x7f0a3118, HostResourceCatalog.canonicalId(0x7f0a3039, resources));
+        assertEquals(0x7f0a3103, HostResourceProfile.canonicalId(HostAdaptation.PROFILE_413, 0x7f0a3039));
+        assertEquals(0x7f0a3eba, HostResourceCatalog.runtimeId(0x7f0a3fd6, resources));
+        assertEquals(View.NO_ID, HostResourceCatalog.canonicalId(0x7f0a302d, resources));
+        resources.entries.putAll(HostAdaptation.PROFILE_413.getFeedResources());
+        assertNull(HostResourceCatalog.profile(resources));
+    }
+
     private static final class FixtureResources extends Resources {
         String packageName = HostResourceCatalog.VERIFIED_PACKAGE;
         final Map<Integer, String> entries;

@@ -7,6 +7,7 @@ import com.douai.module.diagnostics.DouAiLog;
 
 import com.douai.module.scan.HostScanReport;
 
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -39,20 +41,34 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
     private static final long ROOT_TTL = TimeUnit.SECONDS.toNanos(60);
 
     static final class Hint {
-        final String noticeId, aid, incomingId, senderUid;
+        final String noticeId, aid, incomingId, senderUid, parentId;
         final long createdAt;
-        final Object target;
+        final Object target, work, original;
         Hint(String noticeId, String aid, String incomingId, String senderUid, long createdAt, Object target) {
+            this(noticeId, aid, incomingId, senderUid, createdAt, target, null, null);
+        }
+        Hint(String noticeId, String aid, String incomingId, String senderUid, long createdAt, Object target,
+             Object work, Object original) {
+            this(noticeId, aid, incomingId, senderUid, createdAt, target, work, original, "");
+        }
+        Hint(String noticeId, String aid, String incomingId, String senderUid, long createdAt, Object target,
+             Object work, Object original, String parentId) {
             this.noticeId = noticeId; this.aid = aid; this.incomingId = incomingId;
             this.senderUid = senderUid; this.createdAt = createdAt; this.target = target;
+            this.work = work; this.original = original;
+            this.parentId = parentId;
         }
     }
 
     static final class Match {
         final Hint hint;
-        final Object work, incoming, original;
+        final Object work, incoming, original, parent;
         Match(Hint hint, Object work, Object incoming, Object original) {
+            this(hint, work, incoming, original, original);
+        }
+        Match(Hint hint, Object work, Object incoming, Object original, Object parent) {
             this.hint = hint; this.work = work; this.incoming = incoming; this.original = original;
+            this.parent = parent;
         }
     }
 
@@ -66,7 +82,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
     private final Class<?> ownResponseClass, threadResponseClass, commentClass, noticeClass, workClass, userClass;
     private final Field provider, ownItems, ownMore, ownMin, ownStatus;
     private final Field threadItems, threadMore, threadCursor, threadMerge, threadStatus;
-    private final Field payloadComment, payloadWork, payloadInvisible;
+    private final Field payloadComment, payloadWork, payloadInvisible, payloadLevelOne, payloadReply;
     private final Field cid, aid, text, createdAt, rootId, directId, recipient, uid, workAid;
     private final Field builderContext, builderRoot, builderCursor, builderCount, builderMerge, builderComment, builderUid;
     private final Object stateLock = new Object();
@@ -126,6 +142,8 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         threadMerge = field(threadResponseClass, "mergeCursor", String.class);
         threadStatus = field(threadResponseClass, "status_code", int.class);
         payloadComment = field(noticeClass, "comment", commentClass);
+        payloadLevelOne = field(noticeClass, "level1Comment", commentClass);
+        payloadReply = field(noticeClass, "replyComment", commentClass);
         payloadWork = field(noticeClass, "aweme", workClass);
         payloadInvisible = field(noticeClass, "commentUnvisible", int.class);
         cid = field(commentClass, "cid", String.class);
@@ -216,14 +234,27 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         List<Hint> pending = new ArrayList<>();
         for (Hint hint : hints) if (validHint(hint, me)) pending.add(hint);
         if (pending.isEmpty()) return Collections.emptyList();
-        safeLog("Comment reply own comments read started: hints=" + pending.size());
+        // A bound original only locates the thread. The incoming reply must still be read from that thread.
+        Map<String, Root> parents = new LinkedHashMap<>();
+        List<Hint> unbound = new ArrayList<>();
+        for (Hint hint : pending) {
+            if (workClass.isInstance(hint.work) && commentClass.isInstance(hint.original)) {
+                Root root = root(hint.work, hint.original, hint.original);
+                if (validRoot(root, me) && hintMatchesWork(hint, root.aid) && !hint.incomingId.equals(root.cid)) {
+                    parents.putIfAbsent(root.key(), root);
+                    // The level-one comment alone cannot identify my later reply in the same thread.
+                    if (!nonzero(hint.parentId) || root.cid.equals(hint.parentId)) continue;
+                }
+            }
+            unbound.add(hint);
+        }
+        safeLog("Comment reply own comments read started: hints=" + pending.size() + "; bound_roots=" + parents.size());
         long ownStarted = System.nanoTime();
-        OwnLoad ownLoad = loadOwnRoots(account, me, valid, deadline, pending,
-                allowCachedWindow && covers(pending, me), revoked);
-        int ownPages = ownLoad.pages;
+        OwnLoad ownLoad = unbound.isEmpty() ? new OwnLoad(0, false, Collections.emptyMap())
+                : loadOwnRoots(account, me, valid, deadline, pending, allowCachedWindow && covers(unbound, me), revoked, null);
         long ownMillis = elapsedMillis(ownStarted);
-        List<Root> selected = selectRoots(pending);
-        safeLog("Comment reply own comments ready: pages=" + ownPages + "; cached_roots=" + roots.size()
+        List<Root> selected = selectRoots(pending, parents, revoked);
+        safeLog("Comment reply own comments ready: pages=" + ownLoad.pages + "; cached_roots=" + roots.size()
                 + "; own_more=" + (ownMorePending ? 1 : 0) + "; selected_roots=" + selected.size()
                 + "; own_ms=" + ownMillis + "; cache=" + (ownLoad.cachedWindow ? "fresh_head" : "refresh"));
         long threadStarted = System.nanoTime();
@@ -251,7 +282,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
                 builderCount.set(builder, Integer.valueOf(PAGE_SIZE));
                 builderMerge.set(builder, merge);
                 builderComment.set(builder, root.comment);
-                builderUid.set(builder, me);
+                builderUid.set(builder, root.author);
                 check(valid, deadline);
                 Object response = await(threadFetch.invoke(null, requestConstructor.newInstance(builder)), valid, deadline);
                 requireResponse(response, threadResponseClass, threadStatus);
@@ -259,14 +290,30 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
                 List<?> items = list(threadItems.get(response));
                 for (Object incoming : items) {
                     check(valid, deadline);
-                    if (!validIncoming(root, incoming, me)) continue;
+                    String parentId = incomingParent(root, incoming, me);
+                    if (parentId == null) continue;
                     String incomingCid = string(cid.get(incoming));
                     String sender = userId(incoming);
                     for (Hint hint : pending) {
                         if (matched.contains(hint.incomingId) || !incomingCid.equals(hint.incomingId)
                                 || !sender.equals(hint.senderUid) || !hintMatchesWork(hint, root.aid)
-                                || !validHint(hint, me) || !validRoot(root, me)) continue;
-                        matches.add(new Match(hint, root.work, incoming, root.comment));
+                                || !matchesParent(hint, root.cid, parentId) || !validHint(hint, me) || !validRoot(root, me)) continue;
+                        String key = root.aid + ":" + parentId;
+                        Root owner = parents.get(key);
+                        if (!root.cid.equals(parentId) && !unbound.contains(hint)) {
+                            // The thread can reveal a child omitted from a notice carrying only my root.
+                            // Verify it once per batch without re-reading the thread or trusting an old child.
+                            if (!root.cid.equals(string(cid.get(hint.original)))) continue;
+                            if (ownLoad.pages == 0) {
+                                String lastParent = matched.size() + 1 == pending.size() ? key : null;
+                                ownLoad = loadOwnRoots(account, me, valid, deadline, pending, false, revoked, lastParent);
+                            }
+                            owner = ownLoad.confirmed.get(key);
+                        }
+                        if (owner == null || revoked.contains(root.cid) || revoked.contains(parentId)
+                                || !root.cid.equals(owner.cid) || !root.author.equals(owner.author)
+                                || !validRoot(owner, me)) continue;
+                        matches.add(new Match(hint, root.work, incoming, root.comment, owner.parent));
                         matched.add(hint.incomingId);
                     }
                 }
@@ -284,14 +331,15 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         }
         check(valid, deadline);
         for (Match match : matches) {
-            Root captured = new Root(match.work, match.original, string(workAid.get(match.work)),
-                    string(cid.get(match.original)), createdAt.getLong(match.original));
-            if (!validRoot(captured, me) || !validIncoming(captured, match.incoming, me)
+            Root captured = root(match.work, match.original, match.parent);
+            if (revoked.contains(captured.cid) || revoked.contains(captured.parentCid)
+                    || !validRoot(captured, me) || !captured.parentCid.equals(incomingParent(captured, match.incoming, me))
+                    || !matchesParent(match.hint, captured.cid, captured.parentCid)
                     || !validHint(match.hint, me) || !hintMatchesWork(match.hint, captured.aid)
                     || !match.hint.incomingId.equals(string(cid.get(match.incoming)))
                     || !match.hint.senderUid.equals(userId(match.incoming))) throw contract();
         }
-        safeLog("Comment reply thread lookup: own_pages=" + ownPages + "; roots=" + selected.size()
+        safeLog("Comment reply thread lookup: own_pages=" + ownLoad.pages + "; roots=" + selected.size()
                 + "; reply_pages=" + replyPages + "; hints=" + pending.size() + "; matches=" + matches.size()
                 + "; thread_ms=" + elapsedMillis(threadStarted) + "; lookup_ms=" + elapsedMillis(lookupStarted));
         if (ownLoad.cachedWindow && matched.size() < pending.size()) {
@@ -304,10 +352,11 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
     }
 
     private OwnLoad loadOwnRoots(long account, String me, BooleanSupplier valid, long deadline,
-                                 List<Hint> hints, boolean canReuseWindow, Set<String> revoked) throws Exception {
+                                 List<Hint> hints, boolean canReuseWindow, Set<String> revoked,
+                                 String lastParent) throws Exception {
         long cursor = 0;
         long historyCursor = Math.max(0, ownCursorStore.read(account));
-        Set<String> confirmed = new LinkedHashSet<>();
+        Map<String, Root> confirmed = new LinkedHashMap<>();
         // Keep negative evidence across this resolve's cache-miss refresh; a later independent
         // resolve starts with a new set and can observe an original becoming visible again.
         boolean progressed = true, ended = false;
@@ -315,7 +364,6 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         int stalled = 0;
         int pages = 0;
         boolean historyResumed = false;
-        Set<String> refreshedRoots = new HashSet<>();
         ownMorePending = false;
         for (int page = 0; page < OWN_PAGES; page++) {
             if (page == 1 && historyCursor > 0 && historyCursor != cursor) {
@@ -328,7 +376,15 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
             seenCursors.add(cursor);
             Object api = provider.get(null);
             if (api == null) throw new IllegalStateException("thread_lookup_provider_unavailable");
-            Object response = await(ownFetch.invoke(api, cursor, PAGE_SIZE), valid, deadline);
+            Object response;
+            try {
+                response = await(ownFetch.invoke(api, cursor, PAGE_SIZE), valid, deadline);
+            } catch (ExecutionException failure) {
+                if (!(failure.getCause() instanceof IOException)) throw failure;
+                // Retry just this read under the original account guard, cursor and deadline.
+                check(valid, deadline);
+                response = await(ownFetch.invoke(api, cursor, PAGE_SIZE), valid, deadline);
+            }
             requireResponse(response, ownResponseClass, ownStatus);
             ownMorePending = ownMore.getBoolean(response);
             pages++;
@@ -342,14 +398,39 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
                     String rejected = string(cid.get(comment));
                     revoked.add(rejected); forget(rejected); continue;
                 }
-                Root root = new Root(work, comment, string(workAid.get(work)), string(cid.get(comment)), createdAt.getLong(comment));
-                if (!revoked.contains(root.cid) && payloadInvisible.getInt(item) == 0 && validRoot(root, me)) {
-                    remember(root, refreshedRoots);
-                    refreshedRoots.add(root.aid + ":" + root.cid);
-                    confirmed.add(root.aid + ":" + root.cid);
-                } else { revoked.add(root.cid); forget(root.cid); }
+                Object top = comment;
+                String thread = string(rootId.get(comment));
+                if (nonzero(thread)) {
+                    top = payloadLevelOne.get(item);
+                    if (top == null) {
+                        Object replied = payloadReply.get(item);
+                        if (replied != null && thread.equals(string(cid.get(replied)))) top = replied;
+                    }
+                    if (top == null) {
+                        String itemAid = string(workAid.get(work));
+                        for (Hint hint : hints) {
+                            if (nonzero(itemAid) && itemAid.equals(hint.aid) && workClass.isInstance(hint.work)
+                                    && itemAid.equals(string(workAid.get(hint.work))) && commentClass.isInstance(hint.original)
+                                    && thread.equals(string(cid.get(hint.original)))) {
+                                top = hint.original;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Root root = root(work, top, comment);
+                if (!revoked.contains(root.cid) && !revoked.contains(root.parentCid)
+                        && payloadInvisible.getInt(item) == 0 && validRoot(root, me)) {
+                    remember(root, confirmed.keySet());
+                    confirmed.put(root.key(), root);
+                } else { revoked.add(root.parentCid); forget(root.parentCid); }
             }
             if (!ownMore.getBoolean(response)) { ended = true; break; }
+            // A targeted read must not advance the history cursor or certify a partial window.
+            if (lastParent != null && confirmed.containsKey(lastParent)) {
+                check(valid, deadline);
+                return new OwnLoad(pages, false, confirmed);
+            }
             long next = ownMin.getLong(response);
             if (next < 0) { progressed = false; break; }
             if (next == cursor || seenCursors.contains(next)) {
@@ -358,7 +439,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
             } else stalled = 0;
             if (page == 0 && canReuseWindow && progressed && covers(hints, me)) {
                 // The live head can revoke cached ownership. It cannot prolong the verified window.
-                return new OwnLoad(pages, true);
+                return new OwnLoad(pages, true, confirmed);
             }
             cursor = next;
         }
@@ -366,7 +447,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         if (progressed && (ended || pages == OWN_PAGES)) {
             long now = cacheClock.getAsLong();
             synchronized (stateLock) {
-                if (!closed) for (String key : confirmed) {
+                if (!closed) for (String key : confirmed.keySet()) {
                     if (roots.containsKey(key)) coveredRoots.put(key, new RootCoverage(now, valid));
                 }
             }
@@ -378,13 +459,13 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         }
         safeLog("Comment reply own cursor: history=" + (historyResumed ? "resumed" : "head")
                 + "; persisted=" + (progressed && (ended || pages == OWN_PAGES) ? "advanced" : "unchanged"));
-        return new OwnLoad(pages, false);
+        return new OwnLoad(pages, false, confirmed);
     }
 
     private void remember(Root root, Set<String> refreshedRoots) {
         synchronized (stateLock) {
             if (closed) return;
-            String key = root.aid + ":" + root.cid;
+            String key = root.key();
             roots.remove(key);
             roots.put(key, root);
             while (roots.size() > MAX_ROOTS) {
@@ -403,7 +484,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         if (!nonzero(commentId)) return;
         synchronized (stateLock) {
             roots.entrySet().removeIf(item -> {
-                if (!commentId.equals(item.getValue().cid)) return false;
+                if (!commentId.equals(item.getValue().cid) && !commentId.equals(item.getValue().parentCid)) return false;
                 coveredRoots.remove(item.getKey());
                 return true;
             });
@@ -426,7 +507,7 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
             for (Root root : candidates) {
                 if (!work.equals(root.aid) || nonzero(expectedRoot) && !expectedRoot.equals(root.cid)
                         || !validRoot(root, me)) continue;
-                RootCoverage recorded = coverage.get(root.aid + ":" + root.cid);
+                RootCoverage recorded = coverage.get(root.key());
                 if (recorded == null || now - recorded.at < 0 || now - recorded.at >= ROOT_TTL) continue;
                 // The prior guard captures the caller's account/configuration epoch. Call it outside
                 // stateLock so invalidation never inverts the owning hook's lock order.
@@ -446,7 +527,10 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
     private static final class OwnLoad {
         final int pages;
         final boolean cachedWindow;
-        OwnLoad(int pages, boolean cachedWindow) { this.pages = pages; this.cachedWindow = cachedWindow; }
+        final Map<String, Root> confirmed;
+        OwnLoad(int pages, boolean cachedWindow, Map<String, Root> confirmed) {
+            this.pages = pages; this.cachedWindow = cachedWindow; this.confirmed = confirmed;
+        }
     }
 
     private static final class RootCoverage {
@@ -455,16 +539,36 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         RootCoverage(long at, BooleanSupplier valid) { this.at = at; this.valid = valid; }
     }
 
-    private List<Root> selectRoots(List<Hint> hints) throws Exception {
+    private List<Root> selectRoots(List<Hint> hints, Map<String, Root> parents, Set<String> revoked) throws Exception {
         synchronized (stateLock) {
-            List<Root> candidates = new ArrayList<>();
-            for (Root root : roots.values()) {
-                for (Hint hint : hints) if (hintMatchesWork(hint, root.aid)) { candidates.add(root); break; }
+            parents.values().removeIf(root -> revoked.contains(root.cid) || revoked.contains(root.parentCid));
+            for (Map.Entry<String, Root> entry : roots.entrySet()) {
+                Root root = entry.getValue();
+                for (Hint hint : hints) if (hintMatchesWork(hint, root.aid)) {
+                    parents.putIfAbsent(entry.getKey(), root);
+                    break;
+                }
             }
+            // Several of my comments can belong to one thread. Its root is fetched only once.
+            Map<String, Root> threads = new LinkedHashMap<>();
+            Set<String> preferred = new HashSet<>();
+            for (Root root : parents.values()) {
+                String thread = root.aid + ":" + root.cid;
+                threads.putIfAbsent(thread, root);
+                for (Hint hint : hints) {
+                    if (nonzero(hint.parentId) && (hint.parentId.equals(root.cid) || hint.parentId.equals(root.parentCid))
+                            && hintMatchesWork(hint, root.aid)) preferred.add(thread);
+                }
+            }
+            List<Root> candidates = new ArrayList<>(threads.values());
             if (candidates.isEmpty()) return Collections.emptyList();
             int size = candidates.size(), start = rootOffset % size;
             LinkedHashSet<Root> selected = new LinkedHashSet<>();
-            // Reserve half the budget for exact work hints; the remaining half rotates across the pool.
+            // A notice parent_id can be a work ID. It orders reads but never authorizes a reply.
+            for (int offset = 0; offset < size && selected.size() < ROOTS_PER_ROUND / 2; offset++) {
+                Root root = candidates.get((start + offset) % size);
+                if (preferred.contains(root.aid + ":" + root.cid)) selected.add(root);
+            }
             for (int offset = 0; offset < size && selected.size() < ROOTS_PER_ROUND / 2; offset++) {
                 Root root = candidates.get((start + offset) % size);
                 for (Hint hint : hints) {
@@ -494,26 +598,48 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
         return !nonzero(targetAid) || work.equals(targetAid);
     }
 
+    private Root root(Object work, Object top, Object parent) throws Exception {
+        return new Root(work, top, parent, string(workAid.get(work)),
+                top == null ? null : string(cid.get(top)), top == null ? null : userId(top),
+                string(cid.get(parent)), createdAt.getLong(parent));
+    }
+
     private boolean validRoot(Root root, String me) throws Exception {
         if (!workClass.isInstance(root.work) || !commentClass.isInstance(root.comment)
                 || !nonzero(root.aid) || !nonzero(root.cid) || !root.aid.equals(string(workAid.get(root.work)))
-                || !root.cid.equals(string(cid.get(root.comment))) || !me.equals(userId(root.comment))
-                || !emptyReference(rootId.get(root.comment)) || !emptyReference(directId.get(root.comment))) return false;
-        String originalText = string(text.get(root.comment));
-        String repeatedAid = string(aid.get(root.comment));
-        return originalText != null && !originalText.trim().isEmpty()
-                && (!nonzero(repeatedAid) || root.aid.equals(repeatedAid));
+                || !nonzero(root.author) || !root.author.equals(userId(root.comment))
+                || !root.cid.equals(string(cid.get(root.comment)))
+                || !emptyReference(rootId.get(root.comment)) || !emptyReference(directId.get(root.comment))
+                || !nonzero(root.parentCid) || !root.parentCid.equals(string(cid.get(root.parent)))
+                || !me.equals(userId(root.parent))) return false;
+        String repeatedAid = string(aid.get(root.comment)), parentAid = string(aid.get(root.parent));
+        if (nonzero(repeatedAid) && !root.aid.equals(repeatedAid)
+                || nonzero(parentAid) && !root.aid.equals(parentAid)) return false;
+        if (!root.parentCid.equals(root.cid)) {
+            if (!root.cid.equals(string(rootId.get(root.parent)))) return false;
+        } else if (!me.equals(root.author) || !emptyReference(rootId.get(root.parent))
+                || !emptyReference(directId.get(root.parent))) return false;
+        String originalText = string(text.get(root.parent));
+        return originalText != null && !originalText.trim().isEmpty() || NativeCommentReplyInbox.hasAudio(root.parent);
     }
 
-    private boolean validIncoming(Root root, Object incoming, String me) throws Exception {
-        if (!commentClass.isInstance(incoming) || !nonzero(string(cid.get(incoming)))
-                || root.cid.equals(string(cid.get(incoming))) || !root.cid.equals(string(rootId.get(incoming)))) return false;
-        String sender = userId(incoming);
+    private boolean matchesParent(Hint hint, String thread, String parent) throws Exception {
+        String hintedRoot = string(rootId.get(hint.target)), hintedDirect = string(directId.get(hint.target));
+        return (!nonzero(hintedRoot) || thread.equals(hintedRoot))
+                && (!nonzero(hintedDirect) || parent.equals(hintedDirect));
+    }
+
+    private String incomingParent(Root root, Object incoming, String me) throws Exception {
+        if (!commentClass.isInstance(incoming) || !root.cid.equals(string(rootId.get(incoming)))) return null;
+        String incomingCid = string(cid.get(incoming));
         String direct = string(directId.get(incoming));
+        if (!nonzero(incomingCid) || root.cid.equals(incomingCid) || incomingCid.equals(direct)) return null;
+        String sender = userId(incoming);
         String to = string(recipient.get(incoming));
         String repeatedAid = string(aid.get(incoming));
-        return nonzero(sender) && !me.equals(sender) && (!nonzero(direct) || root.cid.equals(direct))
-                && (!nonzero(to) || me.equals(to)) && (!nonzero(repeatedAid) || root.aid.equals(repeatedAid));
+        if (!nonzero(sender) || me.equals(sender) || nonzero(to) && !me.equals(to)
+                || nonzero(repeatedAid) && !root.aid.equals(repeatedAid)) return null;
+        return nonzero(direct) ? direct : root.cid;
     }
 
     private String userId(Object comment) throws Exception {
@@ -627,11 +753,14 @@ final class NativeCommentThreadLookup implements NativeCommentReplyInbox.ThreadL
     }
 
     private static final class Root {
-        final Object work, comment;
-        final String aid, cid;
+        final Object work, comment, parent;
+        final String aid, cid, author, parentCid;
         final long createdAt;
-        Root(Object work, Object comment, String aid, String cid, long createdAt) {
-            this.work = work; this.comment = comment; this.aid = aid; this.cid = cid; this.createdAt = createdAt;
+        Root(Object work, Object comment, Object parent, String aid, String cid, String author, String parentCid, long createdAt) {
+            this.work = work; this.comment = comment; this.parent = parent;
+            this.aid = aid; this.cid = cid; this.author = author; this.parentCid = parentCid;
+            this.createdAt = createdAt;
         }
+        String key() { return aid + ":" + parentCid; }
     }
 }

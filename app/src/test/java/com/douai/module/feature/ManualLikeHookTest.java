@@ -2,6 +2,7 @@ package com.douai.module.feature;
 
 import android.app.Activity;
 import com.douai.module.config.FeatureSettings;
+import com.douai.module.scan.HostAdaptation;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -40,11 +41,31 @@ public final class ManualLikeHookTest {
     }
     public static final class Presenter {
         public Params model = new Params();
+        public final Params diggParams = new Params();
         public final QContext context = new QContext();
         public final VM vm = new VM();
         public VM viewModel() { return vm; }
         public QContext getQContext() { return context; }
         Presenter(Activity owner) { context.owner=owner; model.mFeedContext.holder.work=vm.b; }
+    }
+    @Test public void douyin417UsesTheOriginalVideoModelForCurrentCardChecks() throws Exception {
+        Activity owner = Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try (AutoLikeHook hook = hook()) {
+            Method current = AutoLikeHook.class.getDeclaredMethod("isCurrentCard", Object.class, String.class);
+            current.setAccessible(true);
+            Presenter presenter = new Presenter(owner);
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            assertEquals(true, current.invoke(hook, presenter, "101"));
+            presenter.model.mFeedContext.holder.work = null;
+            presenter.diggParams.mFeedContext.holder.work = presenter.vm.b;
+            assertEquals(false, current.invoke(hook, presenter, "101"));
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+            assertEquals(true, current.invoke(hook, presenter, "101"));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            owner.finish();
+        }
     }
     private static AutoLikeHook hook() throws Exception {
         Constructor<?> ctor=AutoLikeHook.class.getDeclaredConstructors()[0]; ctor.setAccessible(true);

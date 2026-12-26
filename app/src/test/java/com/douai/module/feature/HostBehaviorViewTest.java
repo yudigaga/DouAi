@@ -178,10 +178,12 @@ public final class HostBehaviorViewTest {
     public static final class RecallCell {
         public String uid = "100";
         public boolean failMessage;
+        final RecallMessage first = new RecallMessage();
         public void bind(RecallHolder holder, int index) { }
+        public void recycle(RecallHolder holder) { }
         public RecallMessage message(int index) {
             if (failMessage) throw new IllegalStateException("Recall fixture unavailable");
-            return new RecallMessage();
+            return index == 0 ? first : new RecallMessage();
         }
         public static RecallCell account() { return new RecallCell(); }
         public RecallCell user() { return this; }
@@ -353,6 +355,69 @@ public final class HostBehaviorViewTest {
         assertEquals(View.VISIBLE, panel.j.getVisibility());
     }
 
+    public static final class CountItem {
+        final TextView number;
+        CountItem(Context context, String value) {
+            number = new TextView(context);
+            number.setText(value);
+        }
+        public TextView getNumberView() { return number; }
+    }
+
+    public static final class DynamicProfile {
+        public final Map<Integer, CountItem> i = new LinkedHashMap<>();
+        final LinearLayout root;
+        boolean own;
+        DynamicProfile(Context context) {
+            root = new LinearLayout(context);
+            for (int id : new int[]{3, 1, 4, 0, 2}) {
+                CountItem item = new CountItem(context, "12" + id);
+                root.addView(item.number);
+                i.put(id, item);
+            }
+        }
+        public void bind(Object user) { }
+        public boolean own() { return own; }
+        public View root() { return root; }
+    }
+
+    @Test public void douyin417ProfileUsesItemIdsAndRestoresRemovedOrForeignCounts() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        DynamicProfile profile = new DynamicProfile(activity);
+        activity.setContentView(profile.root);
+        Harness harness = new Harness();
+        Method bind = DynamicProfile.class.getMethod("bind", Object.class);
+        LocalOptions enabled = new LocalOptions(Map.of("spoof_profile", true, "profile_like_count", "9001",
+                "profile_following_count", "9002", "profile_follower_count", "9003", "profile_mutual_count", "9004"));
+        try (ProfileSpoofHook hook = ProfileSpoofHook.install(harness.framework, report(Map.of(
+                "adv_profile_render", bind, "adv_profile_own", DynamicProfile.class.getMethod("own"),
+                "adv_profile_root", DynamicProfile.class.getMethod("root"),
+                "adv_profile_number", CountItem.class.getMethod("getNumberView"))),
+                getClass().getClassLoader(), activity, enabled, null)) {
+            profile.own = true;
+            harness.invoke(bind, profile);
+            assertEquals("9001", profile.i.get(0).number.getText().toString());
+            assertEquals("9003", profile.i.get(1).number.getText().toString());
+            assertEquals("9002", profile.i.get(2).number.getText().toString());
+            assertEquals("123", profile.i.get(3).number.getText().toString());
+            assertEquals("9004", profile.i.get(4).number.getText().toString());
+            CountItem removed = profile.i.remove(4);
+            profile.root.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals("124", removed.number.getText().toString());
+            profile.own = false;
+            harness.invoke(bind, profile);
+            assertTrue(hook.isActive());
+            assertEquals("120", profile.i.get(0).number.getText().toString());
+            assertEquals("121", profile.i.get(1).number.getText().toString());
+            assertEquals("122", profile.i.get(2).number.getText().toString());
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();
+        }
+    }
+
     @Test public void profileSpoofOnlyChangesOwnProfileAndRestoresText() throws Throwable {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         Profile profile = new Profile(activity);
@@ -458,6 +523,54 @@ public final class HostBehaviorViewTest {
         assertEquals(followers, profile.w.getText().toString());
         assertEquals(mutual, profile.E.getText().toString());
         assertEquals("获赞", profile.y.getText().toString());
+    }
+
+    @Test public void localRecallHighlightFollowsRetainedRowsAndRestoresTheOwnedBackground() throws Throwable {
+        Context context = RuntimeEnvironment.getApplication();
+        LocalOptions initial = new LocalOptions(Map.of("prevent_message_recall", true, "recall_background", "#2051BA55"));
+        RecallHighlightHook hook = ConfigurationReconciliationActionTest.construct(RecallHighlightHook.class,
+                new Class<?>[]{Context.class, LocalOptions.class, java.util.function.Consumer.class},
+                context, initial, null);
+        Harness harness = new Harness();
+        Method bind = RecallCell.class.getMethod("bind", RecallHolder.class, int.class);
+        Method recycle = RecallCell.class.getMethod("recycle", RecallHolder.class);
+        RecallCell cell = new RecallCell();
+        RecallHolder holder = new RecallHolder(context);
+        ColorDrawable original = new ColorDrawable(Color.BLUE);
+        holder.itemView.setBackground(original);
+        java.util.Set<Object> retained = new java.util.HashSet<>();
+        retained.add(cell.first);
+        try {
+            hook.installLocal(harness.framework, bind, RecallCell.class.getMethod("message", int.class),
+                    recycle, retained::contains);
+            harness.invoke(bind, cell, holder, 0);
+            assertEquals(0x2051BA55, ((ColorDrawable) holder.itemView.getBackground()).getColor());
+            assertEquals(Color.BLUE, original.getColor());
+            harness.invoke(bind, cell, holder, 1);
+            assertSame(original, holder.itemView.getBackground());
+            harness.invoke(bind, cell, holder, 0);
+            harness.invoke(recycle, cell, holder);
+            assertSame(original, holder.itemView.getBackground());
+            harness.invoke(bind, cell, holder, 0);
+            LocalOptions updated = new LocalOptions(Map.of("prevent_message_recall", true, "recall_background", "#22556677"));
+            hook.prepareOptions(updated).apply(() -> true);
+            org.robolectric.shadows.ShadowLooper.idleMainLooper();
+            assertEquals(0x22556677, ((ColorDrawable) holder.itemView.getBackground()).getColor());
+            retained.clear();
+            hook.prepareOptions(updated).apply(() -> true);
+            org.robolectric.shadows.ShadowLooper.idleMainLooper();
+            assertSame(original, holder.itemView.getBackground());
+            retained.add(cell.first);
+            harness.invoke(bind, cell, holder, 0);
+            ColorDrawable replaced = new ColorDrawable(Color.RED);
+            holder.itemView.setBackground(replaced);
+            harness.invoke(recycle, cell, holder);
+            assertSame(replaced, holder.itemView.getBackground());
+            harness.invoke(bind, cell, holder, 0);
+            hook.setOptions(new LocalOptions(Map.of()));
+            org.robolectric.shadows.ShadowLooper.idleMainLooper();
+            assertSame(replaced, holder.itemView.getBackground());
+        } finally { hook.close(); }
     }
 
     @Test public void recallReflectionFailureRevokesRegistrationAndRestoresHighlightedBackground() throws Throwable {

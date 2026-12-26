@@ -174,8 +174,16 @@ final class OfficialLivePhotoDownload {
         } catch (IOException | SecurityException ignored) { }
     }
 
-    record EncoderApi(String romClass, String albumClass, String encodeMethod) {
+    record EncoderApi(String romClass, String albumClass, String encodeMethod,
+                      String pathsField, String savedField, String codeField) {
+        private EncoderApi(String romClass, String albumClass, String encodeMethod) {
+            this(romClass, albumClass, encodeMethod, "LIZ", "LIZIZ", "LIZJ");
+        }
+
         static EncoderApi forProfile(HostAdaptation.Profile profile) throws ReflectiveOperationException {
+            if (profile == HostAdaptation.PROFILE_417)
+                return new EncoderApi("X.0CyX", "com.ss.android.ugc.aweme.port.in.IAlbumService", "Qh",
+                        "v", "z", "A");
             if (profile == HostAdaptation.PROFILE_413)
                 return new EncoderApi("X.0D7m", "com.ss.android.ugc.aweme.port.in.IAlbumService", "ii");
             if (profile == HostAdaptation.PROFILE_410) return new EncoderApi("X.0qS2", "X.0UlC", "gj");
@@ -198,14 +206,14 @@ final class OfficialLivePhotoDownload {
             Object result = invoke(contract.getMethod(api.encodeMethod(), String.class, String.class, long.class),
                     album, image.getAbsolutePath(), video.getAbsolutePath(), 0L);
             if (result == null) throw new IOException("宿主实况编码器没有返回结果");
-            Object paths = field(result, "LIZ");
+            Object paths = field(result, api.pathsField());
             List<String> checked = new ArrayList<>();
             if (paths instanceof List<?>) for (Object path : (List<?>) paths) {
                 if (!(path instanceof String)) throw new IOException("宿主实况文件路径无效");
                 checked.add((String) path);
             }
-            Object code = field(result, "LIZJ");
-            Object saved = field(result, "LIZIZ");
+            Object code = field(result, api.codeField());
+            Object saved = field(result, api.savedField());
             if (!(code instanceof Number) || !(saved instanceof Boolean)) throw new IOException("宿主实况结果不兼容");
             return new Encoded(((Number) code).intValue(), (Boolean) saved, checked);
         }

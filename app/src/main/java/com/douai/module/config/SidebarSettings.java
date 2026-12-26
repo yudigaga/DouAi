@@ -108,7 +108,7 @@ public final class SidebarSettings {
     public static List<Entry> availableEntries() {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         if (profile == HostAdaptation.PROFILE_410) return ENTRIES;
-        if (profile != HostAdaptation.PROFILE_413) return SETTINGS;
+        if (!HostAdaptation.is413Or417(profile)) return SETTINGS;
         List<Entry> entries = new ArrayList<>(SETTINGS);
         for (Entry action : FEED_ACTIONS) {
             if (FeedGestureToolsHook.supportsFeedAction(profile, action.id)) entries.add(action);

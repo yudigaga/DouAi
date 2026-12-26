@@ -9,7 +9,26 @@ public final class HostResourceProfileTest {
         assertEquals("A2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_408));
         assertEquals("B2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_410));
         assertEquals("A2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_413));
+        assertEquals("M2", HostResourceProfile.feedItemParamsField(HostAdaptation.PROFILE_417));
         assertThrows(IllegalArgumentException.class, () -> HostResourceProfile.feedItemParamsField(null));
+    }
+
+    @Test public void douyin417BindingsResolveIndependentlyOfThe413ResourceTable() {
+        HostAdaptation.Profile profile = HostAdaptation.PROFILE_417;
+        assertEquals(52, profile.getFeedResources().size());
+        for (int id : profile.getFeedResources().keySet()) {
+            int canonical = HostResourceProfile.canonicalId(profile, id);
+            assertTrue(canonical > 0);
+            assertEquals(id, HostResourceProfile.id(profile, canonical));
+        }
+        assertEquals("X.1LWF", HostResourceProfile.className(profile, "X.1UOy"));
+        assertEquals("LJIIIIZZ", HostResourceProfile.downloadAwemeGetter(profile));
+        assertEquals("LJIIIZ", HostResourceProfile.downloadAwemeGetter(HostAdaptation.PROFILE_413));
+        assertEquals("LJJJI", HostResourceProfile.chatMethod(profile, "LJJJIL"));
+        assertEquals("LJJJIL", HostResourceProfile.chatMethod(profile, "LJJJJL"));
+        assertEquals(0x7f0d18e1, HostResourceProfile.id(profile, 0x7f0d194a));
+        assertEquals(0x7f0d1912, HostResourceProfile.id(HostAdaptation.PROFILE_413, 0x7f0d194a));
+        assertThrows(IllegalArgumentException.class, () -> HostResourceProfile.className(profile, "X.unknown"));
     }
 
     @Test public void semanticIdentifiersResolveSeparatelyForBothOriginalResourceTables() {

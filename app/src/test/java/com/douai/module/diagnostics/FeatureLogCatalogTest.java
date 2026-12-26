@@ -79,6 +79,19 @@ public final class FeatureLogCatalogTest {
         assertEquals("not_installed", notAttempted.hookState);
     }
 
+    @Test public void nativeCommentAnalysisKeepsTheSavedPreferenceSeparateFromHookAvailability() {
+        FeatureLogCatalog.State nativeOnly = FeatureLogCatalog.state(entry("comment_ai"),
+                java.util.Map.of("comment_ai_takeover", true),
+                java.util.Map.of("feature.comment_ai.native_only", true, "feature.comment_ai.installed", false), true);
+        assertTrue(nativeOnly.enabled);
+        assertEquals("native_only", nativeOnly.availability);
+        assertEquals("not_required", nativeOnly.hookState);
+        FeatureLogCatalog.State takeover = FeatureLogCatalog.state(entry("comment_ai"),
+                java.util.Map.of("comment_ai_takeover", true),
+                java.util.Map.of("feature.comment_ai.installed", true), true);
+        assertEquals("installed", takeover.hookState);
+    }
+
     @Test public void installedHooksAndConfiguredModelsDoNotProveAccountPermissionsOrServiceReadiness() {
         FeatureLogCatalog.Entry reply = entry("native_auto_reply");
         FeatureLogCatalog.State configured = FeatureLogCatalog.state(reply,

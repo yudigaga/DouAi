@@ -46,6 +46,7 @@ import com.douai.module.feature.SpeechHttpClient;
 import com.douai.module.feature.SpeechSynthesis;
 import com.douai.module.feature.ThirdPartyResponse;
 import com.douai.module.feature.VoiceCatalog;
+import com.douai.module.feature.VoiceCatalogCache;
 import com.douai.module.feature.VoiceCatalogLabels;
 import com.douai.module.feature.VoiceNameTranslationCache;
 import com.douai.module.feature.VoiceNameTranslator;
@@ -79,6 +80,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
     private static final String FISH_GENERATION = "Fish Audio 生成参数";
     private static final String FISH_LANGUAGE = "Fish Audio 语言与发音";
     private static final String FISH_VOICES = "Fish Audio 音色列表";
+    private static final int SEARCH_DEBOUNCE_THRESHOLD = 200;
     private static final String FISH_VOICE = "Fish Audio 音色设置";
     private static final ThreadPoolExecutor WORKER = new ThreadPoolExecutor(1, 1, 0,
             TimeUnit.SECONDS, new ArrayBlockingQueue<>(4), runnable -> {
@@ -86,6 +88,15 @@ final class SpeechSettingsDialog implements AutoCloseable {
                 thread.setDaemon(true);
                 return thread;
             });
+    // A cancelled socket can still be unwinding when the next filter is applied.
+    private static final ThreadPoolExecutor PAGE_WORKER = new ThreadPoolExecutor(2, 2, 30,
+            TimeUnit.SECONDS, new ArrayBlockingQueue<>(2), runnable -> {
+                Thread thread = new Thread(runnable, "douai-voice-page");
+                thread.setDaemon(true);
+                return thread;
+            });
+    static { PAGE_WORKER.allowCoreThreadTimeOut(true); }
+
     private static final ThreadPoolExecutor NAME_WORKER = new ThreadPoolExecutor(1, 1, 0,
             TimeUnit.SECONDS, new ArrayBlockingQueue<>(1), runnable -> {
                 Thread thread = new Thread(runnable, "douai-voice-name-translation");
@@ -102,6 +113,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
     private LinearLayout advancedContent;
     private final Map<String, LinearLayout> sectionContents = new LinkedHashMap<>();
     private final Map<String, Dialog> sectionDialogs = new LinkedHashMap<>();
+    private final Map<LinearLayout, VoiceFilterPanel> filterPanels = new LinkedHashMap<>();
     private SpeechHttpClient.Request fetch;
     private Future<?> future;
     private RandomCatalogSession randomCatalog;
@@ -186,9 +198,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         } else if (speech.breeze) {
             BreezeSpeechSettings breeze = speech.breezeSettings;
             option("语音模型", BreezeSpeechSettings.AUTO_MODEL.equals(breeze.model) ? "自动按语言选择" : breeze.model, this::selectBreezeModel);
-            String voice = voiceLabel();
-            if (breezeCatalog != null && breezeCatalog.matches(speech) && breezeCatalog.loading) voice += " · 音色列表加载中";
-            option("音色", voice, this::selectVoice);
+            option("音色", voiceLabel(), this::selectVoice);
             option("接口设置", breeze.apiKey.isEmpty() ? "待填写 API Key" : "API Key 已设置", () -> section("接口设置"));
             option("朗读设置", readingSummary(speech), () -> section("朗读设置"));
             option(BREEZE_ADVANCED, null, () -> section(BREEZE_ADVANCED));
@@ -331,6 +341,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
             setRandomCatalogStatus(session, source, problem + "，原缓存保留");
             refreshRandomCatalogSource(session, index + 1); return;
         }
+        String previous = matchingSample(snapshot);
         SpeechHttpClient.Request request = new SpeechHttpClient.Request();
         session.request = request;
         setRandomCatalogStatus(session, source, "正在刷新…");
@@ -345,34 +356,48 @@ final class SpeechSettingsDialog implements AutoCloseable {
                     } else {
                         List<VoiceCatalog.Entry> entries;
                         boolean stalled = false;
+                        VoiceCatalogCache.Page cachedPage = null;
                         if (snapshot.fish) {
                             FishSpeechClient.VoicePage page = FishSpeechClient.fetchVoicePage(request, snapshot.fishSettings, 1);
                             entries = page.entries;
-                            boolean more = page.moreKnown ? page.hasMore : page.totalExact && page.sourceCount < page.total;
+                            cachedPage = VoiceCatalogCache.Page.fish(page, 0);
+                            boolean more = page.moreAfter(0);
                             stalled = page.sourceCount == 0 && more;
                             suffix = !page.moreKnown && !page.totalExact ? "，更多结果未知，可在音色选择器查看"
                                     : more ? "，还有更多可在音色选择器加载" : "，没有更多结果";
                         } else if (snapshot.breeze) {
                             BreezeSpeechClient.VoicePage page = BreezeSpeechClient.fetchVoicePage(request, snapshot.breezeSettings, 1, "");
                             entries = page.entries;
+                            cachedPage = VoiceCatalogCache.Page.breeze(page);
                             stalled = page.sourceIds.isEmpty() && page.hasMore;
                             suffix = page.hasMore ? "，还有更多可在音色选择器加载" : "，没有更多结果";
                         } else entries = MiniMaxSpeechClient.fetchVoices(request, snapshot);
                         if (stalled) throw new IllegalArgumentException("音色分页未前进，请刷新或缩小搜索范围");
-                        org.json.JSONArray encoded = new org.json.JSONArray();
-                        for (VoiceCatalog.Entry entry : entries) encoded.put(VoiceCatalogLabels.cached(entry));
-                        sample = encoded.toString();
+                        if (cachedPage != null) {
+                            sample = VoiceCatalogCache.refreshFirstPage(context, marker, previous, cachedPage);
+                        } else {
+                            org.json.JSONArray encoded = new org.json.JSONArray();
+                            for (VoiceCatalog.Entry entry : entries) encoded.put(VoiceCatalogLabels.cached(entry));
+                            sample = encoded.toString();
+                        }
                     }
                     String result = sample, more = suffix;
                     main.post(() -> {
-                        if (closed || randomCatalog != session || session.request != request) return;
+                        if (closed || randomCatalog != session || session.request != request) {
+                            if (!previous.equals(result)) discardPages(result, false);
+                            return;
+                        }
                         session.request = null; session.future = null;
                         if (!settings().randomSources.equals(session.sources)
-                                || !marker.equals(VoiceCatalogLabels.queryKey(sourceSettings(source)))) {
+                                || !marker.equals(VoiceCatalogLabels.queryKey(sourceSettings(source)))
+                                || !previous.equals(matchingSample(snapshot))) {
+                            if (!previous.equals(result)) discardPages(result, false);
                             setRandomCatalogStatus(session, source, "设置已变化，原缓存保留");
                         } else {
-                            store.putString(voiceSampleKey(snapshot), result);
-                            store.putString(VoiceCatalogLabels.queryStorageKey(snapshot), marker);
+                            store.putStrings(Map.of(voiceSampleKey(snapshot), result, VoiceCatalogLabels.queryStorageKey(snapshot), marker));
+                            if (VoiceCatalogCache.isPaged(previous) && !previous.equals(result)) {
+                                VoiceCatalogCache.retireReplaced(context, previous, result);
+                            }
                             if (snapshot.fish) discardFishCatalog();
                             if (snapshot.breeze) discardBreezeCatalog();
                             String refreshed = "已刷新" + (snapshot.fish || snapshot.breeze ? "首屏（最多 20 项）" : "") + more;
@@ -432,7 +457,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         try {
             final Future<?>[] assessmentHolder = new Future<?>[1];
             assessmentHolder[0] = WORKER.submit(() -> {
-                RandomSpeechVoice.Assessment assessment = RandomSpeechVoice.assess(optionsSnapshot, source);
+                RandomSpeechVoice.Assessment assessment = RandomSpeechVoice.assess(context, optionsSnapshot, source);
                 main.post(() -> {
                     if (assessmentHolder[0] != null) session.assessments.remove(assessmentHolder[0]);
                     if (closed || randomCatalog != session || !settings().randomSources.equals(session.sources)) return;
@@ -489,18 +514,44 @@ final class SpeechSettingsDialog implements AutoCloseable {
         LinearLayout form = form();
         form.setTag("speech.section." + title);
         sectionContents.put(title, form);
+        boolean filters = BREEZE_VOICES.equals(title) || FISH_VOICES.equals(title);
+        if (filters) {
+            boolean fish = FISH_VOICES.equals(title);
+            filterPanels.put(form, new VoiceFilterPanel(form, miuix, fish, (key, value) -> {
+                try { saveFilter(fish, key, value); }
+                catch (IllegalArgumentException invalid) { toast(error(invalid)); }
+            }));
+        }
         renderSection(title, form);
-        AlertDialog child = builder(title).setView(scroll(form)).setNegativeButton("返回", null).create();
+        MiuixDialogBuilder sheet = builder(title);
+        if (filters) sheet.compactActions();
+        sheet.setView(scroll(form)).setNegativeButton("返回", null);
+        if (filters) sheet.setPositiveButton("查看音色", null).setNeutralButton("重置筛选", null);
+        AlertDialog child = sheet.create();
         sectionDialogs.put(title, child);
         show(child, () -> {
             if (sectionContents.get(title) == form) sectionContents.remove(title);
             if (sectionDialogs.get(title) == child) sectionDialogs.remove(title);
+            filterPanels.remove(form);
         });
+        if (filters) {
+            child.getButton(Dialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (closed || !child.isShowing() || sectionDialogs.get(title) != child) return;
+                SpeechSettings speech = settings();
+                if (VoiceCatalogCache.isPaged(matchingSample(speech))) selectVoice();
+                else refreshVoices();
+            });
+            child.getButton(Dialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                if (!closed && child.isShowing() && sectionDialogs.get(title) == child) resetFilters(FISH_VOICES.equals(title));
+            });
+        }
     }
 
     private void renderSection(String title, LinearLayout form) {
-        form.removeAllViews();
         SpeechSettings speech = settings();
+        VoiceFilterPanel panel = filterPanels.get(form);
+        if (panel == null) form.removeAllViews();
+        else panel.bind(speech);
         if ("接口设置".equals(title)) {
             if (speech.fish) {
                 editable(form, "API Key", FishSpeechSettings.API_KEY, "", true);
@@ -525,7 +576,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
             if (speech.fish) {
                 editable(form, "语速", FishSpeechSettings.SPEED, FishSpeechSettings.defaultValue(FishSpeechSettings.SPEED), false);
                 editable(form, "音量（dB）", FishSpeechSettings.VOLUME_DB, FishSpeechSettings.defaultValue(FishSpeechSettings.VOLUME_DB), false);
-                if (!"s1".equals(speech.fishSettings.engine)) fishBoolean(form, "响度归一化", FishSpeechSettings.NORMALIZE_LOUDNESS);
+                if (speech.fishSettings.supportsNormalizeLoudness()) fishBoolean(form, "响度归一化", FishSpeechSettings.NORMALIZE_LOUDNESS);
                 else hint(form, "speech.fish.loudness.inactive", "响度归一化：不适用");
             } else if (speech.breeze) {
                 editable(form, "语速", BreezeSpeechSettings.SPEED, BreezeSpeechSettings.defaultValue(BreezeSpeechSettings.SPEED), false);
@@ -569,7 +620,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
                 } else hint(form, "speech.breeze.guidance.inactive", "有效指导强度：1");
                 if (speech.breezeSettings.instructions.isEmpty() || speech.breezeSettings.guidanceScale <= 1) {
                     breezeChoice(form, "说话人增强", BreezeSpeechSettings.SPEAKER_BOOST,
-                            new String[]{"true", "false"}, new String[]{"开启", "关闭"});
+                            BreezeSpeechSettings.SPEAKER_BOOSTS, new String[]{"自动", "开启", "关闭"});
                 } else hint(form, "speech.breeze.boost.inactive", "说话人增强：当前配置不生效");
             } else if (BREEZE_VOICES.equals(title)) {
                 breezeChoice(form, "音色范围", BreezeSpeechSettings.VOICE_TYPE,
@@ -587,7 +638,9 @@ final class SpeechSettingsDialog implements AutoCloseable {
                         namedCatalogValues(BreezeSpeechSettings.VOICE_TONES, new String[]{"不限", "温暖", "平静", "明亮", "温柔", "活力", "权威", "真诚", "疲惫", "精准", "文雅",
                                 "急切", "友好", "清晰", "沉稳", "俏皮", "关怀", "沉思", "从容", "有节奏", "热情"}));
                 breezeChoice(form, "音色口音", BreezeSpeechSettings.VOICE_ACCENT, BreezeSpeechSettings.VOICE_ACCENTS,
-                        namedCatalogValues(BreezeSpeechSettings.VOICE_ACCENTS, new String[]{"不限", "美式", "英式", "苏格兰", "爱尔兰", "澳大利亚", "加拿大", "美国南方", "纽约", "印度", "南非", "俄罗斯", "日本", "韩国", "中文", "东北普通话", "陕西普通话", "上海普通话", "四川普通话", "河南普通话", "北京普通话", "台湾普通话", "粤语", "广东普通话", "云南普通话"}));
+                        namedCatalogValues(BreezeSpeechSettings.VOICE_ACCENTS, new String[]{"不限", "美式", "英式", "苏格兰", "爱尔兰", "澳大利亚", "加拿大", "美国南方", "纽约", "印度", "南非", "俄罗斯", "日本", "韩国", "中文", "东北普通话", "陕西普通话", "上海普通话", "四川普通话", "河南普通话", "北京普通话", "台湾普通话", "粤语",
+                                "西班牙", "墨西哥", "阿根廷", "哥伦比亚", "智利", "秘鲁",
+                                "法国", "加拿大法语", "比利时法语", "瑞士法语", "卢森堡法语", "塞内加尔法语", "广东普通话", "云南普通话"}));
                 breezeChoice(form, "口音标记范围", BreezeSpeechSettings.VOICE_ACCENT_MODE, BreezeSpeechSettings.VOICE_ACCENT_MODES,
                         new String[]{"全部标记状态", "仅无口音标记"});
                 breezeChoice(form, "音色来源类型", BreezeSpeechSettings.VOICE_ORIGIN, BreezeSpeechSettings.VOICE_ORIGINS,
@@ -598,10 +651,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
                         "default".equals(speech.breezeSettings.voiceType) ? new String[]{"创建时间", "音色名称", "趋势热度"} : new String[]{"创建时间", "音色名称"});
                 breezeChoice(form, "排序方向", BreezeSpeechSettings.VOICE_SORT_DIRECTION, BreezeSpeechSettings.VOICE_SORT_DIRECTIONS, new String[]{"升序", "降序"});
                 option(form, "自定义标签", String.join("、", speech.breezeSettings.voiceTags), () -> editCatalogTags(false));
-                option(form, "刷新音色", null, this::refreshVoices);
-                if (breezeCatalog != null && breezeCatalog.matches(speech)) {
-                    hint(form, "speech.breeze.catalog.status", breezeCatalog.status());
-                }
+                updateFilterStatus(false);
             }
             return;
         }
@@ -679,13 +729,17 @@ final class SpeechSettingsDialog implements AutoCloseable {
             option(form, "自定义标题语言", String.join("、", fish.voiceTitleLanguages), () -> editCatalogLines(true, FishSpeechSettings.VOICE_TITLE_LANGUAGE,
                     "标题语言（每行一个）"));
             option(form, "自定义标签", String.join("、", fish.voiceTags), () -> editCatalogTags(true));
-            editable(form, "作者 ID", FishSpeechSettings.VOICE_AUTHOR_ID, "", false);
-            fishChoice(form, "仅许可标记音色", FishSpeechSettings.VOICE_LICENSED, new String[]{"", "true"}, new String[]{"关闭", "开启"});
-            fishChoice(form, "音色排序", FishSpeechSettings.VOICE_SORT, FishSpeechSettings.VOICE_SORTS, new String[]{"相关度", "使用任务数", "创建时间"});
-            option(form, "刷新音色", null, this::refreshVoices);
-            if (fishCatalog != null && fishCatalog.matches(settings())) {
-                hint(form, "speech.fish.catalog.status", fishCatalog.status());
+            if ("self".equals(fish.voiceScope)) {
+                fishChoice(form, "可见范围", FishSpeechSettings.VOICE_VISIBILITY, FishSpeechSettings.VOICE_VISIBILITIES,
+                        new String[]{"不限", "公开", "私有", "仅通过链接访问"});
+            } else {
+                catalogMultipleChoice(form, "音色来源类型", true, FishSpeechSettings.VOICE_SOURCE,
+                        FishSpeechSettings.VOICE_SOURCES, new String[]{"专业克隆", "授权音色", "AI 设计", "普通音色"});
+                editable(form, "作者 ID", FishSpeechSettings.VOICE_AUTHOR_ID, "", false);
+                fishChoice(form, "仅许可标记音色", FishSpeechSettings.VOICE_LICENSED, new String[]{"", "true"}, new String[]{"关闭", "开启"});
             }
+            fishChoice(form, "音色排序", FishSpeechSettings.VOICE_SORT, FishSpeechSettings.VOICE_SORTS, new String[]{"相关度", "使用任务数", "创建时间"});
+            updateFilterStatus(true);
         } else if (FISH_VOICE.equals(title)) {
             renderFishVoice(form, fish);
         }
@@ -725,7 +779,11 @@ final class SpeechSettingsDialog implements AutoCloseable {
 
     private void editFishSpeakers() {
         if (!canUseFish()) return;
-        List<String> ids = new ArrayList<>(settings().fishSettings.referenceIds);
+        SpeechSettings speech = settings();
+        String reference = matchingSample(speech);
+        String key = VoiceCatalogLabels.queryKey(speech);
+        List<String> ids = new ArrayList<>(speech.fishSettings.referenceIds);
+        Map<String, String> voices = new LinkedHashMap<>();
         LinearLayout form = form();
         LinearLayout rows = form(); form.addView(rows, matchWrap());
         AlertDialog editor = builder("多说话人音色").setView(scroll(form)).setNegativeButton("取消", null)
@@ -735,7 +793,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
             rows.removeAllViews();
             for (int index = 0; index < ids.size(); index++) {
                 int position = index;
-                option(rows, "说话人 " + index, cachedFishSpeakerLabel(ids.get(index)), () -> chooseFishSpeakerId(ids.get(position), value -> {
+                option(rows, "说话人 " + index, voices.getOrDefault(ids.get(index), ids.get(index)), () -> chooseFishSpeakerId(voices, ids.get(position), value -> {
                     if (!closed && editor.isShowing() && canUseFish()) { ids.set(position, value); refresh[0].run(); }
                 }));
                 android.widget.Button remove = button(rows, "删除说话人 " + index, "speech.fish.speaker.remove." + index);
@@ -746,11 +804,43 @@ final class SpeechSettingsDialog implements AutoCloseable {
         add.setOnClickListener(ignored -> {
             if (!editor.isShowing() || !canUseFish()) return;
             if (ids.size() >= FishSpeechSettings.MAX_REFERENCE_GROUPS) { toast("最多配置 8 位说话人"); return; }
-            chooseFishSpeakerId("", value -> {
+            chooseFishSpeakerId(voices, "", value -> {
                 if (editor.isShowing() && canUseFish()) { ids.add(value); refresh[0].run(); }
             });
         });
-        refresh[0].run(); show(editor, null);
+        if (VoiceCatalogCache.isPaged(reference)) {
+            add.setEnabled(false);
+            add.setText("正在读取本地音色…");
+            Future<?>[] loading = new Future<?>[1];
+            show(editor, () -> { if (loading[0] != null) loading[0].cancel(true); });
+            Runnable ready = () -> {
+                if (!editor.isShowing() || !canUseFish()) return;
+                if (!reference.equals(matchingSample(settings()))) { editor.dismiss(); return; }
+                add.setEnabled(true);
+                add.setText("添加说话人");
+                refresh[0].run();
+            };
+            try {
+                loading[0] = PAGE_WORKER.submit(() -> {
+                    try {
+                        Map<String, String> indexed = speakerLabels(speech, VoiceCatalogCache.readEntries(context, key, reference));
+                        main.post(() -> { voices.putAll(indexed); ready.run(); });
+                    } catch (IllegalArgumentException invalid) {
+                        main.post(() -> {
+                            if (editor.isShowing() && canUseFish()) toast("音色缓存无法读取，可手动填写编号");
+                            ready.run();
+                        });
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException busy) {
+                toast("音色读取繁忙，可手动填写编号");
+                ready.run();
+            }
+        } else {
+            voices.putAll(speakerLabels(speech, readCatalogSample(speech)));
+            refresh[0].run();
+            show(editor, null);
+        }
         editor.getButton(Dialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
             if (!editor.isShowing() || !canUseFish()) return;
             try {
@@ -764,24 +854,24 @@ final class SpeechSettingsDialog implements AutoCloseable {
         });
     }
 
-    private void chooseFishSpeakerId(String current, Consumer<String> selected) {
+    private Map<String, String> speakerLabels(SpeechSettings speech, List<VoiceCatalog.Entry> entries) {
+        String scope = VoiceNameTranslationCache.scope(speech);
+        VoiceNameTranslationCache names = VoiceNameTranslationCache.read(store);
+        Map<String, String> labels = new LinkedHashMap<>();
+        for (VoiceCatalog.Entry entry : entries) labels.put(entry.id, names.row(scope, entry).label);
+        return labels;
+    }
+
+    private void chooseFishSpeakerId(Map<String, String> voices, String current, Consumer<String> selected) {
         if (!canUseFish()) return;
-        List<VoiceCatalog.Entry> cached = java.util.Collections.emptyList();
-        try { cached = readCatalogSample(settings()); }
-        catch (RuntimeException ignored) { }
-        List<VoiceCatalog.Entry> entries = cached;
-        String[] labels = new String[entries.size()];
-        int checked = -1;
-        for (int index = 0; index < entries.size(); index++) {
-            labels[index] = catalogEntryLabel(entries.get(index));
-            if (entries.get(index).id.equals(current)) checked = index;
-        }
-        AlertDialog.Builder picker = builder("选择说话人音色").setSingleChoiceItems(labels, checked, (choice, index) -> {
+        List<String> ids = new ArrayList<>(voices.keySet());
+        String[] labels = voices.values().toArray(new String[0]);
+        AlertDialog.Builder picker = builder("选择说话人音色").setSingleChoiceItems(labels, ids.indexOf(current), (choice, index) -> {
             if (!canUseFish()) return;
-            selected.accept(entries.get(index).id); choice.dismiss();
+            selected.accept(ids.get(index)); choice.dismiss();
         }).setNeutralButton("手动填写", (choice, index) -> main.post(() -> editFishSpeakerId(current, selected)))
                 .setNegativeButton("取消", null);
-        if (entries.isEmpty()) picker.setMessage("暂无缓存音色");
+        if (voices.isEmpty()) picker.setMessage("暂无缓存音色");
         show(picker.create(), null);
     }
 
@@ -977,6 +1067,9 @@ final class SpeechSettingsDialog implements AutoCloseable {
                     if (!canUseFish()) return;
                     try {
                         String candidate = FishSpeechSettings.validateValue(key, choices[index]);
+                        if (isCatalogSetting(true, key)) {
+                            saveFilter(true, key, candidate); choice.dismiss(); return;
+                        }
                         validateFishChange(key, candidate);
                         store.putString(key, candidate); settingChanged(key);
                         choice.dismiss(); render();
@@ -995,7 +1088,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         String[] models = FishSpeechSettings.ENGINES;
         String[] labels = new String[models.length];
         for (int index = 0; index < models.length; index++) {
-            labels[index] = models[index] + ("s2.1-pro".equals(models[index]) ? " · 推荐"
+            labels[index] = models[index] + ("s3-pro".equals(models[index]) ? " · 推荐"
                     : "s1".equals(models[index]) ? " · 旧版，2026-12-31 停用" : "");
         }
         show(builder("语音引擎").setSingleChoiceItems(labels,
@@ -1011,7 +1104,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
 
     private boolean validateFishCatalog(FishSpeechSettings settings) {
         try {
-            if (!settings.hasCatalogFilter()) throw new IllegalArgumentException("请先选择语言、标签、名称或我的音色范围，再获取列表");
+            settings.validateCatalog();
             if ("self".equals(settings.voiceScope) && settings.apiKey.isEmpty()) throw new IllegalArgumentException("获取我的音色前请先设置 Fish Audio API Key");
             FishSpeechSettings.validateValue(FishSpeechSettings.API_KEY, settings.apiKey);
             FishSpeechSettings.validateValue(FishSpeechSettings.BASE_URL, settings.baseUrl);
@@ -1134,7 +1227,8 @@ final class SpeechSettingsDialog implements AutoCloseable {
     }
 
     private boolean validateBreezeVoiceCatalog(BreezeSpeechSettings settings) {
-        if (!settings.hasCatalogFilter()) { toast("请先选择语言、性别、语气、标签、名称或个人音色范围，再获取音色"); return false; }
+        try { settings.validateCatalog(); }
+        catch (IllegalArgumentException invalid) { toast(error(invalid)); return false; }
         return validateBreezeCatalog(settings);
     }
 
@@ -1170,7 +1264,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
                 for (String line : tags.getText().toString().split("\\R")) if (!line.trim().isEmpty()) values.put(line.trim());
                 String key = fish ? FishSpeechSettings.VOICE_TAGS : BreezeSpeechSettings.VOICE_TAGS;
                 String value = fish ? FishSpeechSettings.validateValue(key, values.toString()) : BreezeSpeechSettings.validateValue(key, values.toString());
-                store.putString(key, value); settingChanged(key); editor.dismiss(); render();
+                saveFilter(fish, key, value); editor.dismiss();
             } catch (IllegalArgumentException failure) { tags.setError(error(failure)); }
         });
     }
@@ -1179,6 +1273,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         List<String> saved = catalogSavedValues(store.getString(key, fish ? FishSpeechSettings.defaultValue(key) : BreezeSpeechSettings.defaultValue(key)));
         List<String> options = new ArrayList<>(), text = new ArrayList<>();
         for (int index = 0; index < values.length; index++) if (!values[index].isEmpty()) { options.add(values[index]); text.add(labels[index]); }
+        for (String value : saved) if (!options.contains(value)) { options.add(value); text.add(value); }
         List<String> chosenLabels = new ArrayList<>();
         for (String value : saved) { int index = options.indexOf(value); chosenLabels.add(index < 0 ? value : text.get(index)); }
         option(form, title, chosenLabels.isEmpty() ? "不限（可多选）" : String.join("、", chosenLabels), () -> {
@@ -1223,12 +1318,70 @@ final class SpeechSettingsDialog implements AutoCloseable {
         });
     }
 
+    private void resetFilters(boolean fish) {
+        Map<String, String> changes = new LinkedHashMap<>();
+        for (String key : fish ? FishSpeechSettings.KEYS : BreezeSpeechSettings.KEYS) {
+            if (isCatalogSetting(fish, key)) {
+                changes.put(key, fish ? FishSpeechSettings.defaultValue(key) : BreezeSpeechSettings.defaultValue(key));
+            }
+        }
+        commitFilters(fish, changes);
+    }
+
+    private void saveFilter(boolean fish, String key, String value) {
+        Map<String, Object> values = speechValues();
+        values.put(key, value);
+        if (fish) new FishSpeechSettings(new LocalOptions(values)).validateCatalog();
+        else new BreezeSpeechSettings(new LocalOptions(values)).validateCatalog();
+        Map<String, String> changes = new LinkedHashMap<>();
+        changes.put(key, value);
+        commitFilters(fish, changes);
+    }
+
+    private void commitFilters(boolean fish, Map<String, String> changes) {
+        if (fish ? !canUseFish() : !canUseBreeze()) return;
+        String sampleKey = fish ? FishSpeechSettings.VOICE_SAMPLE : BreezeSpeechSettings.VOICE_SAMPLE;
+        String markerKey = fish ? VoiceCatalogLabels.FISH_QUERY_KEY : VoiceCatalogLabels.BREEZE_QUERY_KEY;
+        String previous = store.getString(sampleKey, "");
+        Map<String, Object> candidate = speechValues();
+        candidate.putAll(changes);
+        String marker = VoiceCatalogLabels.queryKey(new SpeechSettings(new LocalOptions(candidate)));
+        boolean invalidated = !marker.equals(store.getString(markerKey, ""));
+        if (invalidated) {
+            cancelFetch();
+            if (fish) discardFishCatalog(); else discardBreezeCatalog();
+            changes.put(sampleKey, "");
+            changes.put(markerKey, "");
+        }
+        store.putStrings(changes);
+        if (invalidated) discardPages(previous, true);
+        String title = fish ? FISH_VOICES : BREEZE_VOICES;
+        LinearLayout form = sectionContents.get(title);
+        if (form != null) renderSection(title, form);
+    }
+
+    private void updateFilterStatus(boolean fish) {
+        String title = fish ? FISH_VOICES : BREEZE_VOICES;
+        VoiceFilterPanel panel = filterPanels.get(sectionContents.get(title));
+        if (panel == null) return;
+        String status = fish ? (fishCatalog == null ? "" : fishCatalog.status())
+                : (breezeCatalog == null ? "" : breezeCatalog.status());
+        panel.status(status);
+        Dialog sheet = sectionDialogs.get(title);
+        if (sheet instanceof AlertDialog && sheet.isShowing()) {
+            android.widget.Button apply = ((AlertDialog) sheet).getButton(Dialog.BUTTON_POSITIVE);
+            boolean loading = fish ? fishCatalog != null && fishCatalog.loading : breezeCatalog != null && breezeCatalog.loading;
+            apply.setEnabled(!loading);
+            apply.setText(loading ? "正在加载…" : "查看音色");
+        }
+    }
+
     private void saveCatalogValue(boolean fish, String key, String candidate, AlertDialog editor, EditText input) {
         if (!editor.isShowing() || (fish ? !canUseFish() : !canUseBreeze())) return;
         try {
             String value = fish ? FishSpeechSettings.validateValue(key, candidate) : BreezeSpeechSettings.validateValue(key, candidate);
-            if (fish) validateFishChange(key, value); else validateBreezeChange(key, value);
-            store.putString(key, value); settingChanged(key); editor.dismiss(); render();
+            saveFilter(fish, key, value);
+            editor.dismiss();
         } catch (IllegalArgumentException failure) { if (input != null) input.setError(error(failure)); else toast(error(failure)); }
     }
 
@@ -1247,6 +1400,9 @@ final class SpeechSettingsDialog implements AutoCloseable {
                     if (!canUseBreeze()) return;
                     try {
                         String value = BreezeSpeechSettings.validateValue(key, choices[index]);
+                        if (isCatalogSetting(false, key)) {
+                            saveFilter(false, key, value); choice.dismiss(); return;
+                        }
                         validateBreezeChange(key, value);
                         store.putString(key, value);
                         settingChanged(key);
@@ -1331,7 +1487,32 @@ final class SpeechSettingsDialog implements AutoCloseable {
     }
 
     private void renderBreezeAudio(LinearLayout form) {
-        String[] profile = settings().breezeSettings.outputFormat.split("_", -1);
+        BreezeSpeechSettings breeze = settings().breezeSettings;
+        if (breeze.usesOfficialEndpoint()) {
+            String[] choices = "stream".equals(breeze.delivery)
+                    ? BreezeSpeechSettings.STREAM_OUTPUT_FORMATS : BreezeSpeechSettings.OUTPUT_FORMATS;
+            String[] labels = new String[choices.length];
+            for (int i = 0; i < choices.length; i++) {
+                String[] fields = choices[i].split("_");
+                labels[i] = ("opus".equals(fields[0]) ? "Ogg / Opus" : fields[0].toUpperCase(java.util.Locale.ROOT))
+                        + (fields.length >= 2 ? " · " + fields[1] + " Hz" : "")
+                        + (fields.length >= 3 ? " · " + fields[2] + " kbps" : "");
+            }
+            breezeChoice(form, "生成音频格式（API）", BreezeSpeechSettings.OUTPUT_FORMAT, choices, labels);
+            if (!breeze.outputFormat.equals(breeze.requestOutputFormat())) {
+                hint(form, "speech.breeze.output.effective", "已保存 " + breeze.outputFormat
+                        + "，当前接口使用 " + breeze.requestOutputFormat());
+            }
+        } else {
+            renderCustomBreezeOutput(form, breeze);
+        }
+        breezeChoice(form, "生成返回方式", BreezeSpeechSettings.DELIVERY,
+                new String[]{"sync", "stream", "async"}, new String[]{"同步完整音频", "HTTP 流式接收", "后台生成"});
+        hint(form, "speech.breeze.channel.hint", "声道：单声道");
+    }
+
+    private void renderCustomBreezeOutput(LinearLayout form, BreezeSpeechSettings breeze) {
+        String[] profile = breeze.outputFormat.split("_", -1);
         String codec = profile[0];
         breezeOutputChoice(form, "生成音频格式（API）", 0, BreezeSpeechSettings.FORMATS,
                 java.util.Arrays.stream(BreezeSpeechSettings.FORMATS)
@@ -1361,9 +1542,6 @@ final class SpeechSettingsDialog implements AutoCloseable {
                     2, bitrates, bitrateLabels);
         }
         editable(form, "手动填写输出格式", BreezeSpeechSettings.OUTPUT_FORMAT, BreezeSpeechSettings.DEFAULT_OUTPUT_FORMAT, false);
-        breezeChoice(form, "生成返回方式", BreezeSpeechSettings.DELIVERY,
-                new String[]{"sync", "stream", "async"}, new String[]{"同步完整音频", "HTTP 流式接收", "后台生成"});
-        hint(form, "speech.breeze.channel.hint", "声道：单声道");
     }
 
     private void breezeOutputChoice(LinearLayout form, String title, int part, String[] choices, String[] labels) {
@@ -1662,35 +1840,119 @@ final class SpeechSettingsDialog implements AutoCloseable {
         catch (IllegalArgumentException invalidDraft) { return name.isEmpty() ? id : name + " · " + id; }
     }
 
-    private String catalogEntryLabel(VoiceCatalog.Entry entry) {
-        return VoiceNameTranslationCache.read(store).displayName(VoiceNameTranslationCache.scope(settings()), entry)
-                + " · " + entry.id + (entry.labels.isEmpty() ? "" : "\n" + String.join(" · ", entry.labels));
-    }
-
-    private String cachedFishSpeakerLabel(String id) {
-        for (VoiceCatalog.Entry entry : readCatalogSample(settings())) if (entry.id.equals(id)) return catalogEntryLabel(entry);
-        return id;
+    private String matchingSample(SpeechSettings speech) {
+        if ((speech.fish || speech.breeze) && !VoiceCatalogLabels.queryKey(speech).equals(
+                store.getString(VoiceCatalogLabels.queryStorageKey(speech), ""))) return "";
+        return store.getString(voiceSampleKey(speech), "");
     }
 
     private List<VoiceCatalog.Entry> readCatalogSample(SpeechSettings speech) {
-        try {
-            if ((speech.fish || speech.breeze) && !VoiceCatalogLabels.queryKey(speech).equals(
-                    store.getString(VoiceCatalogLabels.queryStorageKey(speech), ""))) return java.util.Collections.emptyList();
-            return VoiceCatalog.parse(store.getString(voiceSampleKey(speech), ""), "", "", "");
-        } catch (RuntimeException invalid) { return java.util.Collections.emptyList(); }
+        String sample = matchingSample(speech);
+        if (VoiceCatalogCache.isPaged(sample)) return List.of();
+        try { return VoiceCatalog.parse(sample, "", "", ""); }
+        catch (IllegalArgumentException invalid) { return List.of(); }
     }
 
-    private void saveCatalogSample(Iterable<VoiceCatalog.Entry> entries, String queryKey) throws org.json.JSONException {
-        SpeechSettings speech = settings(); org.json.JSONArray sample = new org.json.JSONArray();
-        if (!queryKey.equals(VoiceCatalogLabels.queryKey(speech))) throw new IllegalArgumentException("筛选条件已变化，请刷新音色");
-        for (VoiceCatalog.Entry entry : entries) sample.put(VoiceCatalogLabels.cached(entry));
-        store.putString(voiceSampleKey(speech), sample.toString());
-        store.putString(VoiceCatalogLabels.queryStorageKey(speech), queryKey);
+    private void discardPages(String reference, boolean chain) {
+        if (!VoiceCatalogCache.isPaged(reference)) return;
+        VoiceCatalogCache.discardAsync(context, reference, chain);
+    }
+
+    private void saveCatalogSample(boolean fish, String sample, String queryKey, boolean replace) {
+        String sampleKey = fish ? FishSpeechSettings.VOICE_SAMPLE : BreezeSpeechSettings.VOICE_SAMPLE;
+        String old = store.getString(sampleKey, "");
+        store.putStrings(Map.of(sampleKey, sample, fish ? VoiceCatalogLabels.FISH_QUERY_KEY
+                : VoiceCatalogLabels.BREEZE_QUERY_KEY, queryKey));
+        if (replace && !old.equals(sample)) discardPages(old, true);
     }
 
     private void clearCatalogSample(boolean fish) {
-        store.putString(fish ? FishSpeechSettings.VOICE_SAMPLE : BreezeSpeechSettings.VOICE_SAMPLE, "");
-        store.putString(fish ? VoiceCatalogLabels.FISH_QUERY_KEY : VoiceCatalogLabels.BREEZE_QUERY_KEY, "");
+        saveCatalogSample(fish, "", "", true);
+    }
+
+    private void restoreCatalog(Object owner, String reference) {
+        boolean fish = owner instanceof FishCatalogSession;
+        String key = fish ? ((FishCatalogSession) owner).queryKey : ((BreezeCatalogSession) owner).queryKey;
+        CatalogHeader header = catalogHeader(owner);
+        if (!VoiceCatalogCache.isPaged(reference) || fetch != null || header == null) return;
+        if (fish) {
+            FishCatalogSession session = (FishCatalogSession) owner;
+            if (session.loading || reference.equals(session.reference)) return;
+            session.loading = true;
+            updateFishCatalogControls(session);
+        } else {
+            BreezeCatalogSession session = (BreezeCatalogSession) owner;
+            if (session.loading || reference.equals(session.reference)) return;
+            session.loading = true;
+            updateBreezeCatalogControls(session);
+        }
+        header.status.setText("正在读取本地音色…");
+        VoiceNameTranslationCache names = header.names;
+        try {
+            future = PAGE_WORKER.submit(() -> {
+                try {
+                    VoiceCatalogCache.Snapshot cached = VoiceCatalogCache.read(context, key, reference);
+                    List<VoiceNameTranslationCache.Row> rows = new ArrayList<>(cached.entries.size());
+                    for (VoiceCatalog.Entry voice : cached.entries.values()) {
+                        if (Thread.currentThread().isInterrupted()) return;
+                        rows.add(names.row(header.scope, voice));
+                    }
+                    main.post(() -> finishRestore(owner, header, reference, cached, rows));
+                } catch (IllegalArgumentException invalid) {
+                    main.post(() -> finishRestore(owner, header, reference, null, List.of()));
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            finishRestore(owner, header, reference, null, List.of());
+        }
+    }
+
+    private void finishRestore(Object owner, CatalogHeader header, String reference, VoiceCatalogCache.Snapshot cached,
+                               List<VoiceNameTranslationCache.Row> rows) {
+        if (!liveCatalog(owner) || catalogHeader(owner) != header) return;
+        boolean fish = owner instanceof FishCatalogSession;
+        future = null;
+        if (!currentCatalog(owner) || !reference.equals(matchingSample(settings()))) {
+            if (fish) discardFishCatalog(); else discardBreezeCatalog();
+            return;
+        }
+        header.resetIndex();
+        header.rows.addAll(rows);
+        String notice = cached == null ? "读取本地音色失败，请刷新" : "";
+        if (fish) {
+            FishCatalogSession session = (FishCatalogSession) owner;
+            session.loading = false;
+            session.notice = notice;
+            if (cached != null) {
+                session.reference = reference;
+                session.entries = cached.entries;
+                session.sourceIds = cached.sourceIds;
+                session.page = cached.pages;
+                session.sourceCount = cached.sourceCount;
+                session.total = cached.total;
+                session.hasMore = cached.hasMore;
+                session.moreKnown = cached.moreKnown;
+                session.totalExact = cached.exact;
+                session.windowLimited = cached.windowLimited;
+            }
+            showFishCatalog(session);
+        } else {
+            BreezeCatalogSession session = (BreezeCatalogSession) owner;
+            session.loading = false;
+            session.notice = notice;
+            if (cached != null) {
+                session.reference = reference;
+                session.entries = cached.entries;
+                session.sourceIds = cached.sourceIds;
+                session.tokens = cached.tokens;
+                session.pagesLoaded = cached.pages;
+                session.nextToken = cached.nextToken;
+                session.nextPage = cached.nextPage;
+                session.total = cached.total;
+                session.hasMore = cached.hasMore;
+            }
+            showBreezeCatalog(session);
+        }
     }
 
     private static String voiceSampleKey(SpeechSettings settings) {
@@ -1826,6 +2088,12 @@ final class SpeechSettingsDialog implements AutoCloseable {
                         candidate = SpeechSettings.validateLocalRateOrPitch(candidate);
                     }
                     if (key.startsWith("tts_minimax_")) candidate = SpeechSettings.validateMiniMaxValue(key, candidate);
+                    if (isCatalogSetting(true, key) || isCatalogSetting(false, key)) {
+                        boolean fish = isCatalogSetting(true, key);
+                        saveFilter(fish, key, fish ? FishSpeechSettings.validateValue(key, candidate)
+                                : BreezeSpeechSettings.validateValue(key, candidate));
+                        editor.dismiss(); return;
+                    }
                     if (key.startsWith("tts_breeze_")) {
                         candidate = BreezeSpeechSettings.validateValue(key, candidate);
                         validateBreezeChange(key, candidate);
@@ -2024,15 +2292,23 @@ final class SpeechSettingsDialog implements AutoCloseable {
 
     private void refreshBreezeCatalog(BreezeSpeechSettings query) {
         if (!canUseBreeze() || !validateBreezeVoiceCatalog(query)) return;
-        cancelFetch(); discardBreezeCatalog();
-        BreezeCatalogSession session = new BreezeCatalogSession(query, VoiceCatalogLabels.queryKey(settings()));
-        try {
-            for (VoiceCatalog.Entry entry : readCatalogSample(settings())) {
-                if (session.entries.size() >= BreezeCatalogSession.MAX_ENTRIES) break;
-                session.entries.put(entry.id, entry);
-            }
-        } catch (RuntimeException ignored) { }
-        breezeCatalog = session; loadBreezePage(session);
+        if (breezeCatalog != null && breezeCatalog.matches(settings())) {
+            if (breezeCatalog.loading) return;
+            breezeCatalog.pagesLoaded = 0;
+            breezeCatalog.nextPage = 1;
+            breezeCatalog.nextToken = "";
+            breezeCatalog.tokens.clear();
+            breezeCatalog.sourceIds.clear();
+            breezeCatalog.stalled = false;
+            breezeCatalog.total = -1;
+        } else {
+            cancelFetch();
+            discardBreezeCatalog();
+            SpeechSettings speech = settings();
+            breezeCatalog = new BreezeCatalogSession(query, VoiceCatalogLabels.queryKey(speech));
+            for (VoiceCatalog.Entry entry : readCatalogSample(speech)) breezeCatalog.entries.put(entry.id, entry);
+        }
+        loadBreezePage(breezeCatalog);
     }
 
     private void chooseBreezeVoices(List<VoiceCatalog.Entry> cached) {
@@ -2045,11 +2321,11 @@ final class SpeechSettingsDialog implements AutoCloseable {
         if (breezeCatalog == null) {
             breezeCatalog = new BreezeCatalogSession(query, VoiceCatalogLabels.queryKey(settings()));
             for (VoiceCatalog.Entry entry : cached) {
-                if (breezeCatalog.entries.size() >= BreezeCatalogSession.MAX_ENTRIES) break;
                 breezeCatalog.entries.put(entry.id, entry);
             }
         }
         showBreezeCatalog(breezeCatalog);
+        restoreCatalog(breezeCatalog, matchingSample(settings()));
     }
 
     private boolean currentBreezeCatalog(BreezeCatalogSession session) {
@@ -2059,23 +2335,41 @@ final class SpeechSettingsDialog implements AutoCloseable {
     private void loadBreezePage(BreezeCatalogSession session) {
         if (!currentBreezeCatalog(session) || session.loading) return;
         if (fetch != null) { toast("音色列表正在获取"); return; }
-        if (session.pagesLoaded > 0 && (!session.hasMore || session.budget)) return;
+        if (session.pagesLoaded > 0 && !session.hasMore) return;
         int page = session.nextPage; String token = session.nextToken;
         SpeechHttpClient.Request request = new SpeechHttpClient.Request();
-        fetch = request; session.loading = true; render(); updateBreezeCatalogControls(session);
-        toast(session.pagesLoaded == 0 ? "正在读取 Breeze 音色首屏" : "正在加载更多 Breeze 音色");
+        fetch = request; session.loading = true; session.notice = "";
+        String previous = session.pagesLoaded == 0 ? "" : session.reference;
+        String expected = store.getString(BreezeSpeechSettings.VOICE_SAMPLE, "");
+        if (session.dialog == null || !session.dialog.isShowing()) showBreezeCatalog(session);
+        else updateBreezeCatalogControls(session);
         try {
-            future = WORKER.submit(() -> {
+            future = PAGE_WORKER.submit(() -> {
                 try {
                     BreezeSpeechClient.VoicePage response = BreezeSpeechClient.fetchVoicePage(request, session.query, page, token);
+                    String sample = VoiceCatalogCache.writePage(context, session.queryKey, previous,
+                            VoiceCatalogCache.Page.breeze(response));
                     main.post(() -> {
-                        if (!acceptBreezePageOwner(session, request)) return;
+                        if (!acceptBreezePageOwner(session, request)) {
+                            discardPages(sample, false);
+                            return;
+                        }
+                        if (!expected.equals(store.getString(BreezeSpeechSettings.VOICE_SAMPLE, ""))) {
+                            discardPages(sample, false);
+                            discardBreezeCatalog();
+                            return;
+                        }
                         fetch = null; future = null; session.loading = false;
                         try {
                             appendBreezePage(session, response, page, token);
-                            saveCatalogSample(session.entries.values(), session.queryKey);
-                            render(); showBreezeCatalog(session);
-                        } catch (Exception failure) { breezePageFailed(session, error(failure)); }
+                            saveCatalogSample(false, sample, session.queryKey, page == 1);
+                            session.reference = sample;
+                            if (page == 1) session.header.resetIndex();
+                            showBreezeCatalog(session);
+                        } catch (Exception failure) {
+                            if (!sample.equals(session.reference)) discardPages(sample, false);
+                            breezePageFailed(session, error(failure));
+                        }
                     });
                 } catch (Exception failure) {
                     main.post(() -> {
@@ -2095,7 +2389,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         if (fetch != request) return false;
         if (currentBreezeCatalog(session)) return true;
         fetch = null; future = null; session.loading = false;
-        if (breezeCatalog == session) { discardBreezeCatalog(); clearCatalogSample(false); }
+        if (breezeCatalog == session) discardBreezeCatalog();
         return false;
     }
 
@@ -2114,21 +2408,19 @@ final class SpeechSettingsDialog implements AutoCloseable {
         if (session.pagesLoaded == 0) { session.entries.clear(); session.sourceIds.clear(); session.tokens.clear(); }
         for (VoiceCatalog.Entry entry : response.entries) {
             if (session.entries.containsKey(entry.id)) continue;
-            if (session.entries.size() >= BreezeCatalogSession.MAX_ENTRIES) { session.budget = true; break; }
             session.entries.put(entry.id, entry);
         }
         session.sourceIds.addAll(response.sourceIds);
         if (!response.nextPageToken.isEmpty()) session.tokens.add(response.nextPageToken);
         session.pagesLoaded++; session.hasMore = response.hasMore;
+        if (response.total >= 0) session.total = response.total;
         session.nextPage = response.nextPage; session.nextToken = response.nextPageToken;
-        session.budget |= session.entries.size() >= BreezeCatalogSession.MAX_ENTRIES && session.hasMore;
         session.notice = ""; session.stalled = false;
     }
 
     private void breezePageFailed(BreezeCatalogSession session, String failure) {
         if (!currentBreezeCatalog(session)) return;
         session.notice = failure + "；已加载音色和当前选择已保留";
-        render();
         if (session.dialog == null || !session.dialog.isShowing()) showBreezeCatalog(session);
         else updateBreezeCatalogControls(session);
         toast(session.notice);
@@ -2140,7 +2432,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
             updateCatalogChoices(session); updateBreezeCatalogControls(session); return;
         }
         session.header = new CatalogHeader(session, session.localSearch);
-        AlertDialog picker = builder("Breeze Blue 音色").setCustomTitle(session.header.view)
+        AlertDialog picker = builder("Breeze Blue 音色").compactActions().setCustomTitle(session.header.view)
                 .setSingleChoiceItems(new String[0], -1, (choice, index) -> { })
                 .setPositiveButton(session.moreButton(), null)
                 .setNeutralButton("手动填写", (choice, index) -> main.post(() -> {
@@ -2149,6 +2441,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         session.dialog = picker;
         show(picker, () -> {
             if (session.dialog == picker) {
+                MiuixDialogBuilder.setChoiceEndListener(picker, null);
                 session.dialog = null; session.header.close();
                 stopNameTranslationFor(session, "音色列表已关闭，已停止翻译");
                 if (session.loading) cancelFetch();
@@ -2156,13 +2449,18 @@ final class SpeechSettingsDialog implements AutoCloseable {
         });
         picker.getButton(Dialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
             if (!currentBreezeCatalog(session) || session.loading) return;
-            if (session.pagesLoaded > 0 && session.hasMore && !session.budget) loadBreezePage(session);
+            if (session.pagesLoaded > 0 && session.hasMore) loadBreezePage(session);
             else refreshBreezeCatalog(settings().breezeSettings);
         });
         updateCatalogChoices(session); updateBreezeCatalogControls(session);
+        MiuixDialogBuilder.setChoiceEndListener(picker, () -> {
+            if (session.dialog == picker && picker.isShowing() && !session.loading && session.notice.isEmpty()
+                    && session.localSearch.trim().isEmpty() && session.pagesLoaded > 0 && session.hasMore) loadBreezePage(session);
+        });
     }
 
     private void updateBreezeCatalogControls(BreezeCatalogSession session) {
+        updateFilterStatus(false);
         AlertDialog picker = session.dialog;
         if (picker == null || !picker.isShowing()) return;
         updateCatalogHeader(session);
@@ -2176,32 +2474,36 @@ final class SpeechSettingsDialog implements AutoCloseable {
         stopNameTranslationFor(previous, "音色列表已变化，已停止翻译");
         if (previous.header != null) previous.header.close();
         if (previous.loading) cancelFetch();
-        if (previous.dialog != null) { AlertDialog picker = previous.dialog; previous.dialog = null; picker.dismiss(); }
+        if (previous.dialog != null) {
+            AlertDialog picker = previous.dialog;
+            MiuixDialogBuilder.setChoiceEndListener(picker, null);
+            previous.dialog = null; picker.dismiss();
+        }
     }
 
     private static final class BreezeCatalogSession {
-        static final int MAX_ENTRIES = 200;
         final BreezeSpeechSettings query;
         final String queryKey;
-        final Map<String, VoiceCatalog.Entry> entries = new LinkedHashMap<>();
-        final java.util.Set<String> sourceIds = new java.util.LinkedHashSet<>(), tokens = new java.util.LinkedHashSet<>();
+        String reference = "";
+        Map<String, VoiceCatalog.Entry> entries = new LinkedHashMap<>();
+        java.util.Set<String> sourceIds = new java.util.LinkedHashSet<>(), tokens = new java.util.LinkedHashSet<>();
         int pagesLoaded, nextPage = 1;
         String nextToken = "", notice = "", localSearch = "", translationStatus = "";
         CatalogHeader header;
-        boolean hasMore, loading, budget, stalled;
+        long total = -1;
+        boolean hasMore, loading, stalled;
         AlertDialog dialog;
         BreezeCatalogSession(BreezeSpeechSettings query, String queryKey) { this.query = query; this.queryKey = queryKey; }
         boolean matches(SpeechSettings current) { return queryKey.equals(VoiceCatalogLabels.queryKey(current)); }
-        String moreButton() { return pagesLoaded > 0 && hasMore && !budget ? "加载更多" : "刷新"; }
+        String moreButton() { return pagesLoaded > 0 && hasMore ? "加载更多" : "刷新"; }
         String status() {
             StringBuilder text = new StringBuilder("已加载 ").append(entries.size()).append(" 项");
             if (loading) text.append(pagesLoaded == 0 ? " · 正在读取首屏" : " · 正在加载下一页");
-            else if (pagesLoaded == 0) text.append(" · 缓存结果，刷新读取首屏");
-            else text.append(" · 已读 ").append(pagesLoaded).append(" 页");
-            if (budget) text.append(" · 达到本机 200 项预算，请缩小筛选");
-            else if (stalled) text.append(" · 分页已停止，请刷新或缩小搜索");
-            else if (pagesLoaded > 0) text.append(hasMore ? " · 还有更多" : " · 当前筛选已到底");
-            if (!notice.isEmpty()) text.append("\n").append(notice);
+            else if (pagesLoaded == 0) text.append(entries.isEmpty() ? " · 可直接刷新或筛选" : " · 缓存结果，刷新读取首屏");
+            else if (total >= 0) text.append(" · 共 ").append(total).append(" 项");
+            if (stalled) return "分页已停止 · " + notice;
+            if (!notice.isEmpty()) return notice;
+            if (!loading && pagesLoaded > 0) text.append(hasMore ? " · 还有更多" : " · 当前筛选已到底");
             return text.toString();
         }
         String title() {
@@ -2212,17 +2514,21 @@ final class SpeechSettingsDialog implements AutoCloseable {
 
     private void refreshFishCatalog(FishSpeechSettings query) {
         if (!canUseFish() || !validateFishCatalog(query)) return;
-        cancelFetch();
-        discardFishCatalog();
-        FishCatalogSession session = new FishCatalogSession(query, VoiceCatalogLabels.queryKey(settings()));
-        try {
-            for (VoiceCatalog.Entry entry : readCatalogSample(settings())) {
-                if (session.entries.size() >= FishCatalogSession.MAX_ENTRIES) break;
-                session.entries.put(entry.id, entry);
-            }
-        } catch (RuntimeException ignored) { }
-        fishCatalog = session;
-        loadFishPage(session);
+        if (fishCatalog != null && fishCatalog.matches(settings())) {
+            if (fishCatalog.loading) return;
+            fishCatalog.page = 0;
+            fishCatalog.sourceIds.clear();
+            fishCatalog.sourceCount = 0;
+            fishCatalog.windowLimited = false;
+            fishCatalog.moreKnown = false;
+        } else {
+            cancelFetch();
+            discardFishCatalog();
+            SpeechSettings speech = settings();
+            fishCatalog = new FishCatalogSession(query, VoiceCatalogLabels.queryKey(speech));
+            for (VoiceCatalog.Entry entry : readCatalogSample(speech)) fishCatalog.entries.put(entry.id, entry);
+        }
+        loadFishPage(fishCatalog);
     }
 
     private void chooseFishVoices(List<VoiceCatalog.Entry> cached) {
@@ -2236,11 +2542,11 @@ final class SpeechSettingsDialog implements AutoCloseable {
         if (fishCatalog == null) {
             fishCatalog = new FishCatalogSession(query, VoiceCatalogLabels.queryKey(settings()));
             for (VoiceCatalog.Entry entry : cached) {
-                if (fishCatalog.entries.size() >= FishCatalogSession.MAX_ENTRIES) break;
                 fishCatalog.entries.put(entry.id, entry);
             }
         }
         showFishCatalog(fishCatalog);
+        restoreCatalog(fishCatalog, matchingSample(settings()));
     }
 
     private boolean currentFishCatalog(FishCatalogSession session) {
@@ -2250,23 +2556,42 @@ final class SpeechSettingsDialog implements AutoCloseable {
     private void loadFishPage(FishCatalogSession session) {
         if (!currentFishCatalog(session) || session.loading) return;
         if (fetch != null) { toast("音色列表正在获取"); return; }
-        if (session.page > 0 && (session.budget || !session.moreKnown || !session.hasMore)) return;
+        if (session.page > 0 && (!session.moreKnown || !session.hasMore)) return;
         SpeechHttpClient.Request request = new SpeechHttpClient.Request();
-        fetch = request; session.loading = true; updateFishCatalogControls(session);
+        fetch = request; session.loading = true; session.notice = "";
+        String previous = session.page == 0 ? "" : session.reference;
+        String expected = store.getString(FishSpeechSettings.VOICE_SAMPLE, "");
+        long priorCount = session.sourceCount;
+        if (session.dialog == null || !session.dialog.isShowing()) showFishCatalog(session);
+        else updateFishCatalogControls(session);
         int page = session.page + 1;
-        toast(page == 1 ? "正在读取音色首屏" : "正在加载更多音色");
         try {
-            future = WORKER.submit(() -> {
+            future = PAGE_WORKER.submit(() -> {
                 try {
                     FishSpeechClient.VoicePage response = FishSpeechClient.fetchVoicePage(request, session.query, page);
+                    String sample = VoiceCatalogCache.writePage(context, session.queryKey, previous,
+                            VoiceCatalogCache.Page.fish(response, priorCount));
                     main.post(() -> {
-                        if (!acceptFishPageOwner(session, request)) return;
+                        if (!acceptFishPageOwner(session, request)) {
+                            discardPages(sample, false);
+                            return;
+                        }
+                        if (!expected.equals(store.getString(FishSpeechSettings.VOICE_SAMPLE, ""))) {
+                            discardPages(sample, false);
+                            discardFishCatalog();
+                            return;
+                        }
                         fetch = null; future = null; session.loading = false;
                         try {
                             appendFishPage(session, response);
-                            saveCatalogSample(session.entries.values(), session.queryKey);
-                            render(); showFishCatalog(session);
-                        } catch (Exception failure) { fishPageFailed(session, error(failure)); }
+                            saveCatalogSample(true, sample, session.queryKey, page == 1);
+                            session.reference = sample;
+                            if (page == 1) session.header.resetIndex();
+                            showFishCatalog(session);
+                        } catch (Exception failure) {
+                            if (!sample.equals(session.reference)) discardPages(sample, false);
+                            fishPageFailed(session, error(failure));
+                        }
                     });
                 } catch (Exception failure) {
                     main.post(() -> {
@@ -2286,9 +2611,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         if (fetch != request) return false;
         if (currentFishCatalog(session)) return true;
         fetch = null; future = null; session.loading = false;
-        if (fishCatalog == session) {
-            discardFishCatalog(); clearCatalogSample(true);
-        }
+        if (fishCatalog == session) discardFishCatalog();
         return false;
     }
 
@@ -2296,8 +2619,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         if (response.page != session.page + 1) throw new IllegalArgumentException("音色页码不一致，已保留当前结果");
         java.util.Set<String> newIds = new java.util.LinkedHashSet<>(response.sourceIds);
         newIds.removeAll(session.sourceIds);
-        boolean responseMore = response.moreKnown ? response.hasMore
-                : response.totalExact && session.sourceCount + response.sourceCount < response.total;
+        boolean responseMore = response.moreAfter(session.sourceCount);
         if (session.page > 0 && response.sourceCount > 0 && newIds.isEmpty()
                 || response.sourceCount == 0 && responseMore) {
             session.moreKnown = false; session.hasMore = false;
@@ -2306,7 +2628,6 @@ final class SpeechSettingsDialog implements AutoCloseable {
         if (session.page == 0) { session.entries.clear(); session.sourceIds.clear(); session.sourceCount = 0; }
         for (VoiceCatalog.Entry entry : response.entries) {
             if (session.entries.containsKey(entry.id)) continue;
-            if (session.entries.size() >= FishCatalogSession.MAX_ENTRIES) { session.budget = true; break; }
             session.entries.put(entry.id, entry);
         }
         session.sourceIds.addAll(response.sourceIds);
@@ -2314,15 +2635,13 @@ final class SpeechSettingsDialog implements AutoCloseable {
         session.page = response.page; session.total = response.total;
         session.windowLimited |= response.windowLimited; session.totalExact = response.totalExact;
         session.moreKnown = response.moreKnown || response.totalExact;
-        session.hasMore = response.moreKnown ? response.hasMore : response.totalExact && session.sourceCount < response.total;
-        session.budget |= session.entries.size() >= FishCatalogSession.MAX_ENTRIES && session.hasMore;
+        session.hasMore = responseMore;
         session.notice = "";
     }
 
     private void fishPageFailed(FishCatalogSession session, String failure) {
         if (!currentFishCatalog(session)) return;
         session.notice = failure + "；已加载音色和当前选择已保留";
-        render();
         if (session.dialog == null || !session.dialog.isShowing()) showFishCatalog(session);
         else updateFishCatalogControls(session);
         toast(session.notice);
@@ -2334,7 +2653,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
             updateCatalogChoices(session); updateFishCatalogControls(session); return;
         }
         session.header = new CatalogHeader(session, session.localSearch);
-        AlertDialog picker = builder("Fish Audio 音色").setCustomTitle(session.header.view)
+        AlertDialog picker = builder("Fish Audio 音色").compactActions().setCustomTitle(session.header.view)
                 .setSingleChoiceItems(new String[0], -1, (choice, index) -> { })
                 .setPositiveButton(session.moreButton(), null)
                 .setNeutralButton("手动填写", (choice, index) -> main.post(() -> {
@@ -2343,6 +2662,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         session.dialog = picker;
         show(picker, () -> {
             if (session.dialog == picker) {
+                MiuixDialogBuilder.setChoiceEndListener(picker, null);
                 session.dialog = null; session.header.close();
                 stopNameTranslationFor(session, "音色列表已关闭，已停止翻译");
                 if (session.loading) cancelFetch();
@@ -2350,13 +2670,18 @@ final class SpeechSettingsDialog implements AutoCloseable {
         });
         picker.getButton(Dialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
             if (!currentFishCatalog(session) || session.loading) return;
-            if (session.page > 0 && session.moreKnown && session.hasMore && !session.budget) loadFishPage(session);
+            if (session.page > 0 && session.moreKnown && session.hasMore) loadFishPage(session);
             else refreshFishCatalog(settings().fishSettings);
         });
         updateCatalogChoices(session); updateFishCatalogControls(session);
+        MiuixDialogBuilder.setChoiceEndListener(picker, () -> {
+            if (session.dialog == picker && picker.isShowing() && !session.loading && session.notice.isEmpty()
+                    && session.localSearch.trim().isEmpty() && session.page > 0 && session.moreKnown && session.hasMore) loadFishPage(session);
+        });
     }
 
     private void updateFishCatalogControls(FishCatalogSession session) {
+        updateFilterStatus(true);
         AlertDialog picker = session.dialog;
         if (picker == null || !picker.isShowing()) return;
         updateCatalogHeader(session);
@@ -2370,36 +2695,40 @@ final class SpeechSettingsDialog implements AutoCloseable {
         stopNameTranslationFor(previous, "音色列表已变化，已停止翻译");
         if (previous.header != null) previous.header.close();
         if (previous.loading) cancelFetch();
-        if (previous.dialog != null) { AlertDialog picker = previous.dialog; previous.dialog = null; picker.dismiss(); }
+        if (previous.dialog != null) {
+            AlertDialog picker = previous.dialog;
+            MiuixDialogBuilder.setChoiceEndListener(picker, null);
+            previous.dialog = null; picker.dismiss();
+        }
     }
 
     private static final class FishCatalogSession {
-        static final int MAX_ENTRIES = 200;
         final FishSpeechSettings query;
         final String queryKey;
-        final Map<String, VoiceCatalog.Entry> entries = new LinkedHashMap<>();
-        final java.util.Set<String> sourceIds = new java.util.LinkedHashSet<>();
+        String reference = "";
+        Map<String, VoiceCatalog.Entry> entries = new LinkedHashMap<>();
+        java.util.Set<String> sourceIds = new java.util.LinkedHashSet<>();
         int page;
         long sourceCount, total;
-        boolean hasMore, moreKnown, windowLimited, totalExact, loading, budget;
+        boolean hasMore, moreKnown, windowLimited, totalExact, loading;
         String notice = "", localSearch = "", translationStatus = "";
         CatalogHeader header;
         AlertDialog dialog;
         FishCatalogSession(FishSpeechSettings query, String queryKey) { this.query = query; this.queryKey = queryKey; }
         boolean matches(SpeechSettings current) { return queryKey.equals(VoiceCatalogLabels.queryKey(current)); }
-        String moreButton() { return page > 0 && moreKnown && hasMore && !budget ? "加载更多" : "刷新"; }
+        String moreButton() { return page > 0 && moreKnown && hasMore ? "加载更多" : "刷新"; }
         String status() {
             StringBuilder text = new StringBuilder("已加载 ").append(entries.size()).append(" 项");
-            if (page == 0) text.append(" · 缓存结果，刷新读取首屏");
+            if (loading) text.append(page == 0 ? " · 正在读取首屏" : " · 正在加载下一页");
+            else if (page == 0) text.append(entries.isEmpty() ? " · 可直接刷新或筛选" : " · 缓存结果，刷新读取首屏");
             else {
                 text.append(" · 第 ").append(page).append(" 页");
                 if (windowLimited) text.append(" · 搜索窗口内结果");
-                text.append(totalExact ? " · 当前查询总数 " : " · 总数估计 ").append(total);
+                if (totalExact) text.append(" · 共 ").append(total).append(" 项");
                 text.append(moreKnown ? hasMore ? " · 还有更多" : windowLimited ? " · 当前搜索窗口已到底" : " · 当前查询已到底"
                         : " · 更多状态未知，请缩小搜索或刷新");
             }
-            if (budget) text.append(" · 达到本机 200 项预算，请缩小筛选");
-            if (!notice.isEmpty()) text.append("\n").append(notice);
+            if (!notice.isEmpty()) return notice;
             return text.toString();
         }
         String title() { return "单说话人音色 · " + ("public".equals(query.voiceScope) ? "公开音色" : "我的音色") + "\n" + status(); }
@@ -2419,7 +2748,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
     }
 
     private boolean liveCatalog(Object owner) {
-        if (!currentCatalog(owner)) return false;
+        if (closed || owner == null || owner != fishCatalog && owner != breezeCatalog) return false;
         AlertDialog picker = catalogDialog(owner); CatalogHeader header = catalogHeader(owner);
         return picker != null && picker.isShowing() && header != null && !header.closed;
     }
@@ -2453,36 +2782,41 @@ final class SpeechSettingsDialog implements AutoCloseable {
 
     private void updateCatalogChoices(Object owner) {
         if (!liveCatalog(owner)) return;
-        SpeechSettings speech = settings();
-        String scope = VoiceNameTranslationCache.scope(speech);
-        VoiceNameTranslationCache names = VoiceNameTranslationCache.read(store);
+        CatalogHeader header = catalogHeader(owner);
+        boolean fish = owner instanceof FishCatalogSession;
+        Map<String, VoiceCatalog.Entry> entries = fish ? ((FishCatalogSession) owner).entries
+                : ((BreezeCatalogSession) owner).entries;
+        if (header.rows.size() != entries.size()) {
+            int prior = header.rows.size(), index = 0;
+            for (VoiceCatalog.Entry entry : entries.values()) {
+                if (index++ >= prior) header.rows.add(header.names.row(header.scope, entry));
+            }
+        }
         String query = localCatalogSearch(owner);
+        String[] terms = VoiceNameTranslationCache.searchTerms(query);
         List<VoiceCatalog.Entry> visible = new ArrayList<>();
         List<String> labels = new ArrayList<>();
-        boolean fish = owner instanceof FishCatalogSession;
-        String selected = fish ? speech.fishSettings.referenceId : speech.breezeSettings.voiceId;
+        String selected = store.getString(fish ? FishSpeechSettings.REFERENCE_ID : BreezeSpeechSettings.VOICE_ID, "");
         int checked = -1;
         if (fish && matchesDefaultVoice(query)) {
             visible.add(null); labels.add("接口默认音色"); if (selected.isEmpty()) checked = 0;
         }
-        for (VoiceCatalog.Entry entry : loadedCatalogEntries(owner)) {
-            if (!names.matches(scope, entry, query)) continue;
-            if (entry.id.equals(selected)) checked = visible.size();
-            visible.add(entry); labels.add(names.displayName(scope, entry) + " · " + entry.id
-                    + (entry.labels.isEmpty() ? "" : "\n" + String.join(" · ", entry.labels)));
+        int defaults = visible.size();
+        for (VoiceNameTranslationCache.Row row : header.rows) {
+            if (!query.isEmpty() && !row.matches(terms)) continue;
+            if (row.entry.id.equals(selected)) checked = visible.size();
+            visible.add(row.entry); labels.add(row.label);
         }
-        CatalogHeader header = catalogHeader(owner);
-        header.matched = visible.size() - (visible.contains(null) ? 1 : 0);
+        header.matched = visible.size() - defaults;
         MiuixDialogBuilder.updateSingleChoiceItems(catalogDialog(owner), labels.toArray(new CharSequence[0]), checked, (choice, index) -> {
-            if (!liveCatalog(owner) || choice != catalogDialog(owner) || index < 0 || index >= visible.size()) return;
+            if (!liveCatalog(owner) || !currentCatalog(owner) || choice != catalogDialog(owner)
+                    || index < 0 || index >= visible.size()) return;
             VoiceCatalog.Entry entry = visible.get(index);
             if (fish) {
-                store.putString(FishSpeechSettings.REFERENCE_ID, entry == null ? "" : entry.id);
-                store.putString(FishSpeechSettings.REFERENCE_NAME, entry == null ? "" : entry.name);
-                store.putString(FishSpeechSettings.VOICE_MODE, "single");
+                store.putStrings(Map.of(FishSpeechSettings.REFERENCE_ID, entry == null ? "" : entry.id,
+                        FishSpeechSettings.REFERENCE_NAME, entry == null ? "" : entry.name, FishSpeechSettings.VOICE_MODE, "single"));
             } else {
-                store.putString(BreezeSpeechSettings.VOICE_ID, entry.id);
-                store.putString(BreezeSpeechSettings.VOICE_NAME, entry.name);
+                store.putStrings(Map.of(BreezeSpeechSettings.VOICE_ID, entry.id, BreezeSpeechSettings.VOICE_NAME, entry.name));
             }
             stopPreview(); choice.dismiss(); render();
         });
@@ -2511,9 +2845,12 @@ final class SpeechSettingsDialog implements AutoCloseable {
             header.title.setText(context.getString(R.string.breeze_catalog_title, range)); status = session.status();
         }
         if (!localCatalogSearch(owner).trim().isEmpty()) status += " · 本地匹配 " + header.matched + " 项";
-        SpeechSettings speech = settings();
-        if (!store.getString(voiceSampleKey(speech), "").isEmpty() && !VoiceCatalogLabels.queryKey(speech)
-                .equals(store.getString(VoiceCatalogLabels.queryStorageKey(speech), ""))) status += " · 原缓存缺少当前筛选信息，请刷新";
+        boolean fish = owner instanceof FishCatalogSession;
+        String key = fish ? ((FishCatalogSession) owner).queryKey : ((BreezeCatalogSession) owner).queryKey;
+        if (!store.getString(fish ? FishSpeechSettings.VOICE_SAMPLE : BreezeSpeechSettings.VOICE_SAMPLE, "").isEmpty()
+                && !key.equals(store.getString(fish ? VoiceCatalogLabels.FISH_QUERY_KEY : VoiceCatalogLabels.BREEZE_QUERY_KEY, ""))) {
+            status += " · 旧缓存与筛选不符，请刷新";
+        }
         String remote = remoteCatalogSearch(owner);
         if (!remote.isEmpty()) status += " · 全部搜索：" + remote;
         header.status.setText(status);
@@ -2521,31 +2858,31 @@ final class SpeechSettingsDialog implements AutoCloseable {
         boolean running = nameTranslation != null && nameTranslationOwner == owner;
         header.translate.setText(running ? "取消翻译" : "翻译名称");
         String progress = catalogTranslationStatus(owner);
-        header.translationStatus.setText(progress.isEmpty() ? "使用当前文字 AI，每次最多 100 个名称，可能计费。" : progress);
+        header.translationStatus.setText(progress.isEmpty() ? "AI 翻译每次最多 100 个名称，可能计费。" : progress);
     }
 
     private void searchWholeCatalog(Object owner, String text) {
-        if (!liveCatalog(owner)) return;
+        if (!liveCatalog(owner) || !currentCatalog(owner)) return;
         CatalogHeader header = catalogHeader(owner);
         try {
             if (owner instanceof FishCatalogSession) {
                 String query = FishSpeechSettings.validateValue(FishSpeechSettings.VOICE_SEARCH, text);
                 Map<String, Object> candidate = speechValues(); candidate.put(FishSpeechSettings.VOICE_SEARCH, query);
                 if (!validateFishCatalog(new FishSpeechSettings(new LocalOptions(candidate)))) return;
-                store.putString(FishSpeechSettings.VOICE_SEARCH, query); settingChanged(FishSpeechSettings.VOICE_SEARCH);
+                saveFilter(true, FishSpeechSettings.VOICE_SEARCH, query);
                 refreshFishCatalog(settings().fishSettings);
             } else {
                 String query = BreezeSpeechSettings.validateValue(BreezeSpeechSettings.VOICE_SEARCH, text);
                 Map<String, Object> candidate = speechValues(); candidate.put(BreezeSpeechSettings.VOICE_SEARCH, query);
                 if (!validateBreezeVoiceCatalog(new BreezeSpeechSettings(new LocalOptions(candidate)))) return;
-                store.putString(BreezeSpeechSettings.VOICE_SEARCH, query); settingChanged(BreezeSpeechSettings.VOICE_SEARCH);
+                saveFilter(false, BreezeSpeechSettings.VOICE_SEARCH, query);
                 refreshBreezeCatalog(settings().breezeSettings);
             }
         } catch (IllegalArgumentException failure) { header.search.setError(error(failure)); }
     }
 
     private void translateCatalogNames(Object owner) {
-        if (!liveCatalog(owner)) return;
+        if (!liveCatalog(owner) || !currentCatalog(owner)) return;
         if (nameTranslation != null && nameTranslationOwner == owner) {
             stopNameTranslation("已取消翻译，已缓存的译名保留"); return;
         }
@@ -2569,10 +2906,12 @@ final class SpeechSettingsDialog implements AutoCloseable {
                             main.post(() -> {
                                 if (!acceptNameTranslation(owner, request, generation, scope, model)) return;
                                 VoiceNameTranslationCache.merge(store, scope, originals, copy);
-                                nameTranslationSaved = originals.size() - VoiceNameTranslationCache.read(store)
-                                        .pending(scope, originals, VoiceNameTranslator.MAX_NAMES).size();
+                                CatalogHeader header = catalogHeader(owner);
+                                header.names = VoiceNameTranslationCache.read(store);
+                                nameTranslationSaved = originals.size() - header.names.pending(scope, originals, VoiceNameTranslator.MAX_NAMES).size();
                                 setCatalogTranslationStatus(owner, "已缓存 " + nameTranslationSaved + " 个译名 / 本次 " + nameTranslationRequested + " 个名称");
-                                updateCatalogChoices(owner); render();
+                                header.resetIndex();
+                                updateCatalogChoices(owner);
                             });
                         });
                         main.post(() -> {
@@ -2600,7 +2939,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
 
     private boolean acceptNameTranslation(Object owner, VoiceNameTranslator.Request request, long generation, String scope, String model) {
         if (nameTranslation != request || nameTranslationOwner != owner || nameTranslationGeneration != generation) return false;
-        if (liveCatalog(owner) && scope.equals(VoiceNameTranslationCache.scope(settings()))
+        if (liveCatalog(owner) && currentCatalog(owner) && scope.equals(VoiceNameTranslationCache.scope(settings()))
                 && model.equals(store.getString(AiModelSettings.KEY, ""))) return true;
         stopNameTranslation("模型或音色列表已变化，已停止本次翻译"); return false;
     }
@@ -2625,15 +2964,24 @@ final class SpeechSettingsDialog implements AutoCloseable {
         final EditText search;
         final android.widget.Button filter, remote, clear, translate;
         final TextWatcher watcher;
+        final List<VoiceNameTranslationCache.Row> rows = new ArrayList<>();
+        final String scope = VoiceNameTranslationCache.scope(settings());
+        VoiceNameTranslationCache names = VoiceNameTranslationCache.read(store);
+        final Runnable applySearch;
         int matched;
         boolean closed;
         CatalogHeader(Object owner, String initial) {
+            view.setPadding(dp(14), dp(8), dp(14), dp(2));
+            applySearch = () -> {
+                if (!closed && liveCatalog(owner) && catalogHeader(owner) == this) updateCatalogChoices(owner);
+            };
             LinearLayout heading = new LinearLayout(context); heading.setOrientation(LinearLayout.HORIZONTAL); heading.setBaselineAligned(false); view.addView(heading, matchWrap());
             title.setTag("voice.catalog.title"); title.setTextSize(17); title.setMaxLines(2);
             heading.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            filter = miuix ? MiuixFormControls.button(context) : new android.widget.Button(context);
+            filter = miuix ? MiuixFormControls.compactButton(context) : new android.widget.Button(context);
             filter.setText("筛选"); filter.setTag("voice.catalog.filters"); filter.setAllCaps(false); filter.setMinWidth(0);
-            heading.addView(MiuixFormControls.viewFor(filter), new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            heading.addView(MiuixFormControls.viewFor(filter), new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT));
             status.setTag("voice.catalog.status"); status.setTextSize(12); status.setMaxLines(2);
             status.setEllipsize(android.text.TextUtils.TruncateAt.END); view.addView(status, matchWrap());
             search = input(view, "搜索已加载音色", initial, false);
@@ -2652,7 +3000,10 @@ final class SpeechSettingsDialog implements AutoCloseable {
                 public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
                 public void onTextChanged(CharSequence text, int start, int before, int count) {
                     if (closed || !liveCatalog(owner)) return;
-                    setLocalCatalogSearch(owner, text.toString()); updateCatalogChoices(owner);
+                    setLocalCatalogSearch(owner, text.toString());
+                    main.removeCallbacks(applySearch);
+                    if (rows.size() > SEARCH_DEBOUNCE_THRESHOLD && text.length() > 0) main.postDelayed(applySearch, 120L);
+                    else applySearch.run();
                 }
                 public void afterTextChanged(Editable text) { }
             };
@@ -2669,14 +3020,23 @@ final class SpeechSettingsDialog implements AutoCloseable {
             });
             translate.setOnClickListener(ignored -> { if (!closed) translateCatalogNames(owner); });
         }
-        void close() { closed = true; search.removeTextChangedListener(watcher); }
+        void resetIndex() { rows.clear(); }
+
+        void close() {
+            closed = true;
+            main.removeCallbacks(applySearch);
+            search.removeTextChangedListener(watcher);
+            rows.clear();
+        }
     }
 
     private android.widget.Button catalogHeaderButton(LinearLayout row, String text, String tag) {
-        android.widget.Button button = miuix ? MiuixFormControls.button(context) : new android.widget.Button(context);
+        android.widget.Button button = miuix ? MiuixFormControls.compactButton(context) : new android.widget.Button(context);
         button.setText(text); button.setTag(tag); button.setAllCaps(false); button.setTextSize(11); button.setMinWidth(0);
         button.setPadding(dp(4), dp(6), dp(4), dp(6));
-        row.addView(MiuixFormControls.viewFor(button), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (row.getChildCount() > 0) params.setMarginStart(dp(5));
+        row.addView(MiuixFormControls.viewFor(button), params);
         return button;
     }
 
@@ -2884,18 +3244,12 @@ final class SpeechSettingsDialog implements AutoCloseable {
             clearCatalogSample(true);
             store.putString(FishSpeechSettings.MODEL_SAMPLE, "");
             store.putString(FishSpeechSettings.MODEL_SOURCE, "");
-        } else if (isCatalogSetting(true, key)) {
-            discardFishCatalog();
-            clearCatalogSample(true);
         }
         if (BreezeSpeechSettings.API_KEY.equals(key) || BreezeSpeechSettings.BASE_URL.equals(key)) {
             discardBreezeCatalog();
             clearCatalogSample(false);
             store.putString(BreezeSpeechSettings.MODEL_SAMPLE, "");
             store.putString(BreezeSpeechSettings.MODEL_SOURCE, "");
-        } else if (isCatalogSetting(false, key)) {
-            discardBreezeCatalog();
-            clearCatalogSample(false);
         }
         if (SpeechSettings.MINIMAX_API_KEY.equals(key) || SpeechSettings.MINIMAX_BASE_URL.equals(key)) {
             store.putString(SpeechSettings.MINIMAX_VOICE_SAMPLE, "");
@@ -2923,7 +3277,13 @@ final class SpeechSettingsDialog implements AutoCloseable {
         SpeechHttpClient.Request request = fetch;
         fetch = null;
         if (request != null) request.cancel();
-        if (future != null) future.cancel(true);
+        if (future != null) {
+            future.cancel(true);
+            if (future instanceof Runnable task) {
+                WORKER.remove(task);
+                PAGE_WORKER.remove(task);
+            }
+        }
         future = null;
         if (fishCatalog != null && fishCatalog.loading) {
             fishCatalog.loading = false; updateFishCatalogControls(fishCatalog);
@@ -2991,6 +3351,8 @@ final class SpeechSettingsDialog implements AutoCloseable {
     }
 
     private void option(LinearLayout target, String title, String value, Runnable action) {
+        VoiceFilterPanel filters = filterPanels.get(target);
+        if (filters != null) { filters.option(title, value, action); return; }
         if (miuix) {
             target.addView(new MiuixSettingsViews.Option(context, title, "", value, true, action).getView(), matchWrap());
         } else {
@@ -3087,6 +3449,7 @@ final class SpeechSettingsDialog implements AutoCloseable {
         for (Dialog child : new ArrayList<>(sectionDialogs.values())) child.dismiss();
         sectionDialogs.clear();
         sectionContents.clear();
+        filterPanels.clear();
         advancedContent = null;
     }
     private static final class ParameterRow {

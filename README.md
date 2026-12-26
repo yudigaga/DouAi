@@ -4,7 +4,7 @@
 
 # DouAi
 
-[下载正式版](https://github.com/yudigaga/DouAi/releases/latest) · [问题反馈](https://github.com/yudigaga/DouAi/issues)
+[下载正式版](https://github.com/yudigaga/DouAi/releases/latest) · [LSPosed 下载](https://github.com/Xposed-Modules-Repo/io.github.yudigaga.douai/releases/latest) · [问题反馈](https://github.com/yudigaga/DouAi/issues)
 
 | 播放与手势 | 内容与下载 | AI 与数据 |
 | --- | --- | --- |
@@ -15,12 +15,6 @@
 [☕ 请我喝杯咖啡](#赞助)
 
 DouAi 是面向抖音的增强模块，作者 **yudigaga**，使用 libxposed API 102。
-
-当前正式版：**0.4.2 / 235**。
-
-[下载 APK](https://github.com/yudigaga/DouAi/releases/download/v0.4.2/DouAi-0.4.2-235-release.apk) · [LSPosed 下载](https://github.com/Xposed-Modules-Repo/io.github.yudigaga.douai/releases/download/235-0.4.2/DouAi-0.4.2-235-release.apk)
-
-本版完善抖音 41.3.0 的评论查找、播放和字幕工具，评论区作品分析沿用抖音原有页面和模型。详见 [0.4.2 发布记录](https://github.com/yudigaga/DouAi/releases/tag/v0.4.2)。
 
 ## 核心功能
 
@@ -45,6 +39,7 @@ DouAi 是面向抖音的增强模块，作者 **yudigaga**，使用 libxposed AP
 - 抖音 40.8.0 / 400801，内部构建 40809900。
 - 抖音 41.0.0 / 410001，内部构建 41009900。
 - 抖音 41.3.0 / 410301，内部构建 41309900。功能覆盖以该版本的扫描诊断为准。
+- 抖音 41.7.0 / 410701，内部构建 41709900。自 DouAi 0.4.3 起提供独立适配，评论区作品分析沿用抖音原生流程。
 
 同一 APK 内置上述版本的独立规则；其他版本或内部构建不保证兼容。
 
@@ -61,6 +56,10 @@ DouAi 是面向抖音的增强模块，作者 **yudigaga**，使用 libxposed AP
 使用重力感应时，在“界面相关”将“界面主题”选为“液态玻璃”，再开启“重力感应”；视频、输入与字幕保持稳定。
 
 功能配置保存在抖音私有目录；模块应用与宿主功能配置相互独立。
+
+AI、在线语音和第三方解析等外部请求由 DouAi 的网络服务发起。使用按应用分流时，请为 DouAi 配置网络规则。系统若限制关联启动，请允许抖音唤起 DouAi。绑定失败时请求会停止。抖音原生接口和素材下载沿用原网络。
+
+为兼容本地模型及自定义接口，模块允许连接 HTTP 地址。远程接口请优先使用 HTTPS，避免通过明文连接传输密钥、消息和语音文本。
 
 ## 升级与数据
 

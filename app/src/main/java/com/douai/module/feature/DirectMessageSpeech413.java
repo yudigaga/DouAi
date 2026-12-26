@@ -12,6 +12,7 @@ import android.widget.Toast;
 
 import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 
 import java.lang.ref.WeakReference;
@@ -27,9 +28,8 @@ import java.util.function.Supplier;
 
 import io.github.libxposed.api.XposedInterface;
 
-/** The ordinary 41.3.0 chat send control owns one synchronous text-send decision. */
+/** The ordinary chat send control owns one synchronous text-send decision. */
 final class DirectMessageSpeech413 implements AutoCloseable {
-    private static final int PRIMARY_SEND_BRANCH = 316;
     private static final long OUTCOME_WAIT_MS = 30_000;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -96,7 +96,8 @@ final class DirectMessageSpeech413 implements AutoCloseable {
     }
 
     static boolean isPrimarySendClick(int branch, View clicked, Object owned) {
-        return branch == PRIMARY_SEND_BRANCH && clicked != null && clicked == owned;
+        int sendBranch = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? 295 : 316;
+        return branch == sendBranch && clicked != null && clicked == owned;
     }
 
     private Object onClick(XposedInterface.Chain chain) throws Throwable {

@@ -19,36 +19,40 @@ import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
 public final class FeedFramingCoverHostContractTest {
-    @Test public void original413BindsThePrimaryImageLoadAndPlaybackHideToTheNativeCover() throws Exception {
+    @Test public void supportedHostsBindThePrimaryImageLoadAndPlaybackHideToTheNativeCover() throws Exception {
         String path = System.getenv("DOUAI_TEST_APK");
         assumeTrue(path != null && new File(path).isFile());
-        assumeTrue(HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_413);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(new File(path));
+        assumeTrue(HostAdaptation.is413Or417(profile));
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        int dex = host417 ? 33 : 30;
+        String complete = host417 ? "LLLLLL" : "LLLLLIL";
         String feed = "Lcom/ss/android/ugc/aweme/feed/";
         String presenter = feed + "quick/presenter/FeedCoverPresenter;";
         String params = feed + "model/VideoItemParams;";
         String cover = feed + "widget/CoverImageView;";
         String observer = presenter.substring(0, presenter.length() - 1) + "$observeVM$5;";
-        String listener = "LX/16CC;";
-        String alternate = "LX/16CE;";
+        String listener = host417 ? "LX/10wE;" : "LX/16CC;";
+        String alternate = host417 ? "LX/10wF;" : "LX/16CE;";
         String weak = "Ljava/lang/ref/WeakReference;";
         try (ZipFile apk = new ZipFile(path)) {
-            ClassDef p = type(apk, 30, presenter);
+            ClassDef p = type(apk, dex, presenter);
             Method bind = method(p, "onBindSafe");
             assertTrue(field(bind, presenter, "mAweme", feed + "model/Aweme;", Opcode.IPUT_OBJECT));
             assertTrue(field(bind, presenter, "mCoverView", cover, Opcode.IPUT_OBJECT));
             assertTrue(calls(bind, params, "getAweme"));
             assertTrue(literal(bind, 0x7f0a257b));
-            Method load = method(p, "LLLJ");
+            Method load = method(p, host417 ? "LLLL" : "LLLJ");
             assertTrue(creates(load, listener));
             assertTrue(field(load, listener, "a", weak, Opcode.IPUT_OBJECT));
             assertTrue(field(load, listener, "d", weak, Opcode.IPUT_OBJECT));
             assertTrue(calls(load, "Lcom/bytedance/lighten/core/LightenImageRequestBuilder;", "display"));
-            ClassDef completion = type(apk, 30, listener);
-            assertTrue(calls(method(completion, "onComplete"), presenter, "LLLLLIL"));
-            assertTrue(field(method(p, "LLLLLIL"), params, "isVideoCoverLoaded", "Z", Opcode.IPUT_BOOLEAN));
-            assertTrue(calls(method(completion, "onFailed"), presenter, "LLLLJ"));
-            assertFalse(calls(method(type(apk, 30, alternate), "onComplete"), presenter, "LLLLLIL"));
-            Method hide = method(type(apk, 30, observer), "onChanged");
+            ClassDef completion = type(apk, dex, listener);
+            assertTrue(calls(method(completion, "onComplete"), presenter, complete));
+            assertTrue(field(method(p, complete), params, "isVideoCoverLoaded", "Z", Opcode.IPUT_BOOLEAN));
+            assertTrue(calls(method(completion, "onFailed"), presenter, host417 ? "LLLLLIL" : "LLLLJ"));
+            assertFalse(calls(method(type(apk, dex, alternate), "onComplete"), presenter, complete));
+            Method hide = method(type(apk, dex, observer), "onChanged");
             assertTrue(field(hide, observer, "a", presenter, Opcode.IGET_OBJECT));
             assertTrue(field(hide, params, "forceDismissCover", "Z", Opcode.IGET_BOOLEAN));
             assertTrue(calls(hide, "Landroid/widget/ImageView;", "setVisibility"));

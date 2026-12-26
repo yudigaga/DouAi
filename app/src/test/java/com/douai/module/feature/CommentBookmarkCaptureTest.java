@@ -1,5 +1,6 @@
 package com.douai.module.feature;
 import static org.junit.Assert.*;
+import com.douai.module.scan.HostAdaptation;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -10,6 +11,17 @@ public class CommentBookmarkCaptureTest {
  public static class Comment {
   public String cid="31",awemeId="21",text="评论",rootCommentId="30",replyToReplyId="29",replyToUserId="81",replyToUserName="作者乙",replyToReplyCommentText="已下发正文";
   public User user=new User();
+ }
+ @Test public void bookmarkRequiresASupportedHostAndAnIdentifiedComment(){
+  HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+  try{
+   Comment c=new Comment();
+   HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);assertTrue(CommentBookmarks.available(c));
+   HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);assertFalse(CommentBookmarks.available(c));
+   HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);assertTrue(CommentBookmarks.available(c));
+   c.awemeId="";assertFalse(CommentBookmarks.available(c));
+   c.awemeId="21";c.cid="";assertFalse(CommentBookmarks.available(c));
+  }finally{HostAdaptation.setCurrentProfile(previous);}
  }
  @Test public void capturesOnlyPresentContextAndSurrogateSafeExcerpt(){
   Comment c=new Comment();c.text="中".repeat(1199)+"😀";

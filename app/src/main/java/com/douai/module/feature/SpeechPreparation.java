@@ -55,7 +55,7 @@ final class SpeechPreparation {
     static Audio prepare(Context context, String text, LocalOptions options, long maximumDuration,
                          BooleanSupplier valid, Synthesizer synthesizer, Encoder encoder) throws Exception {
         DouAiLog.Operation operation = DouAiLog.begin("speech_preparation", encoder == null ? "comment_audio" : "im_audio");
-        if (!valid.getAsBoolean()) {
+        if (Thread.currentThread().isInterrupted() || !valid.getAsBoolean()) {
             operation.finish(DouAiLog.Outcome.CANCELLED, "owner_invalid", "synthesis_started=false");
             throw new CancellationException("语音任务已取消");
         }
@@ -76,7 +76,7 @@ final class SpeechPreparation {
                 if (!valid.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new CancellationException("语音任务已取消");
                 if (System.nanoTime() >= deadline) throw new IllegalStateException("语音生成超时");
             }
-            if (!valid.getAsBoolean()) throw new CancellationException("语音任务已取消");
+            if (Thread.currentThread().isInterrupted() || !valid.getAsBoolean()) throw new CancellationException("语音任务已取消");
             LocalSpeechSynthesis.Result audio = completion.result();
             if (audio == null) throw new IllegalStateException(completion.failure());
             sourceDuration = audio.durationMillis;
@@ -84,7 +84,7 @@ final class SpeechPreparation {
             if (audio.durationMillis > maximumDuration) throw new IllegalArgumentException("语音超过当前发送入口的时长限制");
             operation.stage("source_validated", "source_duration_ms=" + sourceDuration + "; maximum_duration_ms=" + maximumDuration);
             if (encoder == null) {
-                if (!valid.getAsBoolean()) throw new CancellationException("语音任务已取消");
+                if (Thread.currentThread().isInterrupted() || !valid.getAsBoolean()) throw new CancellationException("语音任务已取消");
                 completion.transfer();
                 operation.finish(DouAiLog.Outcome.SUCCESS, "comment_audio_prepared", "duration_ms=" + audio.durationMillis
                         + "; output_ref=" + DouAiLog.reference(audio.file.getAbsolutePath()) + "; sent=false");
@@ -93,13 +93,17 @@ final class SpeechPreparation {
             stage = "encoding";
             operation.stage("encoding", "source_duration_ms=" + sourceDuration);
             encoded = encoder.encode(audio.file, context);
-            if (!valid.getAsBoolean()) throw new CancellationException("语音任务已取消");
+            if (Thread.currentThread().isInterrupted() || !valid.getAsBoolean()) throw new CancellationException("语音任务已取消");
             if (encoded.durationMillis <= 0) throw new IllegalArgumentException("生成的语音文件无效");
             if (encoded.durationMillis > maximumDuration) throw new IllegalArgumentException("语音超过当前发送入口的时长限制");
             delivered = true;
             operation.finish(DouAiLog.Outcome.SUCCESS, "im_audio_prepared", "encoded_duration_ms=" + encoded.durationMillis
                     + "; output_ref=" + DouAiLog.reference(encoded.file.getAbsolutePath()) + "; sent=false");
             return new Audio(encoded.file, encoded.durationMillis);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            operation.finish(DouAiLog.Outcome.CANCELLED, "owner_interrupted", "stage=" + stage + "; sent=false");
+            throw new CancellationException("语音任务已取消");
         } catch (CancellationException cancelled) {
             operation.finish(DouAiLog.Outcome.CANCELLED, "owner_cancelled", "stage=" + stage + "; sent=false");
             throw cancelled;

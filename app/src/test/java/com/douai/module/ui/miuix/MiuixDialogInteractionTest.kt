@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AbsListView
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -15,17 +16,23 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import com.douai.module.config.CustomViewLocator
 import com.douai.module.ui.ComponentHideSettingsPage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h720dp-mdpi")
@@ -115,6 +122,101 @@ class MiuixDialogInteractionTest {
             assertEquals("B-0", selected)
             assertEquals(0, dialog!!.listView.checkedItemPosition)
         }
+    }
+
+    @Test fun miuixEndListenerNeedsUserMovementAndPreservesTheLastVisibleChoiceAcrossAppend() {
+        var requests = 0
+        val rows = Array(40) { "音色 $it" }
+        compose.runOnUiThread {
+            dialog = MiuixDialogBuilder(compose.activity, true).setTitle("音色")
+                .setSingleChoiceItems(rows.take(20).toTypedArray(), -1, null).show()
+            MiuixDialogBuilder.setChoiceEndListener(dialog!!) { requests++ }
+        }
+        val list = compose.onNodeWithTag("miuix.dialog.choices")
+        list.performScrollToIndex(10)
+        compose.runOnIdle { assertEquals(0, requests) }
+        repeat(2) { list.performTouchInput { swipeUp() } }
+        compose.onNodeWithTag("miuix.dialog.choice.19").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            MiuixDialogBuilder.updateSingleChoiceItems(dialog!!, rows, 2) { _, _ -> }
+        }
+        compose.onNodeWithTag("miuix.dialog.choice.19").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            MiuixDialogBuilder.updateSingleChoiceItems(dialog!!, arrayOf("本地搜索"), -1) { _, _ -> }
+        }
+        compose.onNodeWithText("本地搜索").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            MiuixDialogBuilder.updateSingleChoiceItems(dialog!!, rows, -1) { _, _ -> }
+            MiuixDialogBuilder.setChoiceEndListener(dialog!!, null)
+        }
+        list.performScrollToIndex(32)
+        list.performTouchInput { swipeUp() }
+        compose.runOnIdle { assertEquals(1, requests) }
+    }
+
+    @Test fun nativeEndListenerKeepsTheAdapterAndOffsetAndDiscardsOldCallbacks() {
+        var requests = 0
+        val rows = Array(60) { "音色 $it" }
+        compose.runOnUiThread {
+            dialog = MiuixDialogBuilder(compose.activity, false).setTitle("音色")
+                .setSingleChoiceItems(rows.take(30).toTypedArray(), -1, null).show()
+            MiuixDialogBuilder.setChoiceEndListener(dialog!!) { requests += 10 }
+            MiuixDialogBuilder.setChoiceEndListener(dialog!!) { requests++ }
+        }
+        val list = dialog!!.listView
+        val adapter = list.adapter
+        // Robolectric stores the listener on ShadowAbsListView without forwarding platform scroll reports.
+        val scroll = requireNotNull(shadowOf(list).onScrollListener)
+        compose.runOnIdle {
+            assertEquals(0, requests)
+            list.setSelectionFromTop(5, -10)
+            ShadowLooper.idleMainLooper()
+        }
+        compose.runOnIdle {
+            scroll.onScroll(list, list.firstVisiblePosition, list.childCount, list.count)
+            assertEquals(0, requests)
+            scroll.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL)
+            repeat(20) {
+                list.scrollListBy(80)
+                scroll.onScroll(list, list.firstVisiblePosition, list.childCount, list.count)
+            }
+            scroll.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_IDLE)
+            ShadowLooper.idleMainLooper()
+        }
+        var first = -1
+        var top = 0
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            first = list.firstVisiblePosition
+            top = list.getChildAt(0).top
+            MiuixDialogBuilder.updateSingleChoiceItems(dialog!!, rows, 1) { _, _ -> }
+            ShadowLooper.idleMainLooper()
+        }
+        compose.runOnIdle {
+            assertSame(adapter, list.adapter)
+            assertEquals(first, list.firstVisiblePosition)
+            assertEquals(top, list.getChildAt(0).top)
+            assertEquals(1, list.checkedItemPosition)
+            MiuixDialogBuilder.updateSingleChoiceItems(dialog!!, arrayOf("本地搜索"), -1) { _, _ -> }
+        }
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            MiuixDialogBuilder.updateSingleChoiceItems(dialog!!, rows, -1) { _, _ -> }
+            MiuixDialogBuilder.setChoiceEndListener(dialog!!, null)
+        }
+        compose.runOnIdle {
+            assertEquals(null, shadowOf(list).onScrollListener)
+            scroll.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL)
+            repeat(50) {
+                list.scrollListBy(100)
+                scroll.onScroll(list, list.firstVisiblePosition, list.childCount, list.count)
+            }
+            ShadowLooper.idleMainLooper()
+        }
+        compose.runOnIdle { assertEquals(1, requests) }
     }
 
     @Test fun customViewDetailsCopyMetadataThroughTheMiuixAction() {

@@ -68,6 +68,13 @@ public final class SettingsRepository implements SettingsStore {
         publishCurrentSettings();
     }
 
+    @Override public synchronized void putStrings(Map<String, String> values) {
+        SharedPreferences.Editor edit = preferences.edit();
+        values.forEach(edit::putString);
+        edit.apply();
+        publishCurrentSettings();
+    }
+
     public synchronized Map<String, ?> snapshot() {
         return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(preferences.getAll()));
     }

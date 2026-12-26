@@ -1,5 +1,6 @@
 package com.douai.module.feature;
 
+import android.content.Context;
 import android.speech.tts.Voice;
 
 import com.douai.module.config.BreezeSpeechSettings;
@@ -13,8 +14,10 @@ import com.douai.module.diagnostics.DouAiLog;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -190,6 +193,100 @@ public final class RandomSpeechVoiceTest {
             LocalOptions chosen = RandomSpeechVoice.select(scoped, pick(0), true);
             assertEquals(source, chosen.text(SpeechSettings.PROVIDER, ""));
         }
+    }
+
+    @Test public void unfilteredProviderCatalogsRemainUsableAcrossSynthesisChangesButNotLanguageChanges() {
+        for (String source : List.of(SpeechSettings.FISH, SpeechSettings.BREEZE)) {
+            boolean fish = source.equals(SpeechSettings.FISH);
+            String language = fish ? FishSpeechSettings.VOICE_LANGUAGE : BreezeSpeechSettings.VOICE_LANGUAGE;
+            LocalOptions unfiltered = withMarker(allSourcesOptions().withOverrides(Map.of(
+                    SpeechSettings.PROVIDER, source, SpeechSettings.RANDOM_MODE, SpeechSettings.RANDOM_CURRENT,
+                    BreezeSpeechSettings.VOICE_TYPE, "all")), source);
+            LocalOptions options = unfiltered.withOverrides(Map.of(FishSpeechSettings.ENGINE, "s3-pro-free",
+                    BreezeSpeechSettings.SPEAKER_BOOST, "auto"));
+            SpeechSettings selected = new SpeechSettings(RandomSpeechVoice.select(options, pick(0)));
+            assertEquals(fish ? "fish-one" : "breeze-one",
+                    fish ? selected.fishSettings.referenceId : selected.breezeSettings.voiceId);
+            assertEquals("s3-pro-free", selected.fishSettings.engine);
+            assertEquals("auto", selected.breezeSettings.speakerBoostMode);
+            LocalOptions filtered = options.withOverrides(Map.of(language, "zh"));
+            assertThrows(IllegalArgumentException.class, () -> RandomSpeechVoice.select(filtered, pick(0)));
+            assertThrows(IllegalArgumentException.class, () -> RandomSpeechVoice.select(
+                    withMarker(filtered, source).withOverrides(Map.of(language, fish ? "[]" : "")), pick(0)));
+        }
+    }
+
+    @Test public void currentRandomAndAssessmentIncludeTheLastFishPageBeyond2048Entries() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        LocalOptions options = withLargeCatalog(context, SpeechSettings.FISH);
+        RandomSpeechVoice.Assessment assessment = RandomSpeechVoice.assess(context, options, SpeechSettings.FISH);
+        assertTrue(assessment.eligible);
+        assertEquals(2060, assessment.validVoiceCount);
+        LocalOptions selected = RandomSpeechVoice.select(context, options, pick(2059), false);
+        assertEquals("fish-2060", selected.text(FishSpeechSettings.REFERENCE_ID, ""));
+        assertEquals("Voice 2060", selected.text(FishSpeechSettings.REFERENCE_NAME, ""));
+        assertEquals("manual", options.text(FishSpeechSettings.REFERENCE_ID, ""));
+        LocalOptions changed = options.withOverrides(Map.of(FishSpeechSettings.VOICE_SEARCH, "new query"));
+        assertFalse(RandomSpeechVoice.assess(context, changed, SpeechSettings.FISH).eligible);
+        assertThrows(IllegalArgumentException.class, () -> RandomSpeechVoice.select(context, changed, pick(0), false));
+    }
+
+    @Test public void globalRandomKeepsSourceWeightAndIncludesTheLastBreezePageBeyond2048Entries() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        LocalOptions options = withLargeCatalog(context, SpeechSettings.BREEZE).withOverrides(Map.of(
+                SpeechSettings.RANDOM_MODE, SpeechSettings.RANDOM_ALL,
+                SpeechSettings.RANDOM_SOURCES, "[\"breeze\",\"fish\"]"));
+        LocalOptions selected = RandomSpeechVoice.select(context, options, new Random() {
+            private int draws;
+            @Override public int nextInt(int bound) {
+                if (draws++ == 0) { assertEquals(2, bound); return 0; }
+                assertEquals(2060, bound);
+                return bound - 1;
+            }
+        }, false);
+        assertEquals(SpeechSettings.BREEZE, selected.text(SpeechSettings.PROVIDER, ""));
+        assertEquals("breeze-2060", selected.text(BreezeSpeechSettings.VOICE_ID, ""));
+        assertEquals("manual", options.text(BreezeSpeechSettings.VOICE_ID, ""));
+        assertEquals("fish-one", RandomSpeechVoice.select(context, options, pick(1), false)
+                .text(FishSpeechSettings.REFERENCE_ID, ""));
+    }
+
+    @Test public void cancelledCatalogReadCannotSelectAnotherProvider() {
+        Context context = RuntimeEnvironment.getApplication();
+        LocalOptions base = allSourcesOptions().withOverrides(Map.of(SpeechSettings.PROVIDER, SpeechSettings.FISH));
+        String key = VoiceCatalogLabels.queryKey(new SpeechSettings(base));
+        VoiceCatalog.Entry entry = new VoiceCatalog.Entry("voice", "Voice");
+        String ref = VoiceCatalogCache.writePage(context, key, "", new VoiceCatalogCache.Page(
+                List.of(entry), List.of(entry.id), 1, false, true, 1, true, false, 2, ""));
+        LocalOptions options = base.withOverrides(Map.of(FishSpeechSettings.VOICE_SAMPLE, ref));
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> RandomSpeechVoice.select(context, options, pick(0), false));
+        } finally { Thread.interrupted(); }
+    }
+
+    private static LocalOptions withLargeCatalog(Context context, String source) throws Exception {
+        boolean fish = SpeechSettings.FISH.equals(source);
+        LocalOptions options = allSourcesOptions().withOverrides(Map.of(
+                SpeechSettings.PROVIDER, source, SpeechSettings.RANDOM_MODE, SpeechSettings.RANDOM_CURRENT,
+                fish ? FishSpeechSettings.REFERENCE_ID : BreezeSpeechSettings.VOICE_ID, "manual"));
+        String queryKey = VoiceCatalogLabels.queryKey(new SpeechSettings(options));
+        String ref = "";
+        for (int page = 1; page <= 103; page++) {
+            List<VoiceCatalog.Entry> entries = new ArrayList<>();
+            List<String> ids = new ArrayList<>();
+            for (int offset = 1; offset <= 20; offset++) {
+                int number = (page - 1) * 20 + offset;
+                String id = source + "-" + number;
+                ids.add(id);
+                entries.add(new VoiceCatalog.Entry(id, "Voice " + number));
+            }
+            ref = VoiceCatalogCache.writePage(context, queryKey, ref, new VoiceCatalogCache.Page(
+                    entries, ids, ids.size(), page < 103, true, 2060, true, false,
+                    page + 1, fish || page == 103 ? "" : "cursor-" + page));
+        }
+        return options.withOverrides(Map.of(fish ? FishSpeechSettings.VOICE_SAMPLE : BreezeSpeechSettings.VOICE_SAMPLE, ref));
     }
 
     @Test public void missingRangeKeepsEveryUsableSourceInTheGlobalPool() {

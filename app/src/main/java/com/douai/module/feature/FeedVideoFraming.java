@@ -49,7 +49,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     private final FeedRenderScaleHooks scaleHooks;
     private final FeedBottomSpace bottomSpace;
     private final FeedFramingCover cover;
-    private final boolean host413;
+    private final boolean nativeDecorations;
     private final Method getWork,getPlayer,getSurface,getVideo,getCurrent,comments;
     private final Field params,panel,dialogs,rootField,width,height;
     private Geometry geometry=new Geometry();
@@ -80,7 +80,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     static FeedVideoFraming install(XposedInterface api,HostScanReport report,ClassLoader loader,VideoCropSettings settings,
                                     Consumer<String> log,BooleanSupplier bottomSpaceEnabled) throws Exception {
         FeedVideoFraming framing=new FeedVideoFraming(api,report,loader,settings,log,bottomSpaceEnabled);
-        if(framing.host413)activeGlass=new WeakReference<>(framing);
+        if(framing.nativeDecorations)activeGlass=new WeakReference<>(framing);
         return framing;
     }
 
@@ -123,7 +123,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         return framing==null || framing.closed?null:framing.currentGlassFeed(windowRoot,expected);
     }
 
-    @android.annotation.SuppressLint("ResourceType") // Verified ordinary Douyin 41.3 card resource.
+    @android.annotation.SuppressLint("ResourceType") // Verified ordinary feed card resource.
     private GlassFeed currentGlassFeed(View windowRoot,View expected) {
         Object previous=holder.get();
         IBinder window=windowRoot.getWindowToken();
@@ -135,7 +135,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             if(!rootField.getDeclaringClass().isInstance(h))return null;
             Object item=params.get(h);
             if(item==null || panel.get(item)!=feed || !(rootField.get(h) instanceof View card)
-                    || card.getId()!=0x7f0ad2c7 || !card.isAttachedToWindow() || !card.isShown()
+                    || card.getId()!=ordinaryCardId() || !card.isAttachedToWindow() || !card.isShown()
                     || card.getWindowToken()!=window || !within(card,windowRoot))return null;
             Object player=getPlayer.invoke(h);
             if(player==null || !(getSurface.invoke(player) instanceof View render)
@@ -147,6 +147,15 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         }catch(ReflectiveOperationException | RuntimeException | LinkageError unavailable){return null;}
     }
 
+    static int ordinaryCardId() {
+        return HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? 0x7f0ad1e5 : 0x7f0ad2c7;
+    }
+
+    static String renderInfoClass(HostAdaptation.Profile profile) {
+        if (profile == HostAdaptation.PROFILE_417) return "X.0HMU";
+        return profile == HostAdaptation.PROFILE_413 ? "X.1U5H" : "X.0Gf4";
+    }
+
     private final FeedPlaybackSurface glassSurfaces;
     record GlassFeed(FeedVideoFraming owner,View card,View render,Object item,Object work) { }
     private FeedVideoFraming(XposedInterface api,HostScanReport report,ClassLoader loader,VideoCropSettings settings,
@@ -154,8 +163,8 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         cropSettings=settings;
         bottomSpace=bottomSpaceEnabled==null?null:new FeedBottomSpace(bottomSpaceEnabled,this::bottomSpaceCompatible);
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        host413 = profile == HostAdaptation.PROFILE_413;
-        glassSurfaces=host413?FeedPlaybackSurface.find(loader):null;
+        nativeDecorations = HostAdaptation.is413Or417(profile);
+        glassSurfaces=nativeDecorations?FeedPlaybackSurface.find(loader):null;
         hooks=new BehaviorHookGroup("feed_video_framing",log);
         incomingHooks=new BehaviorHookGroup("feed_video_framing.incoming",log);
         Method select=HostTargets.method(report,"feed_holder_page_selected",loader), resume=HostTargets.method(report,"feed_holder_resume",loader),
@@ -169,13 +178,14 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         getVideo=getWork.getReturnType().getMethod("getVideo");width=getVideo.getReturnType().getField("t");height=getVideo.getReturnType().getField("s");
         getCurrent=HostTargets.method(report,"auto_slide_current_holder",loader);
         dialogs=HostTargets.field(getCurrent.getDeclaringClass(),"L0");comments=HostTargets.method(report,"auto_slide_comments_showing",loader);
-        Method screenChange=comments.getDeclaringClass().getDeclaredMethod("LJJIJIIJIL",String.class,boolean.class);
+        Method screenChange=comments.getDeclaringClass().getDeclaredMethod(
+                profile == HostAdaptation.PROFILE_417 ? "LJJIJIL" : "LJJIJIIJIL",String.class,boolean.class);
         if(!getPlayer.getReturnType().getName().equals("com.ss.android.ugc.aweme.feed.adapter.IFeedPlayerView")
                 || getSurface.getReturnType()!=View.class || type!=resume.getDeclaringClass() || type!=pause.getDeclaringClass()
                 || width.getType()!=int.class || height.getType()!=int.class || dialogs.getType()!=comments.getDeclaringClass()
                 || !FrameLayout.class.isAssignableFrom(rootField.getType()) || screenChange.getReturnType()!=void.class)
             throw new IllegalStateException("Unexpected feed rendering contract");
-        cover=host413?installCover(api,loader,log):null;
+        cover=nativeDecorations?installCover(api,loader,log):null;
         try {
             for(Method method:new Method[]{select,resume}) hooks.add(api,method,c->{
                 Object result=c.proceed(), h=c.getThisObject();onMain(()->select(h));return result;
@@ -188,9 +198,9 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 return result;
             });
         } catch(Exception | LinkageError failed){hooks.close();if(cover!=null)cover.close();throw failed;}
-        installRendererTrace(api,report,loader,host413?"X.1U5H":"X.0Gf4");
+        installRendererTrace(api,report,loader,renderInfoClass(profile));
         installIncoming(api,report,loader,type);
-        scaleHooks=FeedRenderScaleHooks.install(api,loader,host413,log,this::prepareLayoutRecovery);
+        scaleHooks=FeedRenderScaleHooks.install(api,loader,profile,log,this::prepareLayoutRecovery);
     }
 
     private FeedFramingCover installCover(XposedInterface api,ClassLoader loader,Consumer<String> log){
@@ -205,7 +215,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         try {
             Method bind=HostTargets.method(report,"feed_item_bind_aweme",loader);
             Method bindAt=HostTargets.method(report,"feed_item_bind_aweme_position",loader);
-            Method scrollState=host413?null:HostTargets.method(report,"auto_slide_scroll_state",loader);
+            Method scrollState=nativeDecorations?null:HostTargets.method(report,"auto_slide_scroll_state",loader);
             Field pagerField=HostTargets.field(getCurrent.getDeclaringClass(),"f");
             if(bind.getDeclaringClass()!=holderType || bindAt.getDeclaringClass()!=holderType
                     || Modifier.isStatic(bind.getModifiers()) || Modifier.isStatic(bindAt.getModifiers())
@@ -214,7 +224,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                     || bind.getParameterTypes()[0]!=getWork.getReturnType()
                     || bindAt.getParameterTypes()[0]!=getWork.getReturnType() || bindAt.getParameterTypes()[1]!=int.class
                     || Modifier.isStatic(pagerField.getModifiers()) || !ViewGroup.class.isAssignableFrom(pagerField.getType()))return;
-            if(!host413){
+            if(!nativeDecorations){
                 Method touch=HostTargets.method(report,"auto_slide_pager_touch",loader);
                 if(!touch.getDeclaringClass().isAssignableFrom(pagerField.getType()) || touch.getReturnType()!=boolean.class
                         || touch.getParameterCount()!=1 || touch.getParameterTypes()[0]!=MotionEvent.class
@@ -250,9 +260,9 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                     || getCurrent.invoke(feed)==h || !ordinary(work) || getWork.invoke(h)!=work)return result;
             Object pager=pagerField.get(feed);
             if(!(pager instanceof ViewGroup) || findIncoming(card)!=null)return result;
-            if(host413 && !lookahead.accepts((View)pager))return result;
+            if(nativeDecorations && !lookahead.accepts((View)pager))return result;
             Incoming next=new Incoming(card,h,work,feed,(View)pager,pagerField,scrollState);
-            if(host413){
+            if(nativeDecorations){
                 if(!lookahead.makeRoom(next))return result;
             }else if(incoming.size()==MAX_INCOMING)incoming.get(0).remove(true);
             incoming.add(next);card.addOnAttachStateChangeListener(next);
@@ -392,7 +402,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             }
             Object selected=holder.get();
             View selectedCard=root.get();
-            if(host413 && selected!=null && selectedCard!=null && selectedCard.isAttachedToWindow()){
+            if(nativeDecorations && selected!=null && selectedCard!=null && selectedCard.isAttachedToWindow()){
                 try{lookahead.select(selectedCard,feed(selected));}
                 catch(IllegalAccessException unavailable){clearIncoming();}
             }
@@ -421,7 +431,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 geometry=prepared==null?leaving.take(card):prepared;
                 holder=new WeakReference<>(h);root=new WeakReference<>(card);
             }
-            if(host413 && active() && card!=null && card.isAttachedToWindow())lookahead.select(card,feed(h));
+            if(nativeDecorations && active() && card!=null && card.isAttachedToWindow())lookahead.select(card,feed(h));
             if(active()){traceSelection(h);observe();requestFrame(true);}
         }catch(ReflectiveOperationException | RuntimeException e){unbind();}
     }
@@ -444,7 +454,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     @Override public void onViewAttachedToWindow(View v){
         if(v!=root.get() || !active())return;
         Object selected=holder.get();
-        if(host413 && selected!=null){
+        if(nativeDecorations && selected!=null){
             try{lookahead.select(v,feed(selected));}
             catch(IllegalAccessException unavailable){clearIncoming();}
         }
@@ -618,12 +628,12 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
 
     private void syncColouring(Object h,Object feed,Object work,View card,View render) {
         Geometry applied=geometry;
-        boolean changed=host413?applied.colours.sync413(card):
+        boolean changed=nativeDecorations?applied.colours.syncDecorations(card):
                 applied.syncColouring(card,render,h,feed,work,
                         ()->bandCoverage(applied,h,feed,work,card,render));
         if(changed && DebugLog.isEnabled())
             DouAiLog.event("hide_video_black_edges","free_space_colour_bands",
-                    host413?"native_decoration":"redundant_after_fill",
+                    nativeDecorations?"native_decoration":"redundant_after_fill",
                     "work_ref="+DouAiLog.reference(workAid(work))+";presentation=unverified");
     }
 
@@ -862,7 +872,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             ViewTreeObserver observer=view.getViewTreeObserver();
             if(!observer.isAlive())return;
             tree=observer;
-            if(host413){
+            if(nativeDecorations){
                 lookahead.watch(pager.get(),tree);
                 view.postInvalidateOnAnimation();
             }else{
@@ -965,7 +975,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             int sw=width.getInt(video),sh=height.getInt(video);
             Mode mode=cropSettings.modeFor(sw,sh);
             if(mode==Mode.OFF || !geometry.frame(render,card,sw,sh,mode,false)){geometry.restore();return;}
-            if(host413)geometry.colours.sync413(card);
+            if(nativeDecorations)geometry.colours.syncDecorations(card);
             if(cover!=null){
                 try{cover.alignPreview(card,render,params.get(h),work,geometry.target.get()==render && geometry.clean(render),
                         geometry.coverAlignment);}
@@ -981,7 +991,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         boolean matches(Object h) throws ReflectiveOperationException {
             View card=this.card.get(),pager=this.pager.get(),target=geometry.target.get(),render=renderer.get();
             Object feed=panel.get(),work=this.work.get();
-            if((!host413 && !visible) || !geometry.hasPresentationChanges() || !scoped(card,pager) || h!=holder.get()
+            if((!nativeDecorations && !visible) || !geometry.hasPresentationChanges() || !scoped(card,pager) || h!=holder.get()
                     || work==null || feed==null || rootField.get(h)!=card || feed(h)!=feed || pagerField.get(feed)!=pager
                     || getCurrent.invoke(feed)!=h || getWork.invoke(h)!=work || !commentsClosed(feed)
                     || !within(target,card) || !within(render,card) || !geometry.clean(target))return false;
@@ -989,7 +999,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             return player!=null && getSurface.invoke(player)==render;
         }
         void stopWatchingDraws(){
-            if(!host413 && tree!=null && tree.isAlive()){
+            if(!nativeDecorations && tree!=null && tree.isAlive()){
                 tree.removeOnGlobalLayoutListener(this);tree.removeOnPreDrawListener(this);
             }
             tree=null;visible=false;manual=false;priority=Integer.MAX_VALUE;
@@ -999,7 +1009,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             View v=card.get();if(v!=null)v.removeOnAttachStateChangeListener(this);
             stopWatchingDraws();
             incoming.remove(this);
-            if(host413 && incoming.isEmpty())lookahead.stop();
+            if(nativeDecorations && incoming.isEmpty())lookahead.stop();
             if(restore)geometry.restore();
         }
     }

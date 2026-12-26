@@ -49,6 +49,7 @@ public final class VideoQualityHookTest {
         assertFalse(VideoQualityHook.supports(HostAdaptation.PROFILE_408));
         assertTrue(VideoQualityHook.supports(HostAdaptation.PROFILE_410));
         assertTrue(VideoQualityHook.supports(HostAdaptation.PROFILE_413));
+        assertTrue(VideoQualityHook.supports(HostAdaptation.PROFILE_417));
     }
 
     @Test public void aMissingOptionKeepsNativeFactoryAndBackendAnswersAndNeverRequestsAQuality() throws Throwable {

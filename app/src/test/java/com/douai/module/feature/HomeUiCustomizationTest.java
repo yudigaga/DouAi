@@ -488,34 +488,45 @@ public class HomeUiCustomizationTest {
         } finally {custom.close();a.finish();}
     }
     @Test public void douyin413ReusesItsBottomImageAndDoesNotReplaceStaleFeedArtwork() {
+        assertBottomImageAndFeedArtwork(HostAdaptation.PROFILE_413, 0x7f0ab3d8, 0x7f0ab3d7, 0x7f0ab3da,
+                0x7f0a24aa, 0x7f0a254e);
+    }
+
+    @Test public void douyin417UpdatesBottomAndCommentArtworkWithoutTouchingThe413CommentId() {
+        assertBottomImageAndFeedArtwork(HostAdaptation.PROFILE_417, 0x7f0ab334, 0x7f0ab333, 0x7f0ab335,
+                0x7f0a24ae, 0x7f0a24aa);
+    }
+
+    private void assertBottomImageAndFeedArtwork(HostAdaptation.Profile profile, int branchId, int imageId,
+                                                 int labelId, int commentId, int staleId) {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
-        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        HostAdaptation.setCurrentProfile(profile);
         try {
             FrameLayout root = new FrameLayout(activity);
             BottomTab tab = new BottomTab(activity, "HOME", "首页");
             root.addView(tab);
             tab.getTabTitle().setVisibility(View.GONE);
             android.widget.LinearLayout branch = new android.widget.LinearLayout(activity);
-            branch.setId(0x7f0ab3d8);
+            branch.setId(branchId);
             branch.setOrientation(android.widget.LinearLayout.VERTICAL);
             ImageView image = new ImageView(activity);
-            image.setId(0x7f0ab3d7);
+            image.setId(imageId);
             Drawable original = new ColorDrawable(Color.MAGENTA);
             image.setImageDrawable(original);
             branch.addView(image);
             TextView label = new TextView(activity);
-            label.setId(0x7f0ab3da);
+            label.setId(labelId);
             label.setText("首页");
             branch.addView(label);
             tab.addView(branch);
             ImageView comment = new ImageView(activity);
-            comment.setId(0x7f0a24aa);
+            comment.setId(commentId);
             Drawable originalComment = new ColorDrawable(Color.RED);
             comment.setImageDrawable(originalComment);
             root.addView(comment);
             ImageView stale = new ImageView(activity);
-            stale.setId(0x7f0a254e);
+            stale.setId(staleId);
             Drawable originalStale = new ColorDrawable(Color.YELLOW);
             stale.setImageDrawable(originalStale);
             root.addView(stale);
@@ -689,6 +700,34 @@ public class HomeUiCustomizationTest {
             assertNotNull(full);
             assertTrue(HomeUiCustomization.availableTargets(json).stream().anyMatch(target->target.key.equals("nav_top:runtime_four_states")));
         }
+    }
+    @Test public void windowsReserveOnlyTheArtworkTheirActualTargetsNeed() {
+        Activity a=Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root=new FrameLayout(a);
+        byte[] normal=HomeUiIconFixtures.webp(8,8,Color.BLUE), selected=HomeUiIconFixtures.webp(8,8,Color.GREEN);
+        String json=HomeUiCustomizationSettings.putIcon("{}","feed_like",normal);
+        json=HomeUiCustomizationSettings.putIcon(json,"feed_like_selected",selected);
+        json=icon(json,"feed_share",Color.RED);
+        json=icon(json,"nav_top:homepage_hot",Color.MAGENTA);
+        try(HomeUiCustomization custom=new HomeUiCustomization(root,options(json,false),null)) {
+            custom.refresh();
+            try(MediaMemoryBudget.Reservation all=MediaMemoryBudget.tryAcquire(MediaMemoryBudget.CAPACITY_BYTES)) {
+                assertNotNull("Empty window must leave the icon budget available",all);
+            }
+            ImageView like=new ImageView(a);like.setId(0x7f0a30ca);root.addView(like);
+            custom.refresh();
+            long bytes=normal.length+selected.length+2L*8*8*4;
+            try(MediaMemoryBudget.Reservation rest=MediaMemoryBudget.tryAcquire(MediaMemoryBudget.CAPACITY_BYTES-bytes)) {
+                assertNotNull("Unrelated feed and navigation images must not be decoded",rest);
+                assertEquals(Color.BLUE,drawColor(like.getDrawable()));
+                like.setActivated(true);custom.sync();
+                assertEquals(Color.GREEN,drawColor(like.getDrawable()));
+            }
+            root.removeView(like);custom.refresh();
+            try(MediaMemoryBudget.Reservation all=MediaMemoryBudget.tryAcquire(MediaMemoryBudget.CAPACITY_BYTES)) {
+                assertNotNull("The released target should leave no icon reservation",all);
+            }
+        } finally {a.finish();}
     }
     @Test public void cachedSyncObservesHostAndSelectionChangesWithoutANewDecodeReservation() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();FrameLayout root=new FrameLayout(a);

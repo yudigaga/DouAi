@@ -41,9 +41,14 @@ public final class DouyinHostAnchorTest {
         HostAdaptation.Profile profile = HostApkTestProfile.profile(apk);
         boolean legacy = profile.versionCode == 400601L;
         boolean latest = profile.versionCode == 410001L;
-        String callbackType = legacy ? "LY/AObjectS313S0200000_35;"
+        boolean host417 = profile == HostAdaptation.PROFILE_417;
+        boolean host413 = profile == HostAdaptation.PROFILE_413;
+        boolean modelFirst = latest || host417;
+        String callbackType = host417 ? "LY/AObjectS252S0200000_20;" : host413 ? "LY/AObjectS298S0200000_22;"
+                : legacy ? "LY/AObjectS313S0200000_35;"
                 : latest ? "LY/AObjectS314S0200000_35;" : "LY/AObjectS307S0200000_36;";
-        String modelType = legacy ? "LX/0yFs;" : latest ? "LX/11tW;" : "LX/13Zi;";
+        String modelType = host417 ? "LX/0cgk;" : host413 ? "LX/0fla;"
+                : legacy ? "LX/0yFs;" : latest ? "LX/11tW;" : "LX/13Zi;";
         Method checked = null;
         Method callbackConstructor = null;
         try (ZipFile archive = new ZipFile(apk)) {
@@ -86,9 +91,9 @@ public final class DouyinHostAnchorTest {
             callbackFields.put(field.getName(), ((TwoRegisterInstruction) instruction).getRegisterA());
         }
         assertEquals("Host callback l0 stores the model argument",
-                Integer.valueOf(latest ? firstCallbackArgument : secondCallbackArgument), callbackFields.get("l0"));
+                Integer.valueOf(modelFirst ? firstCallbackArgument : secondCallbackArgument), callbackFields.get("l0"));
         assertEquals("Host callback l1 stores the request argument",
-                Integer.valueOf(latest ? secondCallbackArgument : firstCallbackArgument), callbackFields.get("l1"));
+                Integer.valueOf(modelFirst ? secondCallbackArgument : firstCallbackArgument), callbackFields.get("l1"));
         List<Instruction> instructions = new ArrayList<>();
         for (Instruction instruction : checked.getImplementation().getInstructions()) instructions.add(instruction);
         Map<Integer, String> objectRegisters = new HashMap<>();
@@ -118,13 +123,18 @@ public final class DouyinHostAnchorTest {
                         instruction instanceof FiveRegisterInstruction);
                 FiveRegisterInstruction construct = (FiveRegisterInstruction) instruction;
                 assertEquals("First callback argument retains the profiled role",
-                        latest ? "model" : "request", objectRegisters.get(construct.getRegisterD()));
+                        modelFirst ? "model" : "request", objectRegisters.get(construct.getRegisterD()));
                 assertEquals("Second callback argument retains the profiled role",
-                        latest ? "request" : "model", objectRegisters.get(construct.getRegisterE()));
+                        modelFirst ? "request" : "model", objectRegisters.get(construct.getRegisterE()));
+                if (host417 || host413) {
+                    Instruction selector = instructions.get(index - 1);
+                    assertEquals(construct.getRegisterF(), ((OneRegisterInstruction) selector).getRegisterA());
+                    assertEquals(host417 ? 153 : 126, ((NarrowLiteralInstruction) selector).getNarrowLiteral());
+                }
                 callbackRegister = construct.getRegisterC();
             }
             if (!"Lcom/ss/android/ugc/aweme/comment/helper/AudioUploader;".equals(call.getDefiningClass())
-                    || !(latest ? "LJIIIIZZ" : "LJFF").equals(call.getName())) continue;
+                    || !(host417 ? "LIZLLL" : host413 ? "LJI" : latest ? "LJIIIIZZ" : "LJFF").equals(call.getName())) continue;
             assertTrue("Host constructs the owned callback before starting its audio upload", callbackRegister >= 0);
             FiveRegisterInstruction upload = (FiveRegisterInstruction) instruction;
             if (latest) {

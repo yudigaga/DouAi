@@ -31,7 +31,7 @@ public final class PlaybackBookmarks {
     static void attach(Navigator value){navigation=value;}
     static void detach(Navigator value){if(navigation==value)navigation=null;}
     static boolean supports(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
     static boolean enabled(){return supports(HostAdaptation.currentProfile());}
     static String account(){return NativeFollowLists.currentAccountUid();}

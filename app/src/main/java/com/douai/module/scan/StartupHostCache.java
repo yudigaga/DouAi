@@ -13,7 +13,7 @@ public final class StartupHostCache {
     public static boolean hasEarlyBehavior(HostAdaptation.Profile profile) {
         // Startup UI hooks can use an existing cache before Application.onCreate.
         return profile == HostAdaptation.PROFILE_406 || profile == HostAdaptation.PROFILE_408
-                || profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+                || profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
 
     public static HostScanReport load(File cacheFile, List<File> archives, HostRuleSet rules) throws IOException {

@@ -60,6 +60,19 @@ public final class LiquidGlassSidebarTargetsTest {
         assertFalse(LiquidGlassTargets.movable(fixture.panel));
     }
 
+    @Test public void douyin417RequiresTheNewFrameAndGridWithinTheVerifiedSidebar() {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        Fixture fixture = new Fixture(new SideBarNestedScrollView(activity));
+        RoundedLinearLayout card = gridCard();
+        fixture.modules.addView(card, new LinearLayout.LayoutParams(-1, 80));
+        show(fixture.root);
+        assertTrue(LiquidGlassTargets.find(fixture.root).isEmpty());
+        ((View) fixture.scroll.getParent()).setId(0x7f0a7b16);
+        assertEquals(Map.of(fixture.panel, false), LiquidGlassTargets.find(fixture.root));
+        card.getChildAt(0).setId(0x7f0a1a27);
+        assertEquals(Map.of(fixture.panel, false, card, false), LiquidGlassTargets.find(fixture.root));
+    }
+
     @Test public void matchingIdOnAnOrdinaryScrollViewDoesNotSelectThePanel() {
         Fixture fixture = new Fixture(new NestedScrollView(activity));
         show(fixture.root);

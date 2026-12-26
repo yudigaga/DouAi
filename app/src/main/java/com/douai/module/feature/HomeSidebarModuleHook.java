@@ -57,7 +57,7 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
     }
 
     public static boolean supports(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
 
     public static HomeSidebarModuleHook install(XposedInterface framework, ClassLoader loader, LocalOptions options,
@@ -66,21 +66,22 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
         if (!supports(profile)) throw new IllegalStateException("Home sidebar sections have no contract for the host profile");
         boolean douyin413 = profile == HostAdaptation.PROFILE_413;
-        Class<?> moduleType = type(loader, douyin413 ? "X.0m9G" : "X.1ZZT");
-        Class<?> registryType = type(loader, douyin413 ? "X.0m7Y" : "X.1Zan");
-        Class<?> homeRegistry = type(loader, douyin413 ? "X.0m8V" : "X.1ZZf");
+        boolean is417 = profile == HostAdaptation.PROFILE_417;
+        Class<?> moduleType = type(loader, is417 ? "X.0hS9" : douyin413 ? "X.0m9G" : "X.1ZZT");
+        Class<?> registryType = type(loader, is417 ? "X.0hS7" : douyin413 ? "X.0m7Y" : "X.1Zan");
+        Class<?> homeRegistry = type(loader, is417 ? "X.0hR7" : douyin413 ? "X.0m8V" : "X.1ZZf");
         if (!registryType.isAssignableFrom(homeRegistry)) throw new IllegalStateException("Home sidebar registry changed");
-        Method moduleId = method(moduleType, "LIZLLL", String.class);
+        Method moduleId = method(moduleType, is417 ? "ET" : "LIZLLL", String.class);
         CacheAccess cache = new CacheAccess(loader, registryType, moduleType, moduleId, profile);
         Class<?> legacy = type(loader, "com.ss.android.ugc.aweme.sidebar.panel.home.HomeSideBarFragmentV2");
         Class<?> combined = type(loader, "com.ss.android.ugc.aweme.sidebar.panel.combine.HomeSideBarLogicManager");
         Class<?> viewModel = type(loader, "com.ss.android.ugc.aweme.sidebar.core.viewmodel.HomeSideBarContainerViewModel");
-        String darkName = douyin413 ? "YF" : "cE";
+        String darkName = is417 ? "qI" : douyin413 ? "YF" : "cE";
         OwnerAccess[] accesses = {
-                new OwnerAccess(legacy, douyin413 ? "VJ" : "jM", "onPageSelected", int.class, "D", "w", "y",
+                new OwnerAccess(legacy, is417 ? "oJ" : douyin413 ? "VJ" : "jM", "onPageSelected", int.class, "D", "w", "y",
                         homeRegistry, viewModel, moduleType, null, darkName),
-                new OwnerAccess(combined, "LIZ", "LJJI", String.class, "j", "d", "f", homeRegistry, viewModel,
-                        moduleType, "U", darkName)
+                new OwnerAccess(combined, "LIZ", "LJJI", String.class, is417 ? "k" : "j", "d", "f",
+                        homeRegistry, viewModel, moduleType, is417 ? "V" : "U", darkName)
         };
         HomeSidebarModuleHook feature = new HomeSidebarModuleHook(options, launcher, closeSidebar, log);
         try {
@@ -304,7 +305,8 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
     @SuppressLint("ResourceType") // ID belongs to the verified host APK, not module resources.
     static ViewGroup cachedSectionRoot(View cell, ViewGroup list, HostAdaptation.Profile profile) {
         if (!supports(profile)) return null;
-        int gridId = profile == HostAdaptation.PROFILE_413 ? 0x7f0a1a35 : 0x7f0a1a98;
+        int gridId = profile == HostAdaptation.PROFILE_417 ? 0x7f0a1a27
+                : profile == HostAdaptation.PROFILE_413 ? 0x7f0a1a35 : 0x7f0a1a98;
         View current = cell;
         for (int depth = 0; current != null && depth < 12 && current != list; depth++) {
             if (current.getId() == gridId && current.getParent() instanceof ViewGroup) {
@@ -482,21 +484,23 @@ public final class HomeSidebarModuleHook implements AutoCloseable {
                     HostAdaptation.Profile profile) throws Exception {
             this.profile = profile;
             boolean douyin413 = profile == HostAdaptation.PROFILE_413;
+            boolean is417 = profile == HostAdaptation.PROFILE_417;
             componentType = type(loader, "com.ss.android.ugc.aweme.sidebar.component.BaseSideBarCellComponent");
             combinedComponentType = type(loader, "com.ss.android.ugc.aweme.sidebar.business.more.CombineCellComponent");
-            itemType = type(loader, douyin413 ? "X.0m5L" : "X.1ZZe");
+            itemType = type(loader, is417 ? "X.0hNn" : douyin413 ? "X.0m5L" : "X.1ZZe");
             notificationType = type(loader, "com.ss.android.ugc.aweme.sidebar.component.otherbusiness.msg.SideBarNotificationCellComponent");
             noticeRoot = field(notificationType, "s", ViewGroup.class);
-            combinedRegistry = field(combinedComponentType, "x", type(loader, douyin413 ? "X.0m9E" : "X.1ZZS"));
+            combinedRegistry = field(combinedComponentType, "x",
+                    type(loader, is417 ? "X.0hS6" : douyin413 ? "X.0m9E" : "X.1ZZS"));
             readLock = field(registryType, "b", java.util.concurrent.locks.ReentrantReadWriteLock.ReadLock.class);
             entries = field(registryType, "e", android.util.ArrayMap.class);
             module = field(componentType, "q", moduleType);
             view = field(componentType, "n", View.class);
             views = field(componentType, "m", Map.class);
             this.moduleId = moduleId;
-            moduleKind = method(moduleType, "LJIIIZ", String.class);
-            moduleItems = method(moduleType, "LIZJ", List.class);
-            businessType = method(itemType, "LIZLLL", String.class);
+            moduleKind = method(moduleType, is417 ? "KT" : "LJIIIZ", String.class);
+            moduleItems = method(moduleType, is417 ? "getItems" : "LIZJ", List.class);
+            businessType = method(itemType, is417 ? "getBusinessType" : "LIZLLL", String.class);
         }
         String family(Object dto) throws ReflectiveOperationException {
             if (dto == null) return "missing";

@@ -467,6 +467,10 @@ public final class HomeSidebarModuleHookTest {
             grid.setId(0x7f0a1a35);
             assertSame(binding.view(), HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_413));
             assertNull(HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_410));
+            assertNull(HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_417));
+            grid.setId(0x7f0a1a27);
+            assertSame(binding.view(), HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_417));
+            assertNull(HomeSidebarModuleHook.cachedSectionRoot(cell, list, HostAdaptation.PROFILE_413));
             assertSame(cellRoot, cell.getParent());
             assertSame(grid, cellRoot.getParent());
         } finally {

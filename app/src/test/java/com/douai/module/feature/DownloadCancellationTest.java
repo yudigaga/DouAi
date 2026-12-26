@@ -164,8 +164,8 @@ public final class DownloadCancellationTest {
     @Test public void cancellingThirdPartyParserDisconnectsBeforeAnyFileIsCreated() throws Exception {
         DownloadDocumentTreeTest.RecordingDocuments provider = DownloadDocumentTreeTest.register();
         BlockingMediaConnection blocked = new BlockingMediaConnection(true);
-        DownloadTransfer.Connections previous = MediaStoreDownloader.connections;
-        MediaStoreDownloader.connections = uri -> blocked;
+        DownloadTransfer.Connections previous = ThirdPartyGetClient.parserConnections;
+        ThirdPartyGetClient.parserConnections = uri -> blocked;
         java.util.Map<String, Object> values = new java.util.HashMap<>();
         values.put(ThirdPartyDownloadSettings.GET_TEMPLATE, "https://parser.test/?token=private-secret&url={url}");
         values.put(ThirdPartyDownloadSettings.DIRECT, true);
@@ -182,7 +182,7 @@ public final class DownloadCancellationTest {
             await(() -> "cancelled".equals(snapshot(task.id).status));
             assertTrue(blocked.disconnected);
             assertTrue(provider.names.isEmpty());
-        } finally { blocked.disconnect(); MediaStoreDownloader.connections = previous; }
+        } finally { blocked.disconnect(); ThirdPartyGetClient.parserConnections = previous; }
     }
 
     @Test @Config(sdk = 28) public void cancellingSystemDownloadRemovesOnlyTheOwnedDownloadId() throws Exception {

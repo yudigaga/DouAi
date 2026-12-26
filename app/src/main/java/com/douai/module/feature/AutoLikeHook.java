@@ -8,6 +8,7 @@ import android.widget.Toast;
 
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.config.FeatureSettings;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostCandidate;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
@@ -64,7 +65,7 @@ public final class AutoLikeHook implements AutoCloseable {
         Method like = resolveMethod(report, "digg_view_model_like", loader);
         Class<?> viewModelClass = resolveClass(report, "digg_view_model_state", loader);
         String viewModelGetter = com.douai.module.scan.HostResourceProfile.diggViewModelGetter(
-                com.douai.module.scan.HostAdaptation.currentProfile());
+                HostAdaptation.currentProfile());
         Method viewModel = findNoArgMethod(bind.getDeclaringClass(), viewModelGetter);
         Field aweme = viewModelClass.getField("b");
         if (viewModel == null || aweme.getType() == null
@@ -237,8 +238,10 @@ public final class AutoLikeHook implements AutoCloseable {
 
     private boolean isCurrentCard(Object presenter, String boundAwemeId) {
         try {
-            Object diggParams = fieldValue(presenter, "diggParams");
-            Object feedContext = diggParams == null ? null : fieldValue(diggParams, "mFeedContext");
+            // In 41.7 the component parameter wraps the VideoItemParams held by model.
+            Object params = fieldValue(presenter,
+                    HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417 ? "model" : "diggParams");
+            Object feedContext = fieldValue(params, "mFeedContext");
             if (feedContext == null) return false;
             Method currentHolderMethod = findNoArgMethod(feedContext.getClass(), "getCurrentViewHolderP");
             if (currentHolderMethod == null) return false;

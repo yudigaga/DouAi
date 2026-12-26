@@ -17,6 +17,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
+import com.douai.module.scan.HostAdaptation;
 import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -331,11 +332,11 @@ public final class NavigationGlassLayout implements AutoCloseable {
             return saturatedSum(width,edgeSpace,0);
         }
         boolean shortStartMargin=startMargin<startCorner;
-        if(shortStartMargin && (!HomeUiHostContract.is413() || !edgeAnchored(relativeParams(more),rtl,false)
+        if(shortStartMargin && (!HostAdaptation.is413Or417() || !edgeAnchored(relativeParams(more),rtl,false)
                 || scroll.getLayoutDirection()!=strip.getLayoutDirection()))return capacityFallback(scroll,"host_start_corner_overlap");
         int trim=Math.min(Math.max(0,startMargin-startCorner),Math.max(0,endMargin-endCorner));
         if(trim>0 || shortStartMargin) {
-            // 41.3 can publish its uncentered scroll margins before reserving the visible corners.
+            // The host can publish its uncentered scroll margins before reserving the visible corners.
             startMargin=Math.max(startMargin-trim,startCorner);
             endMargin=shortStartMargin?Math.max(endMargin,endCorner):endMargin-trim;
             compactScroll=scroll;

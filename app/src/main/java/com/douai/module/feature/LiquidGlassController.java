@@ -49,7 +49,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     private final Runnable releaseTouch=()->motionInteracting(false);
 
     public static boolean supports(HostAdaptation.Profile profile) {
-        return profile == HostAdaptation.PROFILE_410 || profile == HostAdaptation.PROFILE_413;
+        return profile == HostAdaptation.PROFILE_410 || HostAdaptation.is413Or417(profile);
     }
 
     public LiquidGlassController(Context context,LocalOptions options,Consumer<String> log) {
@@ -538,7 +538,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                     }
                 }
                 boolean follow=!bindings.isEmpty() && !incomplete && profile==null
-                        && root==owner.getWindow().getDecorView() && HostAdaptation.currentProfile()==HostAdaptation.PROFILE_413;
+                        && root==owner.getWindow().getDecorView() && HostAdaptation.is413Or417();
                 boolean trackingChanged=followSelectedFeed!=follow;
                 followSelectedFeed=follow;
                 verifiedFeedSource=selectedFeed!=null && selectedFeed==next;

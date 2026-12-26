@@ -374,6 +374,201 @@ public final class NativeCommentThreadLookupTest {
         assertTrue(lookup.resolve(100, hints("reply"), () -> true).isEmpty());
     }
 
+    @Test public void myRepliesUnderAnotherPersonsRootShareOneReadButKeepTheirOwnParents() throws Exception {
+        CommentNotice one = myChild("mine-a", "root", "300");
+        CommentNotice two = myChild("mine-b", "root", "300");
+        own.pages.add(ownPage(false, 0, one, two));
+        Comment first = incoming("first", "root", "work");
+        first.replyToReplyId = "mine-a";
+        Comment second = incoming("second", "root", "work");
+        second.replyToReplyId = "mine-b";
+        ThreadApi.enqueue("root", threadPage(false, 0, "", first, second));
+        List<NativeCommentThreadLookup.Match> matches = lookup.resolve(100, Arrays.asList(
+                hints("first").get(0), hints("second").get(0)), () -> true);
+        assertEquals(2, matches.size());
+        assertEquals(1, ThreadApi.calls.size());
+        Builder query = ThreadApi.calls.get(0);
+        assertEquals("root", query.LJII);
+        assertEquals("300", query.LJJIII);
+        assertSame(one.level1Comment, query.LJJII);
+        assertSame(query.LJJII, matches.get(0).original);
+        assertSame(query.LJJII, matches.get(1).original);
+        assertSame(one.comment, matches.get(0).parent);
+        assertSame(two.comment, matches.get(1).parent);
+    }
+
+    @Test public void childEvidenceRequiresCrossCheckedRootParentAndIncomingIdentity() throws Exception {
+        for (String conflict : Arrays.asList("missing", "root", "work", "root-child", "author",
+                "other-parent", "no-direct", "other-recipient", "sender", "hidden", "hint-direct")) {
+            CommentNotice mine = myChild("mine", "root", "300");
+            Comment reply = incoming("reply", "root", "work");
+            reply.replyToReplyId = "mine";
+            Comment sparse = incoming("reply", "0", "work");
+            switch (conflict) {
+                case "missing": mine.level1Comment = null; break;
+                case "root": mine.level1Comment.cid = "different"; break;
+                case "work": mine.level1Comment.awemeId = "different"; break;
+                case "root-child": mine.level1Comment.replyId = "other-root"; break;
+                case "author": mine.comment.user = new User("301"); break;
+                case "other-parent": reply.replyToReplyId = "other"; break;
+                case "no-direct": reply.replyToReplyId = ""; break;
+                case "other-recipient": reply.replyToUserId = "301"; break;
+                case "sender": reply.user = new User("201"); break;
+                case "hidden": mine.commentUnvisible = 1; break;
+                case "hint-direct": sparse.replyToReplyId = "someone-else"; break;
+            }
+            own.pages.add(ownPage(false, 0, mine));
+            ThreadApi.fallback = threadPage(false, 0, "", reply);
+            assertTrue(conflict, lookup.resolve(100, Collections.singletonList(
+                    hint("notice", "work", "reply", "200", sparse)), () -> true).isEmpty());
+        }
+    }
+
+    @Test public void noticeRootAndMyChildRequireTheSameThreadAndRealIncomingReference() throws Exception {
+        for (String rootAuthor : Arrays.asList("100", "300")) {
+            setUp();
+            CommentNotice mine = myChild("mine", "root", rootAuthor);
+            Comment top = mine.level1Comment;
+            mine.level1Comment = null;
+            Comment sparse = incoming("reply", "root", "work");
+            sparse.replyToReplyId = "mine";
+            NativeCommentThreadLookup.Hint hint = new NativeCommentThreadLookup.Hint(
+                    "n", "work", "reply", "200", 210, sparse, mine.aweme, top, "mine");
+            own.pages.add(ownPage(false, 0, mine));
+            Comment full = incoming("reply", "root", "work");
+            full.replyToReplyId = "mine";
+            ThreadApi.enqueue("root", threadPage(false, 0, "", full));
+            List<NativeCommentThreadLookup.Match> matches = lookup.resolve(100, Collections.singletonList(hint), () -> true);
+            assertEquals(1, matches.size());
+            assertSame(top, matches.get(0).original);
+            assertSame(mine.comment, matches.get(0).parent);
+            assertEquals(1, own.starts.size());
+        }
+    }
+
+    @Test public void sparseNoticeWithMyRootFindsMyChildFromTheActualThreadAfterRestart() throws Exception {
+        CommentNotice mine = myChild("mine", "root", "100");
+        Comment top = mine.level1Comment;
+        mine.level1Comment = null;
+        NativeCommentThreadLookup.Hint hint = sparseWithRoot("reply", top, "");
+        Comment full = incoming("reply", "root", "work");
+        full.replyToReplyId = "mine";
+        ThreadApi.enqueue("root", threadPage(false, 0, "", full));
+        own.pages.add(ownPage(true, 45, mine));
+        own.pages.add(ownPage(false, 0));
+
+        List<NativeCommentThreadLookup.Match> matches = lookup.resolve(100, List.of(hint), () -> true);
+        assertEquals(1, matches.size());
+        assertSame(hint, matches.get(0).hint);
+        assertSame(top, matches.get(0).original);
+        assertSame(full, matches.get(0).incoming);
+        assertSame(mine.comment, matches.get(0).parent);
+        assertEquals(1, ThreadApi.calls.size());
+        assertEquals(1, own.starts.size());
+    }
+
+    @Test public void sparseFollowUpsShareOneHistoryWindowAndKeepTheirOwnParents() throws Exception {
+        CommentNotice a = myChild("mine-a", "root", "100"), b = myChild("mine-b", "root", "100");
+        Comment first = incoming("first", "root", "work"), second = incoming("second", "root", "work");
+        first.replyToReplyId = "mine-a";
+        second.replyToReplyId = "mine-b";
+        ThreadApi.enqueue("root", threadPage(false, 0, "", first, second));
+        own.pages.add(ownPage(false, 0, a, b));
+        List<NativeCommentThreadLookup.Match> matches = lookup.resolve(100, List.of(
+                sparseWithRoot("first", a.level1Comment, "root"), sparseWithRoot("second", a.level1Comment, "")), () -> true);
+        assertEquals(2, matches.size());
+        assertSame(a.comment, matches.get(0).parent);
+        assertSame(b.comment, matches.get(1).parent);
+        assertEquals(1, own.starts.size());
+        assertEquals(1, ThreadApi.calls.size());
+    }
+
+    @Test public void unrelatedOrMisdirectedThreadItemsDoNotTriggerAHistoryRead() throws Exception {
+        Comment top = original("root", "work");
+        Comment other = incoming("other", "root", "work"), wrongWork = incoming("reply", "root", "elsewhere");
+        Comment wrongSender = incoming("reply", "root", "work"), wrongRecipient = incoming("reply", "root", "work");
+        wrongSender.user = new User("201");
+        wrongRecipient.replyToUserId = "300";
+        for (Comment item : List.of(other, wrongWork, wrongSender, wrongRecipient)) item.replyToReplyId = "mine";
+        ThreadApi.enqueue("root", threadPage(false, 0, "", other, wrongWork, wrongSender, wrongRecipient));
+        assertTrue(lookup.resolve(100, List.of(sparseWithRoot("reply", top, "")), () -> true).isEmpty());
+        assertTrue(own.starts.isEmpty());
+    }
+
+    @Test public void inferredChildMustBeVisibleAndOwnedInTheCurrentHistoryRead() throws Exception {
+        CommentNotice mine = myChild("mine", "root", "100");
+        Comment full = incoming("reply", "root", "work");
+        full.replyToReplyId = "mine";
+        ThreadApi.fallback = threadPage(false, 0, "", full);
+        List<NativeCommentThreadLookup.Hint> notices = List.of(sparseWithRoot("reply", mine.level1Comment, ""));
+        own.pages.add(ownPage(false, 0, mine));
+        assertEquals(1, lookup.resolve(100, notices, () -> true).size());
+        own.pages.add(ownPage(false, 0));
+        assertTrue(lookup.resolve(100, notices, () -> true).isEmpty());
+        for (String conflict : List.of("hidden", "author", "root-author", "work", "thread")) {
+            CommentNotice invalid = myChild("mine", "root", "100");
+            switch (conflict) {
+                case "hidden": invalid.commentUnvisible = 1; break;
+                case "author": invalid.comment.user = new User("300"); break;
+                case "root-author": invalid.level1Comment.user = new User("300"); break;
+                case "work": invalid.aweme.aid = "another"; break;
+                case "thread": invalid.comment.replyId = "other"; break;
+            }
+            own.pages.add(ownPage(false, 0, invalid));
+            assertTrue(conflict, lookup.resolve(100, notices, () -> true).isEmpty());
+        }
+        AtomicBoolean valid = new AtomicBoolean(true);
+        own.duringFetch = () -> valid.set(false);
+        own.pages.add(ownPage(false, 0, mine));
+        assertThrows(CancellationException.class, () -> lookup.resolve(100, notices, valid::get));
+    }
+
+    @Test public void hiddenChildRevokesCachedParentWithoutRevokingItsSiblings() throws Exception {
+        CommentNotice one = myChild("mine-a", "root", "100");
+        CommentNotice two = myChild("mine-b", "root", "100");
+        own.pages.add(ownPage(false, 0, one, two));
+        Comment first = incoming("first", "root", "work");
+        first.replyToReplyId = "mine-a";
+        Comment second = incoming("second", "root", "work");
+        second.replyToReplyId = "mine-b";
+        ThreadApi.fallback = threadPage(false, 0, "", first, second);
+        assertEquals(1, lookup.resolve(100, hints("first"), () -> true).size());
+        CommentNotice hidden = myChild("mine-a", "root", "100");
+        hidden.commentUnvisible = 1;
+        own.pages.add(ownPage(false, 0, hidden));
+        List<NativeCommentThreadLookup.Match> matches = lookup.resolve(100, Arrays.asList(
+                hints("first").get(0), hints("second").get(0)), () -> true);
+        assertEquals(1, matches.size());
+        assertSame(second, matches.get(0).incoming);
+        assertSame(two.comment, matches.get(0).parent);
+    }
+
+    @Test public void parentHintPrioritizesOneOfManyThreadsWithoutProvingTheRecipient() throws Exception {
+        CommentNotice[] candidates = new CommentNotice[15];
+        for (int i = 0; i < candidates.length; i++) candidates[i] = payload(original("root-" + i, "work"));
+        own.pages.add(ownPage(false, 0, candidates));
+        ThreadApi.fallback = threadPage(false, 0, "");
+        Comment reply = incoming("reply", "root-14", "work");
+        reply.replyToReplyId = "other-child";
+        ThreadApi.enqueue("root-14", threadPage(false, 0, "", reply));
+        NativeCommentThreadLookup.Hint hint = new NativeCommentThreadLookup.Hint("n", "work", "reply",
+                "200", 210, incoming("reply", "0", "work"), null, null, "root-14");
+        assertTrue(lookup.resolve(100, Collections.singletonList(hint), () -> true).isEmpty());
+        assertEquals("root-14", ThreadApi.calls.get(0).LJII);
+        assertEquals(8, ThreadApi.calls.size());
+    }
+
+    @Test public void ownAudioIsValidForContextEvenWithoutASerializedTranscript() throws Exception {
+        Comment voice = original("root", "work");
+        voice.text = "";
+        voice.commentAudio = new NativeCommentReplyInboxTest.CommentAudio();
+        own.pages.add(ownPage(false, 0, payload(voice)));
+        ThreadApi.enqueue("root", threadPage(false, 0, "", incoming("reply", "root", "work")));
+        List<NativeCommentThreadLookup.Match> matches = lookup.resolve(100, hints("reply"), () -> true);
+        assertEquals(1, matches.size());
+        assertSame(voice, matches.get(0).parent);
+    }
+
     @Test public void directRootReferenceMayProveTheRecipientWhenTheOptionalRecipientIsAbsent() throws Exception {
         Comment value = incoming("reply", "root", "work");
         value.replyToUserId = null;
@@ -661,6 +856,24 @@ public final class NativeCommentThreadLookupTest {
         assertEquals("native-empty-merge", ThreadApi.calls.get(1).LJIIJ);
     }
 
+    @Test public void transientNetworkReadRetriesOnlyTheFailedOwnPage() throws Exception {
+        own.nextFuture = CompletableFuture.failedFuture(new java.io.IOException("connection reset"));
+        own.pages.add(ownPage(false, 0, payload(original("root", "work"))));
+        ThreadApi.enqueue("root", threadPage(false, 0, "", incoming("reply", "root", "work")));
+        assertEquals(1, lookup.resolve(100, hints("reply"), () -> true).size());
+        assertEquals(Arrays.asList(0L, 0L), own.starts);
+        assertEquals(1, ThreadApi.calls.size());
+    }
+
+    @Test public void secondNetworkFailureDoesNotLoopOrAdvanceTheOwnCursor() throws Exception {
+        own.nextFuture = CompletableFuture.failedFuture(new java.io.IOException("connection reset"));
+        own.duringFetch = () -> own.duringFetch = () ->
+                own.nextFuture = CompletableFuture.failedFuture(new java.io.IOException("still offline"));
+        assertThrows(java.util.concurrent.ExecutionException.class, () -> lookup.resolve(100, hints("reply"), () -> true));
+        assertEquals(Arrays.asList(0L, 0L), own.starts);
+        assertTrue(ThreadApi.calls.isEmpty());
+    }
+
     @Test public void failedOrCancelledOwnFutureCannotBeTreatedAsAnEmptySuccessfulRead() throws Exception {
         own.nextFuture = CompletableFuture.failedFuture(new IllegalStateException("fixture own failure"));
         assertThrows(Exception.class, () -> lookup.resolve(100, hints("reply"), () -> true));
@@ -733,6 +946,12 @@ public final class NativeCommentThreadLookupTest {
         return new NativeCommentThreadLookup.Hint(nid, aid, id, sender, 210, target);
     }
 
+    private static NativeCommentThreadLookup.Hint sparseWithRoot(String id, Comment top, String parent) {
+        Comment sparse = incoming(id, "0", "work");
+        sparse.replyToUserId = null;
+        return new NativeCommentThreadLookup.Hint("n-" + id, "work", id, "200", 210, sparse, new Work(), top, parent);
+    }
+
     private static Comment original(String id, String aid) {
         Comment value = new Comment();
         value.cid = id; value.text = "my original"; value.user = new User("100");
@@ -752,6 +971,14 @@ public final class NativeCommentThreadLookupTest {
         CommentNotice value = new CommentNotice();
         value.comment = original; value.aweme = new Work(); value.aweme.aid = original.awemeId;
         return value;
+    }
+
+    private static CommentNotice myChild(String id, String root, String rootAuthor) {
+        CommentNotice notice = payload(original(id, "work"));
+        notice.comment.replyId = root;
+        notice.level1Comment = original(root, "work");
+        notice.level1Comment.user = new User(rootAuthor);
+        return notice;
     }
 
     private static OwnResponse ownPage(boolean more, long min, CommentNotice... items) {

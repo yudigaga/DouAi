@@ -49,7 +49,11 @@ public final class VoiceCatalogLabels {
             "korean", "韩式", "chinese", "中式", "mandarin_northeastern", "东北普通话",
             "mandarin_shaanxi", "陕西普通话", "mandarin_shanghai", "上海普通话", "mandarin_sichuan", "四川普通话",
             "mandarin_henan", "河南普通话", "mandarin_beijing", "北京普通话", "mandarin_taiwan", "台湾普通话",
-            "cantonese", "粤语", "mandarin_guangdong", "广东普通话", "mandarin_yunnan", "云南普通话"};
+            "cantonese", "粤语", "spanish_spain", "西班牙", "spanish_mexico", "墨西哥", "spanish_argentina", "阿根廷",
+            "spanish_colombia", "哥伦比亚", "spanish_chile", "智利", "spanish_peru", "秘鲁",
+            "french_france", "法国", "french_canada", "加拿大法语", "french_belgium", "比利时法语",
+            "french_switzerland", "瑞士法语", "french_luxembourg", "卢森堡法语", "french_senegal", "塞内加尔法语",
+            "mandarin_guangdong", "广东普通话", "mandarin_yunnan", "云南普通话"};
 
     private VoiceCatalogLabels() { }
 
@@ -111,6 +115,16 @@ public final class VoiceCatalogLabels {
                 part(digest, settings.fishSettings.voiceLicensed);
                 part(digest, settings.fishSettings.voiceSort);
                 parts(digest, settings.fishSettings.voiceTags);
+                // Keep the existing key for catalogs that do not use these optional filters.
+                if ("self".equals(settings.fishSettings.voiceScope)) {
+                    if (!settings.fishSettings.voiceVisibility.isEmpty()) {
+                        part(digest, "visibility");
+                        part(digest, settings.fishSettings.voiceVisibility);
+                    }
+                } else if (!settings.fishSettings.voiceSources.isEmpty()) {
+                    part(digest, "source");
+                    parts(digest, settings.fishSettings.voiceSources);
+                }
             } else if (settings.breeze) {
                 part(digest, SpeechSettings.BREEZE);
                 part(digest, settings.breezeSettings.baseUrl);
@@ -144,7 +158,10 @@ public final class VoiceCatalogLabels {
                 part(digest, settings.voiceNamePath);
             }
             StringBuilder hex = new StringBuilder(64);
-            for (byte value : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", value & 255));
+            for (byte value : digest.digest()) {
+                hex.append(Character.forDigit((value & 255) >>> 4, 16));
+                hex.append(Character.forDigit(value & 15, 16));
+            }
             return hex.toString();
         } catch (Exception ignored) { throw new IllegalStateException("音色目录查询标记无法生成"); }
     }

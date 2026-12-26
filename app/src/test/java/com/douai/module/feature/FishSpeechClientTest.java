@@ -76,6 +76,7 @@ public final class FishSpeechClientTest {
             server.enqueue(audio("default")); FishSpeechClient.synthesize(request, "正文", settings(values(server)));
             RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS); assertNotNull(sent);
             assertEquals("s2.1-pro", sent.getHeader("model")); JSONObject body = new JSONObject(sent.getBody().readUtf8());
+            assertEquals("balanced", body.getString("latency"));
             assertEquals(14, body.length()); assertEquals("mp3", body.getString("format")); assertEquals(128, body.getInt("mp3_bitrate"));
             assertEquals(0, body.getJSONObject("prosody").getDouble("volume"), 0);
             assertTrue(body.getJSONObject("prosody").getBoolean("normalize_loudness"));
@@ -206,7 +207,7 @@ public final class FishSpeechClientTest {
             assertEquals("/model", first.getRequestUrl().encodedPath()); assertEquals("false", second.getRequestUrl().queryParameter("self"));
             assertEquals("标题 &?/测试", second.getRequestUrl().queryParameter("title"));
             assertEquals("2", second.getRequestUrl().queryParameter("page_number")); assertEquals("20", second.getRequestUrl().queryParameter("page_size"));
-            assertEquals("zh", second.getRequestUrl().queryParameter("language"));
+            assertNull(second.getRequestUrl().queryParameter("language"));
             assertEquals("Bearer private-fish-key", second.getHeader("Authorization")); assertNull(second.getHeader("model"));
         }
     }
@@ -214,9 +215,12 @@ public final class FishSpeechClientTest {
     @Test public void exactTotalCanFinishWithoutHasMoreAndAnEmptyOwnedLibraryIsNormal() throws Exception {
         try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
             Map<String,Object> own=values(server);own.put(FishSpeechSettings.VOICE_SCOPE,"self");
-            server.enqueue(voices(2, null, "first", "一")); server.enqueue(voices(2, null, "second", "二"));
-            assertEquals(2, FishSpeechClient.fetchVoices(request, settings(own)).size());
-            assertEquals("true", server.takeRequest(2, TimeUnit.SECONDS).getRequestUrl().queryParameter("self")); server.takeRequest(2, TimeUnit.SECONDS);
+            server.enqueue(voices(3, null, "first", "一")); server.enqueue(voices(3, null, "second", "二"));
+            server.enqueue(voices(3, null, "third", "三"));
+            assertEquals(3, FishSpeechClient.fetchVoices(request, settings(own)).size());
+            assertEquals("true", server.takeRequest(2, TimeUnit.SECONDS).getRequestUrl().queryParameter("self"));
+            server.takeRequest(2, TimeUnit.SECONDS);
+            assertEquals("3", server.takeRequest(2, TimeUnit.SECONDS).getRequestUrl().queryParameter("page_number"));
             server.enqueue(new MockResponse().setBody("{\"total\":0,\"items\":[],\"has_more\":null}"));
             assertTrue(FishSpeechClient.fetchVoices(request, settings(own)).isEmpty());
         }
@@ -250,6 +254,41 @@ public final class FishSpeechClientTest {
             server.enqueue(voices(2, true, "same", "一")); server.enqueue(voices(2, false, "same", "一"));
             Exception failure = assertThrows(Exception.class, () -> FishSpeechClient.fetchVoices(request, settings(values(server))));
             assertTrue(failure.getMessage().contains("未前进")); assertEquals(2, server.getRequestCount());
+        }
+    }
+
+    @Test public void s3FreeAndOneSelectedSpeakerUseTheExactHeaderAndSingleId() throws Exception {
+        try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
+            Map<String,Object> values = values(server);
+            values.put(FishSpeechSettings.ENGINE, "s3-pro-free");
+            values.put(FishSpeechSettings.VOICE_MODE, "multi");
+            values.put(FishSpeechSettings.REFERENCE_IDS, "[\"voice-a\"]");
+            values.put(FishSpeechSettings.PRONUNCIATION_DICTIONARY,
+                    "[{\"items\":[{\"key\":\"APP\",\"value\":\"应用程序\",\"type\":\"alias\"}]}]");
+            values.put(FishSpeechSettings.VOICE_SOURCE, "[\"normal\"]");
+            values.put(FishSpeechSettings.VOICE_VISIBILITY, "private");
+            server.enqueue(audio("fixture"));
+            FishSpeechClient.synthesize(request, "打开 APP", settings(values));
+            RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
+            assertEquals("s3-pro-free", sent.getHeader("model"));
+            JSONObject body = new JSONObject(sent.getBody().readUtf8());
+            assertEquals("voice-a", body.get("reference_id"));
+            assertEquals("alias", body.getJSONArray("pronunciation_dictionary").getJSONObject(0)
+                    .getJSONArray("items").getJSONObject(0).getString("type"));
+            assertFalse(body.getJSONObject("prosody").has("normalize_loudness"));
+            assertFalse(body.has("source")); assertFalse(body.has("visibility"));
+        }
+    }
+
+    @Test public void catalogRateLimitReportsRetryAfterWithoutDisclosingTheResponse() throws Exception {
+        try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
+            server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "17").setBody("private-reason"));
+            Exception failure = assertThrows(java.io.IOException.class,
+                    () -> FishSpeechClient.fetchVoicePage(request, settings(values(server)), 1));
+            assertTrue(failure.getMessage().contains("HTTP 429"));
+            assertTrue(failure.getMessage().contains("17 秒"));
+            assertFalse(failure.getMessage().contains("private-"));
+            assertEquals(1, server.getRequestCount());
         }
     }
 
@@ -359,17 +398,19 @@ public final class FishSpeechClientTest {
         }
     }
 
-    @Test public void aValidWindowLimitedPublicPageStillProvidesSelectableReadyVoices() throws Exception {
+    @Test public void windowLimitedCatalogContinuesUntilHasMoreIsFalse() throws Exception {
         try(MockWebServer server=new MockWebServer();SpeechHttpClient.Request request=new SpeechHttpClient.Request()) {
             JSONObject response=new JSONObject().put("total",100000).put("total_is_exact",false)
                     .put("window_limited",true).put("has_more",true).put("max_offset",1000)
                     .put("accessible_upper_bound",1000).put("items",new JSONArray().put(new JSONObject()
                             .put("_id","public-ready").put("title","现成公开音色").put("type","tts").put("state","trained")));
             server.enqueue(new MockResponse().setBody(response.toString()));
+            server.enqueue(voices(1000, false, "second", "第二页"));
             Map<String,Object> values=values(server);values.put(FishSpeechSettings.VOICE_SCOPE,"public");
             List<VoiceCatalog.Entry> voices=FishSpeechClient.fetchVoices(request,settings(values));
-            assertEquals(1,voices.size());assertEquals("public-ready",voices.get(0).id);
-            assertEquals(1,server.getRequestCount());
+            assertEquals(2,voices.size());assertEquals("public-ready",voices.get(0).id);
+            assertEquals("second", voices.get(1).id);
+            assertEquals(2,server.getRequestCount());
         }
     }
 
@@ -435,6 +476,7 @@ public final class FishSpeechClientTest {
     @Test public void smallerCatalogPagesKeepFishLanguageAndRepeatedTagFiltersAcrossNavigation() throws Exception {
         try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
             Map<String, Object> values = values(server);
+            values.put(FishSpeechSettings.VOICE_LANGUAGE, "zh");
             values.put(FishSpeechSettings.VOICE_TAGS, "[\"温柔 &?/\",\"narration\"]");
             server.enqueue(voices(2, true, "one", "第一")); server.enqueue(voices(2, false, "two", "第二"));
             FishSpeechClient.fetchVoicePage(request, settings(values), 1);
@@ -451,15 +493,36 @@ public final class FishSpeechClientTest {
         }
     }
 
-    @Test public void unfilteredCatalogCallsAreRejectedBeforeHttpEvenThroughTheLegacyEntryPoint() throws Exception {
+    @Test public void anonymousUnfilteredBrowsingUsesBothCatalogEntryPoints() throws Exception {
         try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
-            Map<String, Object> values = values(server); values.put(FishSpeechSettings.VOICE_LANGUAGE, "");
-            FishSpeechSettings unfiltered = settings(values);
-            assertTrue(assertThrows(IllegalArgumentException.class,
-                    () -> FishSpeechClient.fetchVoicePage(request, unfiltered, 1)).getMessage().contains("先设置"));
-            assertTrue(assertThrows(IllegalArgumentException.class,
-                    () -> FishSpeechClient.fetchVoices(request, unfiltered)).getMessage().contains("先设置"));
-            assertEquals(0, server.getRequestCount());
+            FishSpeechSettings unfiltered = settings(Map.of(FishSpeechSettings.BASE_URL, server.url("/").toString()));
+            server.enqueue(voices(1, false, "one", "现成音色"));
+            server.enqueue(voices(1, false, "two", "现成音色"));
+            assertEquals("one", FishSpeechClient.fetchVoicePage(request, unfiltered, 1).entries.get(0).id);
+            assertEquals("two", FishSpeechClient.fetchVoices(request, unfiltered).get(0).id);
+            for (int i = 0; i < 2; i++) {
+                RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
+                assertNull(sent.getHeader("Authorization"));
+                assertEquals(java.util.Set.of("page_size", "self", "sort_by", "page_number"), sent.getRequestUrl().queryParameterNames());
+            }
+        }
+    }
+
+    @Test public void missingHasMoreUsesThePageWindowRatherThanAnInexactTotal() throws Exception {
+        try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
+            JSONArray items = new JSONArray();
+            for (int i = 0; i < 20; i++) items.put(new JSONObject().put("_id", "voice-" + i).put("type", "tts").put("state", "trained"));
+            JSONObject body = new JSONObject().put("items", items).put("total", 0).put("total_is_exact", false)
+                    .put("max_offset", 25).put("accessible_upper_bound", 40).put("has_more", JSONObject.NULL);
+            server.enqueue(new MockResponse().setBody(body.toString()));
+            server.enqueue(new MockResponse().setBody(body.toString()));
+            server.enqueue(new MockResponse().setBody(body.put("max_offset", JSONObject.NULL).toString()));
+            FishSpeechSettings query = settings(values(server));
+            FishSpeechClient.VoicePage first = FishSpeechClient.fetchVoicePage(request, query, 1);
+            assertTrue(first.hasMore); assertTrue(first.moreKnown);
+            FishSpeechClient.VoicePage last = FishSpeechClient.fetchVoicePage(request, query, 2);
+            assertFalse(last.hasMore); assertTrue(last.moreKnown);
+            assertFalse(FishSpeechClient.fetchVoicePage(request, query, 2).hasMore);
         }
     }
 
@@ -515,6 +578,8 @@ public final class FishSpeechClientTest {
             values.put(FishSpeechSettings.VOICE_TAGS, "[\"温柔 &?/\",\"narration\"]");
             values.put(FishSpeechSettings.VOICE_SEARCH, "Title ?&/"); values.put(FishSpeechSettings.VOICE_AUTHOR_ID, "creator ?&/");
             values.put(FishSpeechSettings.VOICE_LICENSED, "true"); values.put(FishSpeechSettings.VOICE_SORT, "task_count");
+            values.put(FishSpeechSettings.VOICE_SOURCE, "[\"licensed\",\"pvc\"]");
+            values.put(FishSpeechSettings.VOICE_VISIBILITY, "private");
             server.enqueue(voices(2, true, "one", "第一")); server.enqueue(voices(2, false, "two", "第二"));
             FishSpeechClient.fetchVoicePage(request, settings(values), 1); FishSpeechClient.fetchVoicePage(request, settings(values), 2);
             for (int page = 1; page <= 2; page++) {
@@ -526,20 +591,43 @@ public final class FishSpeechClientTest {
                 assertEquals("creator ?&/", sent.getRequestUrl().queryParameter("author_id"));
                 assertEquals("Title ?&/", sent.getRequestUrl().queryParameter("title"));
                 assertEquals("true", sent.getRequestUrl().queryParameter("licensed")); assertEquals("task_count", sent.getRequestUrl().queryParameter("sort_by"));
+                assertEquals(List.of("licensed", "pvc"), sent.getRequestUrl().queryParameterValues("source"));
+                assertNull(sent.getRequestUrl().queryParameter("visibility"));
                 assertEquals(Integer.toString(page), sent.getRequestUrl().queryParameter("page_number"));
                 assertNull(sent.getRequestUrl().queryParameter("tags")); assertNull(sent.getRequestUrl().queryParameter("primary_category_code"));
             }
         }
     }
 
-    @Test public void fishSortAndFalseLicensedCannotBypassFilteringButTitleLanguageAuthorAndTrueLicensedCanNarrow() throws Exception {
+    @Test public void workspaceRequestsUseVisibilityAndOmitPublicOnlyFilters() throws Exception {
+        try (MockWebServer server = new MockWebServer(); SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
+            Map<String, Object> query = values(server);
+            query.put(FishSpeechSettings.VOICE_SCOPE, "self");
+            query.put(FishSpeechSettings.VOICE_VISIBILITY, "unlist");
+            query.put(FishSpeechSettings.VOICE_SOURCE, "[\"pvc\"]");
+            query.put(FishSpeechSettings.VOICE_AUTHOR_ID, "someone");
+            query.put(FishSpeechSettings.VOICE_LICENSED, "true");
+            server.enqueue(voices(1, false, "own", "工作区"));
+            FishSpeechClient.fetchVoicePage(request, settings(query), 1);
+            RecordedRequest sent = server.takeRequest(2, TimeUnit.SECONDS);
+            assertEquals("true", sent.getRequestUrl().queryParameter("self"));
+            assertEquals("unlist", sent.getRequestUrl().queryParameter("visibility"));
+            assertNull(sent.getRequestUrl().queryParameter("source"));
+            assertNull(sent.getRequestUrl().queryParameter("author_id"));
+            assertNull(sent.getRequestUrl().queryParameter("licensed"));
+            assertEquals("Bearer private-fish-key", sent.getHeader("Authorization"));
+        }
+    }
+
+    @Test public void publicCatalogAllowsSortAloneAndOptionalFilters() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             Map<String, Object> base = values(server); base.put(FishSpeechSettings.VOICE_LANGUAGE, "[]");
             base.put(FishSpeechSettings.VOICE_SORT, "created_at"); base.put(FishSpeechSettings.VOICE_LICENSED, "false");
             try (SpeechHttpClient.Request request = new SpeechHttpClient.Request()) {
-                assertThrows(IllegalArgumentException.class, () -> FishSpeechClient.fetchVoicePage(request, settings(base), 1));
+                server.enqueue(voices(1, false, "recent", "最新"));
+                assertEquals(1, FishSpeechClient.fetchVoicePage(request, settings(base), 1).entries.size());
             }
-            assertEquals(0, server.getRequestCount());
+            assertEquals(1, server.getRequestCount());
             for (Map.Entry<String, String> filter : Map.of(FishSpeechSettings.VOICE_TITLE_LANGUAGE, "[\"zh\",\"en\"]",
                     FishSpeechSettings.VOICE_AUTHOR_ID, "creator", FishSpeechSettings.VOICE_LICENSED, "true").entrySet()) {
                 Map<String, Object> values = new HashMap<>(base); values.put(filter.getKey(), filter.getValue());
@@ -548,7 +636,7 @@ public final class FishSpeechClientTest {
                     assertEquals(1, FishSpeechClient.fetchVoicePage(request, settings(values), 1).entries.size());
                 }
             }
-            assertEquals(3, server.getRequestCount());
+            assertEquals(4, server.getRequestCount());
         }
     }
 

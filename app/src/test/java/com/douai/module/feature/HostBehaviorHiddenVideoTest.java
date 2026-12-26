@@ -120,6 +120,51 @@ public final class HostBehaviorHiddenVideoTest {
         }
     }
 
+    public static final class ListTask {
+        public final int $t;
+        ListTask(int branch) { $t = branch; }
+        public Object invoke() { return this; }
+    }
+
+    @Test public void host417BlocksOnlyTheVerifiedTaskBranchesAndAllowsReordering() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        Harness harness = new Harness();
+        Method base = BasePanel.class.getMethod("deleteAweme", int.class, Object.class);
+        Method full = FullPanel.class.getMethod("deleteAweme", int.class, Object.class);
+        Method list = ListTask.class.getMethod("invoke");
+        Map<String, Method> targets = hiddenMethods(base, full, legacy);
+        targets.put("adv_ui_hidden_list_recall_task", list);
+        var contract = HostBehaviorHooks.HiddenSafetyTaskContract.resolve(
+                "Lkotlin/jvm/internal/ALambdaS28S1500000_9;", "LX/0I1t;");
+        try (HostBehaviorHooks hooks = HostBehaviorHooks.installWithHiddenTaskContract(harness.framework,
+                report(targets, legacy), getClass().getClassLoader(), null,
+                new LocalOptions(Map.of("prevent_skip_hidden", true)), ignored -> { }, contract)) {
+            assertTrue(hooks.supports("prevent_skip_hidden"));
+            assertEquals(3, harness.interceptors.size());
+            for (int branch = 0; branch < 3; branch++) {
+                ListTask task = new ListTask(branch);
+                assertSame(task, harness.invoke(list, task));
+            }
+            assertSame(Unit.INSTANCE, harness.invoke(list, new ListTask(3)));
+            for (int branch = 0; branch < 2; branch++) {
+                assertSame(Unit.INSTANCE, harness.invoke(targets.get("adv_ui_hidden_recall_task"),
+                        new CurrentSafetyTask(null, "work", branch)));
+            }
+            assertSame(Unit.INSTANCE, harness.invoke(targets.get("adv_ui_hidden_background_task"),
+                    legacy ? new LegacyBackgroundSafetyTask(null, "work") : new BackgroundSafetyTask(null, "work")));
+            FullPanel panel = new FullPanel();
+            harness.invoke(full, panel, 0, new Object());
+            assertEquals(1, panel.baseDeletes);
+            assertEquals(1, panel.fullDeletes);
+            hooks.setOptions(new LocalOptions(Collections.emptyMap()));
+            ListTask original = new ListTask(3);
+            assertSame(original, harness.invoke(list, original));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
+    }
+
     public static class BasePanel {
         int baseDeletes;
 
