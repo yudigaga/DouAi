@@ -56,6 +56,13 @@ public final class AnalyticsSnapshot {
                 List.of(), List.of(), List.of(), new long[24], List.of());
     }
 
+    public AnalyticsSnapshot focused(String prompt) {
+        PortraitSnapshot selected = portrait.focused(prompt);
+        if (selected == portrait) return this;
+        return new AnalyticsSnapshot(totalViews, totalFeatureUses, uniqueWorks, advertisementViews, activeDays,
+                currentStreak, firstSeen, trend, types, authors, topics, features, hours, recent, selected);
+    }
+
     private static <T> List<T> immutable(List<T> values) {
         return Collections.unmodifiableList(new ArrayList<>(values));
     }

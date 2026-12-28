@@ -22,6 +22,7 @@ import okio.BufferedSink;
 
 /** Runs in the module. A zero-length frame, never a broken IPC stream, marks a complete response. */
 final class ProviderHttp {
+    static final int MAX_REPORT_SECONDS = 600;
     static final String[] RESPONSE_HEADERS = {"Content-Type", "Content-Length", "Retry-After", "MCP-Session-Id"};
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
             .followRedirects(false)
@@ -30,6 +31,11 @@ final class ProviderHttp {
             .build();
     private volatile Call call;
     private volatile boolean cancelled;
+    private final int maxReadMillis;
+
+    ProviderHttp(boolean report) {
+        maxReadMillis = report ? MAX_REPORT_SECONDS * 1000 : 120_000;
+    }
 
     void cancel() {
         cancelled = true;
@@ -70,7 +76,7 @@ final class ProviderHttp {
         int count = in.readInt();
         if (!url.username().isEmpty() || !url.password().isEmpty()
                 || !(method.equals("GET") || method.equals("POST") || method.equals("DELETE"))
-                || connect <= 0 || connect > 120000 || read <= 0 || read > 120000
+                || connect <= 0 || connect > 120000 || read <= 0 || read > maxReadMillis
                 || count < 0 || count > 128) throw new IOException();
         Request.Builder request = new Request.Builder().url(url);
         for (int i = 0; i < count; i++) {
@@ -81,7 +87,7 @@ final class ProviderHttp {
         request.method(method, length < 0 ? null : upload(in, length));
         call = CLIENT.newBuilder()
                 .connectTimeout(connect, TimeUnit.MILLISECONDS)
-                .writeTimeout(read, TimeUnit.MILLISECONDS)
+                .writeTimeout(Math.min(read, 120_000), TimeUnit.MILLISECONDS)
                 .readTimeout(read, TimeUnit.MILLISECONDS)
                 .build().newCall(request.build());
         if (cancelled) throw new IOException();

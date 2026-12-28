@@ -51,6 +51,14 @@ public final class ReportImageExportTest {
         assertTrue(failure.getMessage().contains("PDF")); assertEquals(0, output.size());
     }
 
+    @Test public void pdfExceedingThePageLimitFailsBeforeOpeningAFile() {
+        var provider = provider(context);
+        IllegalArgumentException error = assertThrows(ReportImageExport.PageLimitException.class,
+                () -> bands(context, 320, 1080));
+        assertTrue(error.getMessage().contains("PDF"));
+        assertEquals(0, provider.inserts);
+    }
+
     @Test public void failedPngStreamCanBeRetriedAndCancellationWritesNothing() throws Exception {
         ReportImageExport.Document document = bands(context, 8, 360);
         assertThrows(IOException.class, () -> document.write(ReportImageExport.Format.LONG_PNG, new java.io.OutputStream() {
@@ -133,10 +141,11 @@ public final class ReportImageExportTest {
         int opens, failOpenAt; volatile boolean deletedOnMain;
         boolean failMainTypeQuery, allPagesWrittenBeforePublish = true;
         Runnable onUpdate;
-        Uri lastCollection; String lastMime, lastRelativePath;
+        Uri lastCollection; String lastMime, lastRelativePath, lastDisplayName;
         @Override public boolean onCreate() { return true; }
         @Override public synchronized Uri insert(Uri collection, ContentValues values) {
             lastMime = values.getAsString(MediaStore.MediaColumns.MIME_TYPE);
+            lastDisplayName = values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME);
             assertTrue("image/png".equals(lastMime) || "application/pdf".equals(lastMime));
             lastRelativePath = values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH);
             assertEquals("application/pdf".equals(lastMime) ? "Download/DouAi" : "Pictures/DouAi", lastRelativePath);

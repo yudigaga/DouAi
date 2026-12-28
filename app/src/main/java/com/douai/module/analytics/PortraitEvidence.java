@@ -12,6 +12,11 @@ public final class PortraitEvidence {
     public final List<ActionRate> actionRates;
     public final Decomposition decomposition;
     public final List<Observation> observations;
+    public final List<Observation> candidates;
+    public final List<String> trendDetails,weekly,monthly;
+    public final BrowsingBehavior behavior;
+    public final InteractionSnapshot interactions;
+    public final RhythmEvidence rhythm;
     public final List<String> coverage;
     public final List<StageCount> flowStages;
     public final List<FlowPath> flowPaths;
@@ -28,12 +33,31 @@ public final class PortraitEvidence {
         this(startDate,endDate,browseDays,topics,actionRates,decomposition,observations,coverage,flowStages,flowPaths,familiarity,detailStartDate,detailEndDate,false);
     }
     PortraitEvidence(String startDate,String endDate,int browseDays,List<Topic> topics,List<ActionRate> actionRates,Decomposition decomposition,List<Observation> observations,List<String> coverage,List<StageCount> flowStages,List<FlowPath> flowPaths,List<Familiarity> familiarity,String detailStartDate,String detailEndDate,boolean hasLegacyAiStages){
+        this(startDate,endDate,browseDays,topics,actionRates,decomposition,observations,coverage,flowStages,
+                flowPaths,familiarity,detailStartDate,detailEndDate,hasLegacyAiStages,observations,List.of(),
+                BrowsingBehavior.empty(),List.of(),List.of(),InteractionSnapshot.empty(),RhythmEvidence.empty());
+    }
+    PortraitEvidence(String startDate,String endDate,int browseDays,List<Topic> topics,List<ActionRate> actionRates,
+            Decomposition decomposition,List<Observation> observations,List<String> coverage,List<StageCount> flowStages,
+            List<FlowPath> flowPaths,List<Familiarity> familiarity,String detailStartDate,String detailEndDate,
+            boolean hasLegacyAiStages,List<Observation> candidates,List<String> trendDetails,BrowsingBehavior behavior,
+            List<String> weekly,List<String> monthly,InteractionSnapshot interactions,RhythmEvidence rhythm) {
+        this.interactions=interactions;this.rhythm=rhythm;
+        this.weekly=List.copyOf(weekly);this.monthly=List.copyOf(monthly);
+        this.candidates=List.copyOf(candidates);this.trendDetails=List.copyOf(trendDetails);this.behavior=behavior;
         this.hasLegacyAiStages=hasLegacyAiStages;
         this.detailStartDate=detailStartDate;this.detailEndDate=detailEndDate;
         this.flowStages=List.copyOf(flowStages);this.flowPaths=List.copyOf(flowPaths);this.familiarity=List.copyOf(familiarity);
         this.startDate=startDate;this.endDate=endDate;this.browseDays=browseDays;this.topics=List.copyOf(topics);
         this.actionRates=List.copyOf(actionRates);this.decomposition=decomposition;
         this.observations=List.copyOf(observations);this.coverage=List.copyOf(coverage);
+    }
+    public PortraitEvidence focused(String prompt) {
+        List<Observation> selected=PortraitMetrics.highlights(candidates,prompt);
+        if(selected.equals(observations))return this;
+        return new PortraitEvidence(startDate,endDate,browseDays,topics,actionRates,decomposition,selected,
+                coverage,flowStages,flowPaths,familiarity,detailStartDate,detailEndDate,hasLegacyAiStages,
+                candidates,trendDetails,behavior,weekly,monthly,interactions,rhythm);
     }
     public boolean hasStories(){return browseDays>0||!topics.isEmpty()||!actionRates.isEmpty()||!observations.isEmpty()||!flowStages.isEmpty()||!flowPaths.isEmpty()||!familiarity.isEmpty();}
     public static PortraitEvidence empty(String start,String end){return new PortraitEvidence(start,end,0,List.of(),List.of(),Decomposition.empty("尚无可比明细"),List.of(),List.of("尚无可用记录"));}
@@ -74,8 +98,12 @@ public final class PortraitEvidence {
             this.excluded=excluded;this.eligible=eligible;this.coverage=List.copyOf(coverage);this.exclusions=exclusions;
         }
     }    public static final class TopicDay {
-        public final String date; public final long count; public final Long views; public final Double share;
-        public TopicDay(String date,long count,Long views){this.date=date;this.count=count;this.views=views;share=views==null||views<=0?null:(double)count/views;}
+        public final String date; public final long count; public final Long views,occurrences; public final Double share;
+        public TopicDay(String date,long count,Long occurrences){this(date,count,occurrences,occurrences);}
+        TopicDay(String date,long count,Long views,Long occurrences){
+            this.date=date;this.count=count;this.views=views;this.occurrences=occurrences;
+            share=occurrences==null||occurrences<=0?null:(double)count/occurrences;
+        }
     }
     public static final class Topic {
         public final String id,label; public final long total; public final int appearanceDays,browseDays;
@@ -86,8 +114,8 @@ public final class PortraitEvidence {
         public final long numerator,denominator,uniqueWorks; public final int sampleDays; public final Double rate;
         public Group(long n,long total,long works,int days){numerator=n;denominator=total;uniqueWorks=works;sampleDays=days;rate=total==0?null:(double)n/total;}
     }
-    /** OBSERVED is evidence of this manual action and stage somewhere in the window. Completeness is unknown. */
-    public enum ActionCoverage { UNKNOWN, OBSERVED }
+    /** Known gaps allow retained counts only. A measured zero needs action-specific coverage. */
+    public enum ActionCoverage { UNKNOWN, PARTIAL, OBSERVED }
     public static final class ActionRate {
         public final String id,topic,action,label,startDate,endDate; public final Group withTopic,withoutTopic;
         public final Double differencePoints; public final boolean eligible; public final List<String> coverage;
@@ -101,7 +129,7 @@ public final class PortraitEvidence {
             this.startDate=startDate;this.endDate=endDate;this.id=id;this.topic=topic;this.action=action;this.label=label;
             this.withTopic=withTopic;this.withoutTopic=withoutTopic;this.actionCoverage=actionCoverage;
             this.eligible=eligible && actionCoverage==ActionCoverage.OBSERVED;this.coverage=List.copyOf(coverage);
-            differencePoints=actionCoverage==ActionCoverage.UNKNOWN||withTopic.rate==null||withoutTopic.rate==null?null:100*(withTopic.rate-withoutTopic.rate);
+            differencePoints=actionCoverage!=ActionCoverage.OBSERVED||withTopic.rate==null||withoutTopic.rate==null?null:100*(withTopic.rate-withoutTopic.rate);
         }
     }
     public static final class Term {

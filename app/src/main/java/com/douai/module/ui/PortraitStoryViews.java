@@ -49,56 +49,87 @@ final class PortraitStoryViews {
         PortraitStoryViews story=new PortraitStoryViews(c,data,host,true);story.overview();story.chapters();
     }
     void chapters(){
-        content(host.section("遇见了什么"));actions(host.section("什么让我动手"));changes(host.section("与上期相比"));
+        content(host.section("遇见了什么"));
+        rhythmDetails(host.section("浏览节奏"));
+        actions(host.section("什么让我动手"));
+        changes(host.section("与上期相比"));
     }
     void overview(){
-        LinearLayout section=host.section("这段时间的发现");
+        LinearLayout section=host.section("story","这段时间的发现");
         LinearLayout cover=column(section);cover.setPadding(dp(18),dp(15),dp(18),dp(17));
         cover.setTag("report.keepTogether");ModuleTheme.preserveColors(cover);
         int fg=paper?NAVY:CREAM,accent=paper?orange:CORAL,soft=paper?muted:0xFFD1D9E4,grid=paper?0xFFC4BDB2:0xFF536476;
-        cover.setBackgroundColor(paper?PARCHMENT:NAVY);
-        TextView mast=text(cover,"个人内容年志",16,true,fg);mast.setLetterSpacing(.12f);
-        text(cover,range(data.startDate,data.endDate)+"   /   "+data.browseDays+" 个浏览日",13,false,soft);
-        rule(cover,grid,9,10);
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(dp(18));bg.setColor(paper?PARCHMENT:NAVY);cover.setBackground(bg);
         Observation first=data.observations.isEmpty()?null:data.observations.get(0);
         Topic a=first==null?null:findTopic(first.parentMetricId), b=a==null?null:findTopic(first.secondaryMetricId);
+        if(first!=null){
+            text(cover,range(first.startDate,first.endDate),13,false,soft);
+            rule(cover,grid,8,8);
+        }
         if(a!=null){
             SpannableStringBuilder title=new SpannableStringBuilder();
             int firstInk=topicColors.color(a.label,!paper),secondInk=b==null?firstInk:topicColors.color(b.label,!paper);
-            seriesTitle(title,a,b==null?"":"●  ",firstInk,fg);
-            if(b!=null){title.append('\n');seriesTitle(title,b,"○  ",secondInk,soft);}
+            seriesTitle(title,a,topicColors.marker(a.label)+"  ",firstInk,fg);
+            if(b!=null){title.append('\n');seriesTitle(title,b,topicColors.marker(b.label)+"  ",secondInk,soft);}
             TextView headline=text(cover,title,29,true,fg);
             headline.setTag("analytics.story.headline");headline.setLineSpacing(dp(2),1.02f);
             if(hasCounts(a) || hasCounts(b)){
                 text(cover,hasGaps(a) || hasGaps(b)?"逐日出现次数 · 缺记录处留空":"逐日出现次数",13,true,soft);
-                addSeries(cover,a,b,false,firstInk,secondInk,grid,soft,137);
+                addSeries(cover,a,b,false,firstInk,secondInk,grid,soft,paper?88:106);
             }
             if(b!=null && (!a.daily.isEmpty() || !b.daily.isEmpty())){
                 String equal=a.total==b.total?"出现次数相同，":"";
                 text(cover,equal+"出现天数相差 "+Math.abs(a.appearanceDays-b.appearanceDays)+" 天。",15,true,fg);
             }
         }else{
-            TextView headline=text(cover,first!=null?first.title:data.browseDays>0?"记录里的 "+data.browseDays+" 个浏览日":"还没有可读的浏览记录",28,true,fg);
+            boolean measured=!data.interactions.startDate.isEmpty();
+            String fallback=measured?data.interactions.manualVisits+" 个手动互动片段"
+                    :!data.topics.isEmpty()?data.topics.get(0).label+" · "+data.topics.get(0).total+" 次出现"
+                    :data.browseDays>0?"已有 "+data.browseDays+" 天浏览记录":"还没有可读的浏览记录";
+            TextView headline=text(cover,first!=null?first.title:fallback,22,true,fg);
             headline.setTag("analytics.story.headline");
             if(first!=null){
                 if(!metricCover(cover,first,accent,fg,soft))text(cover,first.body,15,false,soft);
             }
-            else text(cover,data.browseDays>0?"本期尚无可比较的话题。":"有记录的日期将在这里呈现。",15,false,soft);
+            else text(cover,measured?range(data.interactions.startDate,data.interactions.endDate)
+                    +" · 多次操作按片段去重":data.browseDays>0?"仅展示本期记录，样本不足以比较。":"有记录的日期将在这里呈现。",13,false,soft);
+        }
+        for(int i=0;i<data.observations.size();i++){
+            Observation fact=data.observations.get(i);
+            if(i>0){
+                rule(section,rule,12,8);
+                text(section,fact.title,16,true,ink).setTag("report.keepWithNext");
+                if(paper)text(section,fact.body,13,false,ink);
+            }
+            if (!paper) {
+                TextView explanation = text(section, "", 14, false, ink);
+                explanation.setTag("analytics.story.explanation." + i);
+                explanation.setTextIsSelectable(true);
+                explanation.setVisibility(View.GONE);
+            }
+            StringBuilder basis=new StringBuilder(range(fact.startDate,fact.endDate));
+            if(!fact.comparison.isEmpty())basis.append(" · ").append(fact.comparison);
+            if(fact.sampleWorks!=null)basis.append("\n该组去重作品 ").append(fact.sampleWorks).append(" 个");
+            if(i==0&&a!=null&&b==null)basis.append("\n").append(fact.body);
+            for(String limit:fact.coverage)basis.append("\n").append(limit);
+            LinearLayout expanded=paper?section:column(section);
+            TextView detail=text(expanded,basis,13,false,muted);
+            detail.setTag("analytics.story.basis."+i);
+            if(!paper){
+                if(i>0)detail.setText(android.text.TextUtils.concat(fact.body,"\n",basis));
+                disclosure(section,expanded,"查看依据","analytics.story.toggle."+i);
+                host.question(expanded,fact.title,i==0&&a!=null&&b==null?basis.toString():fact.body+"\n"+basis);
+            }
         }
         if(!paper){
             TextView detail=coverage(section);
-            toggle(section,detail,"查看依据与覆盖范围","收起依据与覆盖范围");
+            disclosure(section,detail,"统计依据与覆盖范围","analytics.story.coverage.toggle");
         }
         host.analysis(section,"portrait");
     }
-    private TextView coverage(LinearLayout section){
+    TextView coverage(LinearLayout section){
         StringBuilder evidence=new StringBuilder();
-        for(Observation o:data.observations){
-            if(evidence.length()>0)evidence.append("\n\n");
-            evidence.append(o.title).append("\n").append(o.body);
-            if(!o.startDate.isEmpty())evidence.append("\n").append(range(o.startDate,o.endDate));
-            for(String limit:o.coverage)evidence.append("\n").append(limit);
-        }
         for(String limit:data.coverage){if(evidence.length()>0)evidence.append("\n");evidence.append(limit);}
         if(evidence.length()==0)evidence.append("本期没有额外依据。");
         if(!paper)evidence.append("\n生成报告的模块版本  DouAi ").append(BuildConfig.VERSION_NAME)
@@ -172,9 +203,9 @@ final class PortraitStoryViews {
         boolean share=false;for(TopicDay d:t.daily)if(d.share!=null){share=true;break;}
         if(share){
             if(paper)group=block(section); // An independent figure may start on the following sheet.
-            text(group,(paper?t.label+" · ":"")+"占当天浏览的比例",13,true,topicInk);
+            text(group,(paper?t.label+" · ":"")+"占当天全部话题出现次数的比例",13,true,topicInk);
             addSeries(group,t,null,true,topicInk,topicInk,rule,muted,72);
-        }else note(group,"浏览分母未知，无法计算每日占比。");
+        }else note(group,"没有可用的话题出现总次数，无法计算每日占比。");
         note(group,"按自然日排列；没有可用记录的位置留空。");
         if(!paper){
             LinearLayout detail=column(section);
@@ -182,8 +213,9 @@ final class PortraitStoryViews {
             button.setOnClickListener(v->{int pages=(t.daily.size()+30)/31;page[0]=page[0]>=pages-1?-1:page[0]+1;
                 detail.removeAllViews();if(page[0]<0){button.setText("查看逐日明细");return;}
                 int start=page[0]*31,end=Math.min(start+31,t.daily.size());
-                for(int i=start;i<end;i++){TopicDay day=t.daily.get(i);boolean unknown=day.views==null || day.views<=0;
-                    text(detail,day.date+"   "+(unknown && day.count==0?"无出现次数记录":day.count+" 次")+" / "+(unknown?"浏览分母未知":day.views+" 次浏览 · "+percent(day.share)),13,false,muted);}
+                for(int i=start;i<end;i++){TopicDay day=t.daily.get(i);
+                    text(detail,day.date+"   "+(!knownCount(day)?"无出现次数记录":day.count+" 次")+" / "
+                            +(day.share==null?"话题份额未知":day.occurrences+" 次话题出现 · "+percent(day.share)),13,false,muted);}
                 button.setText("逐日明细 "+(start+1)+"–"+end+" / "+t.daily.size()+" 天 · "+(page[0]==pages-1?"收起":"下一页"));});
         }
     }
@@ -193,29 +225,67 @@ final class PortraitStoryViews {
         parent.addView(chart,new LinearLayout.LayoutParams(-1,dp(height)+Math.round(chartFont()*1.6f)));
     }
 
+    void exposure(LinearLayout section){
+        if(!paper)new InteractionViews(context,data,host,false,topicColors).exposure(section);
+    }
     void actions(LinearLayout section){
-        if(!data.actionRates.isEmpty() || !data.familiarity.isEmpty() || !data.flowStages.isEmpty() || !data.flowPaths.isEmpty())
-            dates(section,data.detailStartDate,data.detailEndDate);
-        if(data.actionRates.isEmpty())note(section,"暂无可关联到话题的主动操作片段。");
-        else{
+        new InteractionViews(context,data,host,paper,topicColors).render(section);
+        if(!data.behavior.moduleDetails.isEmpty()){
+            if(paper){
+                for(String row:data.behavior.moduleDetails)text(section,row,12,false,muted);
+            }else remaining(section,"保存、复制与作品分组",more->{
+                for(String row:data.behavior.moduleDetails)note(more,row);
+            });
+        }
+        List<ActionRate> rates=new ArrayList<>();
+        for(ActionRate r:data.actionRates)
+            if(!r.action.startsWith("work_")||data.interactions.startDate.isEmpty())rates.add(r);
+        if(!rates.isEmpty()){
+            if(data.interactions.startDate.isEmpty())rates(section,rates);
+            else if(!paper)remaining(section,"保存与复制的话题对照",area->rates(area,rates));
+            else moduleAppendix(section,rates);
+        }
+        if(!data.flowStages.isEmpty()||!data.flowPaths.isEmpty()){
+            if(paper)flow(section);else remaining(section,"查看操作与探索路径",this::flow);
+        }
+        host.analysis(section,"features");
+    }
+
+    private void moduleAppendix(LinearLayout section,List<ActionRate> rates){
+        for(ActionRate r:rates)if(positives(r)>0)
+            text(section,r.topic+" · "+actionLabel(r)+"  "+group(r.withTopic,r.actionCoverage)
+                    +" / 其他 "+group(r.withoutTopic,r.actionCoverage),12,false,muted);
+    }
+
+    private void rates(LinearLayout section,List<ActionRate> rates){
             ActionRate lead=null;
-            for(Observation o:data.observations)for(ActionRate r:data.actionRates)
+            for(Observation o:data.observations)for(ActionRate r:rates)
                 if(r.id.equals(o.parentMetricId) && positives(r)>0)lead=r;
-            if(lead==null)for(ActionRate r:data.actionRates){
+            if(lead==null)for(ActionRate r:rates){
                 if(positives(r)==0)continue;
                 if(lead==null || (r.eligible && !lead.eligible) || (r.eligible==lead.eligible && positives(r)>positives(lead)))lead=r;
             }
             if(lead!=null)rate(section,lead);
             Map<String,List<ActionRate>> byAction=new LinkedHashMap<>();
-            for(ActionRate row:data.actionRates)byAction.computeIfAbsent(row.action,ignored->new ArrayList<>()).add(row);
+            for(ActionRate row:rates)byAction.computeIfAbsent(row.action,ignored->new ArrayList<>()).add(row);
             List<ActionRate> other=new ArrayList<>();
             for(List<ActionRate> rows:byAction.values()){
                 if(rows.stream().noneMatch(row->positives(row)>0))zeroAction(section,rows);
                 else for(ActionRate row:rows)if(row!=lead)other.add(row);
             }
             if(!other.isEmpty())remaining(section,"其余操作对照 · "+other.size()+" 组",area->rateDetails(area,other));
+    }
+
+    void rhythmDetails(LinearLayout section){
+        if(!data.behavior.timingDetails.isEmpty()){
+            text(section,data.behavior.timingDetails.get(0),paper?12:15,true,ink);
+            if(paper){
+                for(int i=1;i<data.behavior.timingDetails.size();i++)
+                    text(section,data.behavior.timingDetails.get(i),12,false,muted);
+            }else remaining(section,"停留采样与连续浏览依据",more->{
+                for(int i=1;i<data.behavior.timingDetails.size();i++)note(more,data.behavior.timingDetails.get(i));
+            });
         }
-        if(!data.flowStages.isEmpty() || !data.flowPaths.isEmpty())flow(section);
         if(!data.familiarity.isEmpty()){
             subhead(section,"再次遇见，停留有何不同");
             Familiarity selected=null;
@@ -223,15 +293,20 @@ final class PortraitStoryViews {
             if(selected==null)for(Familiarity f:data.familiarity){
                 if(selected==null || (f.eligible && !selected.eligible) || (f.eligible==selected.eligible && f.familiar.n+f.unseen.n>selected.familiar.n+selected.unseen.n))selected=f;
             }
-            Familiarity featured=selected;familiarity(section,featured);
+            Familiarity featured=selected;
+            if(featured.eligible)familiarity(section,featured);
+            else{
+                note(section,"可核对的重逢样本不足。"+typeName(featured.type)+" · "+sourceName(featured.source)
+                        +"，近期遇见 "+featured.familiar.n+" 个作品日，未见记录 "+featured.unseen.n+" 个作品日。"+exclusions(featured));
+            }
             if(data.familiarity.size()>1)remaining(section,"其他停留对照 · "+(data.familiarity.size()-1)+" 组",more->{
                 for(Familiarity f:data.familiarity)if(f!=featured){
                     text(more,typeName(f.type)+" · "+sourceName(f.source),15,true,ink);
-                    note(more,"近期遇见："+distribution(f.familiar)+"\n没有保留相遇记录："+distribution(f.unseen)+"\n"+exclusions(f)+(f.eligible?"":" 样本或历史不足。"));
+                    if(f.eligible)note(more,"近期遇见 "+distribution(f.familiar)+"\n没有保留相遇记录 "+distribution(f.unseen)+"\n"+exclusions(f));
+                    else note(more,"可核对的重逢样本不足，保留 "+(f.familiar.n+f.unseen.n)+" 个作品日。"+exclusions(f));
                 }
             });
         }
-        host.analysis(section,"features");
     }
     private static long positives(ActionRate r){return r.withTopic.numerator+r.withoutTopic.numerator;}
 
@@ -244,6 +319,8 @@ final class PortraitStoryViews {
         String status;
         if(sameSample && denominator==0)status="无可用片段，比例未知。";
         else if(first.actionCoverage==ActionCoverage.UNKNOWN)status="未记录到此动作，动作覆盖未知。";
+        else if(first.actionCoverage==ActionCoverage.PARTIAL)status="覆盖不完整，仅列保留计数。";
+        else if(first.action.startsWith("work_"))status="有标签的片段中未记录到仍保留的手动操作。";
         else status="已观察到此动作，其中能关联到这些话题的记录为 0 段。";
         note(section,actionLabel(first)+" · "+rows.size()+" 组话题对照"+sample+"。"+status);
         if(!paper)remaining(section,"查看"+actionLabel(first)+"的原始计数",area->rateDetails(area,rows));
@@ -259,6 +336,12 @@ final class PortraitStoryViews {
         return switch(row.action){
             case "copy_text:success" -> "模块复制作品文案";
             case "save_media:entry" -> "模块保存媒体入口";
+            case "work_like:success" -> "手动点赞（扣除取消）";
+            case "work_collect:success" -> "手动收藏（扣除取消）";
+            case "work_follow:success" -> "手动关注作者（扣除取消）";
+            case "work_comment:success" -> "手动发布评论";
+            case "work_reply:success" -> "手动回复评论";
+            case "work_share_im:success" -> "手动站内分享";
             default -> row.label;
         };
     }
@@ -328,6 +411,16 @@ final class PortraitStoryViews {
     }
 
     void changes(LinearLayout section){
+        if(!data.trendDetails.isEmpty()){
+            subhead(section,"浏览节奏与内容变化");
+            for(String line:data.trendDetails)note(section,line);
+            if(!data.weekly.isEmpty() || !data.monthly.isEmpty()){
+                note(section,"连续对照跟踪整个时段出现最多的话题和作者。每期按话题出现总次数或已识别作者的浏览次数计算份额，峰日占比以该项本期出现次数为分母。只列已结束的整期。");
+                history(section,"每 7 天",data.weekly);
+                history(section,"每 30 天",data.monthly);
+            }
+            rule(section,rule,14,10);
+        }
         Decomposition d=data.decomposition;
         if(!d.previousStart.isEmpty()){
             title(section,"模块保存媒体入口记录率");
@@ -344,9 +437,15 @@ final class PortraitStoryViews {
             step(g,"类内变化   "+points(d.withinPoints),mix,end,low,high,orange);
             step(g,"本期记录率   "+percent(d.current.rate),0,end,low,high,blue);
             axis(g,Math.round(low)+"%",Math.round(high)+"%");note(g,"各行共用记录率刻度。中间两项从上一行的终点起算，尖端标记变化方向。");
-        }else if(d.differencePoints!=null)text(section,"保留样本率相差 "+points(d.differencePoints)+"；不作变化归因。",15,true,ink);
-        note(section,d.limitation);if(d.available)host.analysis(section,"changes");
+        }
+        note(section,d.limitation);
         if(paper){subhead(section,"依据与覆盖范围");coverage(section);}
+    }
+    private void history(LinearLayout section,String label,List<String> rows){
+        if(rows.isEmpty())return;
+        remaining(section,label+" · "+rows.size()+" 期",details->{
+            for(String row:rows)text(details,row,13,false,muted);
+        });
     }
     private void step(LinearLayout g,String label,double from,double to,double low,double high,int color){
         text(g,label,15,true,color);mark(g,from,to,null,low,high,color,true);
@@ -379,18 +478,19 @@ final class PortraitStoryViews {
         if("other".equals(s)||"unknown".equals(s))return "未识别作品类型";
         return s.matches("[a-z_]+")?LocalAnalytics.typeLabel(s):s;
     }
-    private static String sourceName(String s){switch(s){case "manual":return "手动到达";case "automatic":return "自动到达";case "system":return "系统到达";case "unknown":case "":return "来源未知";default:return s;}}
+    private static String sourceName(String s){switch(s){case "manual":return "手动到达";case "automatic":return "自动到达";case "system":return "恢复或系统到达";case "unknown":case "":return "来源未知";default:return s;}}
     private static String kindName(String s){switch(s){case "ai":return "继续探索";case "download":return "下载过程";case "playback":return "播放状态";case "speed":return "播放速度";case "backward":return "主动回划";default:return "其他操作";}}
     private static String stageName(String s){
         switch(s){case "followup_click":return "主动追问";case "more_click":return "请求更多";case "video_click":return "点击相关作品";case "route_dispatched":return "派发打开请求";
         case "generated":return "生成推荐";case "visible":return "确认可见";case "dispatched":return "界面已派发";case "entry":return "打开入口";case "request":return "发起请求";case "accepted":return "任务已受理";case "task_end":return "任务结束";case "output_closed":return "文件流写出并关闭";case "cancelled":return "已取消";case "failure":return "失败";case "manual_select":return "手动选择倍率";case "restore":return "手动恢复原速";case "inherited":return "继承倍率";case "requested":return "请求调速";case "readback":return "倍率读回确认";case "playing":return "开始播放回调";case "paused":return "暂停回调";case "ended":return "播放结束回调";case "confirmed":return "切换确认";default:return "未识别阶段";}
     }
     static String points(double v){return (v>0?"+":v<0?"−":"")+String.format(Locale.ROOT,"%.1f",Math.abs(v))+" 个百分点";}
-    private static String seconds(Double ms){return ms==null?"未知":String.format(Locale.ROOT,"%.1f 秒",ms/1000);}
+    private static String seconds(Double ms){return ms==null?"未知":ms<LocalAnalytics.HEARTBEAT_MILLIS?"不足一个采样间隔":String.format(Locale.ROOT,"%.1f 秒",ms/1000);}
     private static String percent(double n){return String.format(Locale.ROOT,"%.1f%%",n*100);}
     private static String group(Group g,ActionCoverage coverage){
         if(g.denominator==0)return "无可用片段，比例未知";
         String counts=g.numerator+"/"+g.denominator+" 段";
+        if(coverage==ActionCoverage.PARTIAL)return counts+"（覆盖不完整）";
         return coverage==ActionCoverage.UNKNOWN?counts+"（动作覆盖未知）":counts+" · "+percent(g.rate);
     }
     private static String exclusions(Familiarity f){
@@ -416,12 +516,38 @@ final class PortraitStoryViews {
     }
     private void remaining(LinearLayout parent,String name,Consumer<LinearLayout> body){
         if(paper){text(parent,name,16,true,ink).setTag("report.keepWithNext");body.accept(parent);return;}
-        Button b=control(parent,name);LinearLayout panel=column(parent);panel.setVisibility(View.GONE);
-        b.setOnClickListener(v->{boolean show=panel.getVisibility()!=View.VISIBLE;if(show && panel.getChildCount()==0)body.accept(panel);panel.setVisibility(show?View.VISIBLE:View.GONE);b.setText(show?"收起"+name:name);});
+        Button b=new Button(context,null,android.R.attr.borderlessButtonStyle);
+        b.setText(android.text.TextUtils.concat(name,"   ›"));
+        b.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        b.setTextColor(blue);
+        b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        b.setPadding(0,dp(6),0,dp(6));
+        b.setTextSize(14);
+        b.setMinHeight(dp(48));
+        b.setContentDescription(name+"，已收起");
+        parent.addView(b,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout panel=column(parent);
+        panel.setVisibility(View.GONE);
+        b.setOnClickListener(v->{
+            boolean show=panel.getVisibility()!=View.VISIBLE;
+            if(show && panel.getChildCount()==0)body.accept(panel);
+            panel.setVisibility(show?View.VISIBLE:View.GONE);
+            b.setText(android.text.TextUtils.concat(name,show?"   ⌄":"   ›"));
+            b.setContentDescription(name+(show?"，已展开":"，已收起"));
+        });
     }
-    private void toggle(LinearLayout parent,View content,String open,String close){
-        content.setVisibility(View.GONE);Button b=control(parent,open);b.setContentDescription(open+"，已收起");
-        b.setOnClickListener(v->{boolean show=content.getVisibility()!=View.VISIBLE;content.setVisibility(show?View.VISIBLE:View.GONE);b.setText(show?close:open);b.setContentDescription(show?close+"，已展开":open+"，已收起");});
+    private void disclosure(LinearLayout parent,View detail,String name,String tag){
+        detail.setVisibility(View.GONE);
+        TextView row=text(parent,name+"   ›",14,true,blue);
+        row.setTag(tag);row.setMinHeight(dp(48));row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setTextIsSelectable(false);row.setFocusable(true);
+        row.setContentDescription(name+"，已收起");
+        row.setOnClickListener(v->{
+            boolean expand=detail.getVisibility()!=View.VISIBLE;
+            detail.setVisibility(expand?View.VISIBLE:View.GONE);
+            row.setText(android.text.TextUtils.concat(name,expand?"   ⌄":"   ›"));
+            row.setContentDescription(name+(expand?"，已展开":"，已收起"));
+        });
     }
     private Button control(LinearLayout parent,String s){Button b=host.button(context);b.setAllCaps(false);b.setText(s);b.setMinHeight(dp(48));parent.addView(host.controlView(b),new LinearLayout.LayoutParams(-1,-2));return b;}
     private LinearLayout column(LinearLayout parent){LinearLayout child=new LinearLayout(context);child.setOrientation(LinearLayout.VERTICAL);parent.addView(child,new LinearLayout.LayoutParams(-1,-2));return child;}

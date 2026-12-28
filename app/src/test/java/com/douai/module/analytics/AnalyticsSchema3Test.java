@@ -29,16 +29,16 @@ public class AnalyticsSchema3Test {
   try(LocalAnalytics store = new LocalAnalytics(dir,Clock.fixed(Instant.parse("2026-11-11T00:00:00Z"),ZoneOffset.UTC))) {
    store.setEnabled(true); store.snapshot(1);
    db = SQLiteDatabase.openDatabase(new File(dir,"usage.db").getPath(),null,SQLiteDatabase.OPEN_READONLY);
-   assertEquals(4, db.getVersion());
+   assertEquals(5, db.getVersion());
    try(Cursor c=db.rawQuery("SELECT author_hash,duration_band,image_band,is_ad,visible_ms,ended FROM visits",null)) {
     assertTrue(c.moveToFirst()); for(int i=0;i<4;i++) assertTrue(c.isNull(i));
     assertEquals(123,c.getLong(4)); assertEquals(0,c.getInt(5));
    } finally {db.close();}
   }
  }
- @Test public void newBackupUsesIndependentVersionThreeAndPreservesLegacyReader() throws Exception {
+ @Test public void versionFourBackupPreservesLegacyReader() throws Exception {
   JSONObject value=AnalyticsBackup.capture(null,System.currentTimeMillis(),0).put("context",new JSONObject().put("purpose","").put("feedback",""));
-  assertEquals(3,value.getInt("version"));
+  assertEquals(4,value.getInt("version"));
   assertTrue(value.getJSONObject("tables").has("flow_events"));
   assertTrue(value.getJSONObject("tables").has("source_coverage"));
   AnalyticsBackup.inspect(value);

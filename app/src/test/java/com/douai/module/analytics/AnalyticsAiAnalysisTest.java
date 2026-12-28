@@ -461,6 +461,114 @@ public final class AnalyticsAiAnalysisTest {
         }
     }
 
+    @Test public void fullReportWaitsForDelayedResponseWithoutChangingTheSelectedModel() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            SettingsRepository store = settings(server);
+            AiModelConfig config = AiModelConfig.fromJson(AiModelSettings.read(store).selected().toJson()
+                    .put("timeoutSeconds", 5).put("responseMode", "non_streaming"));
+            new AiModelSettings(List.of(config), config.id).save(store);
+            String saved = store.getString(AiModelSettings.KEY, "");
+            server.enqueue(reply("慢响应").setHeadersDelay(2800, TimeUnit.MILLISECONDS)
+                    .setBodyDelay(2800, TimeUnit.MILLISECONDS));
+            List<String> log = new ArrayList<>();
+            var request = AnalyticsAiAnalysis.prepare(store, snapshot(), 30, "PRIVATE_SELF_REPORT", log::add);
+            assertEquals(0, server.getRequestCount());
+            assertEquals("慢响应", AnalyticsAiAnalysis.parseResult(request.run()).overview);
+            assertEquals(1, server.getRequestCount());
+            assertEquals(saved, store.getString(AiModelSettings.KEY, ""));
+            String messages = String.join("\n", log);
+            assertEquals(5, request.timeoutSeconds());
+            assertTrue(messages, messages.contains("timeoutSeconds=5"));
+            assertFalse(messages.contains("PRIVATE_SELF_REPORT"));
+            assertFalse(messages.contains("secret-api-key"));
+        }
+    }
+
+    @Test public void fullReportAcceptsSlowStreamingCompletionWithoutASecondRequest() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            SettingsRepository store = settings(server);
+            AiModelConfig config = AiModelConfig.fromJson(AiModelSettings.read(store).selected().toJson()
+                    .put("timeoutSeconds", 5).put("responseMode", "streaming"));
+            new AiModelSettings(List.of(config), config.id).save(store);
+            String answer = result("慢速流");
+            okio.Buffer stream = new okio.Buffer();
+            for (String text : List.of(answer.substring(0, 35), answer.substring(35))) {
+                JSONObject choice = new JSONObject().put("index", 0).put("delta", new JSONObject().put("content", text));
+                stream.writeUtf8("data: " + new JSONObject().put("choices", new JSONArray().put(choice)) + "\n\n");
+                // Each throttled write must flush a complete SSE event through Okio's 8 KiB segments.
+                stream.writeUtf8(":" + " ".repeat(8192 - (int) (stream.size() % 8192) - 2) + "\n");
+            }
+            stream.writeUtf8("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+            server.enqueue(new MockResponse().addHeader("Content-Type", "text/event-stream").setBody(stream)
+                    .throttleBody(8192, 2800, TimeUnit.MILLISECONDS));
+            var request = AnalyticsAiAnalysis.prepare(store, snapshot(), 7);
+            String returned = request.run();
+            assertTrue(request.progressLabel().contains("已收到"));
+            assertEquals("慢速流", AnalyticsAiAnalysis.parseResult(returned).overview);
+            assertTrue(body(server).getBoolean("stream"));
+            assertEquals(1, server.getRequestCount());
+            assertEquals(5, AiModelSettings.read(store).selected().timeoutSeconds);
+        }
+    }
+
+    @Test public void responsesReportCanWaitForFirstTextAfterAnEarlyCreationEvent() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            SettingsRepository store = settings(server);
+            AiModelConfig config = AiModelConfig.fromJson(AiModelSettings.read(store).selected().toJson()
+                    .put("timeoutSeconds", 5).put("responseMode", "streaming").put("protocol", AiModelConfig.RESPONSES));
+            new AiModelSettings(List.of(config), config.id).save(store);
+            String saved = store.getString(AiModelSettings.KEY, "");
+            String created = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"status\":\"in_progress\"}}\n\n";
+            String answer = result("等待首段正文");
+            String delta = "data: " + new JSONObject().put("type", "response.output_text.delta").put("delta", answer) + "\n\n";
+            String complete = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+            okio.Buffer stream = new okio.Buffer().writeUtf8(created)
+                    .writeUtf8(":" + " ".repeat(8192 - created.length() - 2) + "\n").writeUtf8(delta + complete);
+            server.enqueue(new MockResponse().addHeader("Content-Type", "text/event-stream").setBody(stream)
+                    .throttleBody(8192, 6200, TimeUnit.MILLISECONDS));
+            List<String> log = new ArrayList<>();
+            var request = AnalyticsAiAnalysis.prepare(store, snapshot(), 7, "", log::add);
+            assertEquals("等待首段正文", AnalyticsAiAnalysis.parseResult(request.run()).overview);
+            assertEquals(saved, store.getString(AiModelSettings.KEY, ""));
+            assertEquals(1, server.getRequestCount());
+            assertTrue(body(server).getBoolean("stream"));
+            assertFalse(String.join("\n", log).contains("等待首段正文"));
+        }
+    }
+
+    @Test public void reportDoesNotRenewOnHeartbeatsOrWaitForeverForATrickleOfText() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            SettingsRepository store = settings(server);
+            AiModelConfig config = AiModelConfig.fromJson(AiModelSettings.read(store).selected().toJson()
+                    .put("timeoutSeconds", 5).put("responseMode", "streaming"));
+            new AiModelSettings(List.of(config), config.id).save(store);
+            for (boolean hasText : List.of(false, true)) {
+                okio.Buffer stream = new okio.Buffer();
+                String line = hasText ? "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n" : ":ping\n\n";
+                String chunk = line + ":" + " ".repeat(8192 - line.length() - 2) + "\n";
+                stream.writeUtf8(chunk.repeat(10));
+                server.enqueue(new MockResponse().addHeader("Content-Type", "text/event-stream")
+                        .setBody(stream).throttleBody(8192, 1500, TimeUnit.MILLISECONDS));
+                long started = System.nanoTime();
+                var request = AnalyticsAiAnalysis.prepare(store, snapshot(), 7);
+                try { request.run(); fail("timeout expected"); }
+                catch (AnalyticsAiAnalysis.AnalysisFailure failure) {
+                    assertEquals(AnalyticsAiAnalysis.AnalysisFailure.Kind.TIMEOUT, failure.kind());
+                    assertTrue(failure.safeMessage(), failure.safeMessage().contains(hasText ? "部分分析" : "未及时"));
+                    assertFalse(failure.safeMessage().contains("secret-api-key"));
+                }
+                long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                long expected = hasText ? 10000 : 5000;
+                assertTrue("Elapsed " + ms, ms >= expected - 500 && ms < expected + 2500);
+            }
+            assertEquals(2, server.getRequestCount());
+        }
+    }
+
     @Test public void timeoutAndConnectionFailureHaveDistinctSafeKinds() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
@@ -472,8 +580,11 @@ public final class AnalyticsAiAnalysisTest {
             try { AnalyticsAiAnalysis.prepare(store, snapshot(), 7).run(); fail("timeout expected"); }
             catch (AnalyticsAiAnalysis.AnalysisFailure failure) {
                 assertEquals(AnalyticsAiAnalysis.AnalysisFailure.Kind.TIMEOUT, failure.kind());
+                assertTrue(failure.safeMessage().contains("5 秒"));
+                assertTrue(failure.safeMessage(), failure.safeMessage().contains("等待模型服务响应"));
                 assertNull(failure.getCause());
             }
+            assertEquals(1, server.getRequestCount());
             server.shutdown();
             List<String> diagnostics = new ArrayList<>();
             try { AnalyticsAiAnalysis.prepare(store, snapshot(), 7, "", diagnostics::add).run(); fail("connection failure expected"); }
@@ -624,6 +735,25 @@ public final class AnalyticsAiAnalysisTest {
         }
     }
 
+    @Test public void singleDayUsesOnlyLocalCountsWhenTheModelHasNoUsableAnswer() throws Exception {
+        java.io.File directory = FilesForPortrait.temporary();
+        try (LocalAnalytics analytics = new LocalAnalytics(directory, java.time.Clock.systemDefaultZone());
+             MockWebServer server = new MockWebServer()) {
+            analytics.setEnabled(true);
+            analytics.recordView("private-work", "image", "author", "匿名", List.of("唯一标签"), false, 0);
+            AnalyticsAiAnalysis.AnalysisRequest prepared = AnalyticsAiAnalysis.prepare(settings(server), analytics.snapshot(1), 1);
+            JSONObject snapshot = new JSONObject(prepared.document());
+            assertEquals("overview:counts", snapshot.getJSONArray("selectedEvidence").getJSONObject(0).getString("id"));
+            assertFalse(snapshot.getJSONObject("portraitEvidence").has("weekComparison"));
+            assertFalse(snapshot.getJSONArray("chartSources").toString().contains("trend"));
+            server.enqueue(rawReply(new JSONObject().put("version",2).put("discoveries",new JSONArray()).toString()));
+            AnalyticsAiAnalysis.Result result = AnalyticsAiAnalysis.parseResult(prepared.run());
+            assertFalse(result.hasAiText());
+            assertTrue(result.shareText().contains("刷到 1 次"));
+            assertEquals(1, server.getRequestCount());
+        } finally { deleteFixture(directory); }
+    }
+
     @Test public void versionedStoriesUseFrozenEvidenceAndOnlyOneRequest() throws Exception {
         java.io.File directory = FilesForPortrait.temporary();
         final java.time.Instant[] now = {java.time.Instant.now().minus(java.time.Duration.ofDays(2))};
@@ -653,6 +783,52 @@ public final class AnalyticsAiAnalysisTest {
             JSONObject payload = document(body(server).getJSONArray("messages").getJSONObject(1).getString("content"));
             assertEquals(id,payload.getJSONArray("selectedEvidence").getJSONObject(0).getString("id"));
             assertFalse(payload.toString().contains("story-0-0"));
+        } finally { deleteFixture(directory); }
+    }
+
+    @Test public void followUpOnlyUsesTheShownReportAndExplicitFeedback() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            SettingsRepository store = settings(server);
+            String shown = AnalyticsAiAnalysis.document(snapshot(), 7, "本次自述");
+            for (String feedback : List.of("仅此勾选意见", "")) {
+                AnalyticsAiAnalysis.AnalysisRequest request = AnalyticsAiAnalysis.followUp(store, shown,
+                        "能判断我是否反复观看吗？", feedback);
+                server.enqueue(rawReply("数据缺少完整播放记录。"));
+                assertEquals(shown, request.document());
+                assertEquals("数据缺少完整播放记录。", request.run());
+                String message = body(server).getJSONArray("messages").getJSONObject(1).getString("content");
+                assertTrue(message.contains("能判断我是否反复观看吗？"));
+                assertEquals(!feedback.isEmpty(), message.contains("仅此勾选意见"));
+                assertFalse(message.contains("数据缺少完整播放记录"));
+                assertFalse(message.contains("RECENT_PRIVATE_COMMENT_123"));
+                assertEquals(shown, message.substring(message.indexOf("[附件文本]\n") + "[附件文本]\n".length()));
+            }
+            assertEquals(2, server.getRequestCount());
+        }
+    }
+
+    @Test public void chartInterpretationSharesThePreviewAndCanAddressNonHeadlineHours() throws Exception {
+        java.io.File directory = FilesForPortrait.temporary();
+        try (MockWebServer server = new MockWebServer()) {
+            SettingsRepository store = settings(server);
+            store.putString(AnalyticsAiSettings.SECONDARY_PROMPT, "重点分析时段");
+            AnalyticsSnapshot data = JournalExample.twoWeeks(directory);
+            AnalyticsAiAnalysis.AnalysisRequest request = AnalyticsAiAnalysis.prepare(store, data, 7, "看摄影");
+            JSONObject preview = new JSONObject(request.document());
+            assertTrue(preview.getJSONArray("chartSources").toString().contains("hours"));
+            assertEquals(0, server.getRequestCount());
+            JSONObject reply = new JSONObject().put("version", 2).put("discoveries", new JSONArray())
+                    .put("summary", "记录中出现了不同的浏览节奏。")
+                    .put("charts", new JSONObject().put("hours", "可对照周末与工作日的分布。").put("types", "已看了九十九部。"));
+            server.enqueue(rawReply(reply.toString()));
+            AnalyticsAiAnalysis.Result parsed = AnalyticsAiAnalysis.parseResult(request.run());
+            assertTrue(parsed.hasSection("hours"));
+            assertTrue(parsed.hasSummary());
+            assertTrue(parsed.partial());
+            assertFalse(parsed.shareText().contains("九十九部"));
+            assertEquals(1, server.getRequestCount());
+            String message = body(server).getJSONArray("messages").getJSONObject(1).getString("content");
+            assertEquals(request.document(), message.substring(message.indexOf("[附件文本]\n") + "[附件文本]\n".length()));
         } finally { deleteFixture(directory); }
     }
 

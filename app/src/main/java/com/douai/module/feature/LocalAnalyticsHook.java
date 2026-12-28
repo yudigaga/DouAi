@@ -9,7 +9,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
 
 import com.douai.module.analytics.LocalAnalytics;
@@ -30,16 +32,18 @@ import io.github.libxposed.api.XposedInterface;
 /** Local-only observations of selected, visible cards; bind/preload events are never hooked. */
 public final class LocalAnalyticsHook implements Application.ActivityLifecycleCallbacks, AutoCloseable {
     private final Application application;
-    private static final long HEARTBEAT_MILLIS = 750;
+    private static final long HEARTBEAT_MILLIS = LocalAnalytics.HEARTBEAT_MILLIS;
     private static final long MAX_OBSERVED_GAP_MILLIS = 1500;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<BehaviorHookGroup> groups = new ArrayList<>();
     private final Consumer<String> log;
     private final String itemParamsField;
+    private LocalAnalytics reactionStore;
     private WeakReference<Activity> resumed = new WeakReference<>(null);
     private volatile boolean closed;
     private volatile long lifecycleEpoch;
     private Visit currentVisit;
+    private Swipe swipe;
     // One weak selected-card candidate survives a covered window/background interval. No background polling.
     private Visit resumeCandidate;
     private WeakReference<View> candidateRoot = new WeakReference<>(null);
@@ -75,11 +79,103 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
             hook.installHolder(framework, report, loader, "feed_holder", "w");
             hook.installHolder(framework, report, loader, "image_holder", "f");
             if (hook.groups.isEmpty()) throw new IllegalStateException("No selected-card analytics target available");
+            hook.installPager(framework, report, loader);
+            if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417) {
+                hook.reactionStore = LocalAnalytics.get(app);
+                AnalyticsDiggHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
+                AnalyticsCollectHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
+                AnalyticsCommentHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
+                AnalyticsFollowHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
+                AnalyticsImShareHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
+                AnalyticsExternalShareHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
+            }
             hook.application.registerActivityLifecycleCallbacks(hook);
             return hook;
         } catch (Exception failure) {
             hook.close();
             throw failure;
+        }
+    }
+
+    // Obfuscated DEX names may start with digits and are not Java source identifiers.
+    static Class<?> reactionType(ClassLoader loader, String binaryName) throws ClassNotFoundException {
+        return loader.loadClass(binaryName);
+    }
+
+    private void installPager(XposedInterface framework, HostScanReport report, ClassLoader loader) {
+        BehaviorHookGroup group = new BehaviorHookGroup("local_analytics_pager", log);
+        try {
+            Method touch = HostTargets.method(report, "auto_slide_pager_touch", loader);
+            if (!View.class.isAssignableFrom(touch.getDeclaringClass()) || touch.getReturnType() != boolean.class
+                    || touch.getParameterCount() != 1 || touch.getParameterTypes()[0] != MotionEvent.class) {
+                throw new IllegalStateException("Pager touch contract changed");
+            }
+            group.add(framework, touch, chain -> {
+                if (closed || currentVisit == null || Looper.myLooper() != Looper.getMainLooper()) return chain.proceed();
+                View pager = (View) chain.getThisObject();
+                MotionEvent event = (MotionEvent) chain.getArg(0);
+                // VerticalViewPager may transform the axes during dispatch.
+                observeTouch(pager, event);
+                Object accepted = chain.proceed();
+                if (!Boolean.TRUE.equals(accepted) && swipe != null && swipe.pager.get() == pager) swipe = null;
+                return accepted;
+            });
+            groups.add(group);
+        } catch (Exception failure) {
+            group.fail(failure);
+        }
+    }
+
+    private static final class Swipe {
+        final WeakReference<Object> panel, pager;
+        final int from;
+        final float x, y;
+        int target = -1;
+        long released;
+
+        Swipe(Object panel, Object pager, int page, MotionEvent down) {
+            this.panel = new WeakReference<>(panel);
+            this.pager = new WeakReference<>(pager);
+            from = page;
+            x = down.getRawX();
+            y = down.getRawY();
+        }
+
+        boolean matches(Object owner, Object container, int page) {
+            long age = SystemClock.elapsedRealtime() - released;
+            return owner != null && owner == panel.get() && container != null && container == pager.get()
+                    && target >= 0 && target == page && age >= 0 && age <= 1500;
+        }
+    }
+
+    private static int currentPage(Object pager) {
+        Object value = HostTargets.invoke(pager, "getCurrentItem");
+        return value instanceof Integer ? (int) value : -1;
+    }
+
+    private void observeTouch(View pager, MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            swipe = null;
+            Visit visit = currentVisit;
+            if (!visit.store.isEnabled() || visit.generation != visit.store.generation() || !stillVisible(visit)) return;
+            Object panel = HostTargets.read(HostTargets.read(visit.holder.get(), itemParamsField), "mFeedContext");
+            if (HostTargets.read(panel, "f") != pager) return;
+            int page = currentPage(pager);
+            if (page >= 0 && event.getPointerCount() == 1) swipe = new Swipe(panel, pager, page, event);
+        } else if (swipe != null && swipe.pager.get() == pager) {
+            if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN || event.getPointerCount() != 1) {
+                swipe = null;
+            } else if (action == MotionEvent.ACTION_UP) {
+                int slop = ViewConfiguration.get(pager.getContext()).getScaledTouchSlop();
+                int direction = AutoPlayHook.manualDirection(swipe.x, swipe.y, event.getRawX(), event.getRawY(), slop);
+                if (direction == 0 || currentPage(pager) != swipe.from) {
+                    swipe = null;
+                    return;
+                }
+                swipe.target = swipe.from + direction;
+                swipe.released = SystemClock.elapsedRealtime();
+            }
         }
     }
 
@@ -162,11 +258,17 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
                     && existing.holder.get() == holder && existing.id.equals(expectedId)) return;
             AnalyticsAwemeReader.Metadata metadata = AnalyticsAwemeReader.read(work);
             if (metadata == null) return;
+            Object pager = HostTargets.read(panel, "f");
+            int page = currentPage(pager);
+            String source = LocalAnalytics.consumeAdvanceSource(panel, pager, page);
+            if (resumedSegment) source = "system";
+            else if ("unknown".equals(source) && existing != null && existing.generation == recordingGeneration
+                    && !existing.id.equals(expectedId) && swipe != null && swipe.matches(panel, pager, page)) source = "manual";
             finish("selection_changed", false);
             discardCandidate();
             String token = analytics.beginVisit(recordingGeneration, metadata.id, metadata.type, metadata.authorId,
                     metadata.authorName, metadata.topics, metadata.advertisement, metadata.duration,
-                    resumedSegment ? "unknown" : LocalAnalytics.consumeAdvanceSource(), metadata.imageCount);
+                    source, metadata.imageCount);
             if (token == null) return;
             currentVisit = new Visit(analytics, recordingGeneration, token, expectedId, holder, rootField, aweme);
             currentVisit.operation.stage("visible_visit", "work_ref=" + DouAiLog.reference(expectedId)
@@ -278,6 +380,8 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
 
     private void finish(String reason, boolean includeLastInterval) {
         main.removeCallbacks(heartbeat);
+        swipe = null;
+        if (!"selection_changed".equals(reason)) LocalAnalytics.cancelAutomaticAdvance();
         Visit visit = currentVisit;
         currentVisit = null;
         if (visit == null) return;
@@ -358,5 +462,6 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
         application.unregisterActivityLifecycleCallbacks(this);
         for (BehaviorHookGroup group : groups) group.close();
         groups.clear();
+        if (reactionStore != null) reactionStore.detachReactions();
     }
 }

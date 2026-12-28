@@ -431,6 +431,18 @@ class MiuixHostSettingsTest {
                 assertNotNull(decor.findViewWithTag<View>("analytics.empty"))
             }
             compose.onAllNodesWithTag("miuix.dialog.title").onLast().assertTextEquals("本地数据分析")
+            compose.onNodeWithTag("analytics.empty.enable").assertIsDisplayed()
+            saveDialogPreview("host-local-analytics-first-$theme")
+            tapAnalyticsControl(report, "analytics.more")
+            compose.onNodeWithText("帮助").assertIsDisplayed().performClick()
+            compose.runOnIdle {
+                val help = ShadowDialog.getLatestDialog()
+                val body = help.window!!.decorView.findViewWithTag<android.widget.TextView>("help.body")
+                assertTrue(body.text.contains("首次使用"))
+            }
+            compose.onAllNodesWithTag("miuix.dialog.button.${Dialog.BUTTON_NEGATIVE}").onLast().performClick()
+            compose.onNodeWithTag("analytics.empty.enable").assertIsDisplayed()
+            tapAnalyticsControl(report, "analytics.manage")
             compose.onNodeWithTag("analytics.recording").assertIsDisplayed().assertIsEnabled().assertIsOff()
             saveDialogPreview("host-local-analytics-$theme")
             compose.onNodeWithTag("analytics.recording").performClick()
@@ -452,8 +464,10 @@ class MiuixHostSettingsTest {
             }
             assertEquals(12L, populated.totalViews)
             assertEquals(4L, populated.totalFeatureUses)
-            scrollAnalyticsViewIntoView(report, "analytics.refresh")
-            compose.onNodeWithTag("analytics.refresh").assertIsDisplayed().performClick()
+            tapAnalyticsControl(report, "analytics.manage")
+            compose.onNodeWithTag("analytics.empty.refresh").assertIsDisplayed()
+            saveDialogPreview("host-local-analytics-empty-$theme")
+            compose.onNodeWithTag("analytics.empty.refresh").performClick()
             waitForAnalyticsLoad(report, "正在本地记录")
             compose.runOnIdle {
                 assertNull("Refreshing the real page must replace its empty state", report.window!!.decorView
@@ -463,26 +477,27 @@ class MiuixHostSettingsTest {
                 assertNotNull("The report opens with its local story discovery", headline)
                 assertTrue(headline.text.isNotBlank())
                 assertTrue("Headline must be visible on its dark cover", android.graphics.Color.luminance(headline.currentTextColor) > 0.7f)
-                assertNotNull("The cover comes before the recording controls", (report.window!!.decorView.findViewWithTag<android.view.ViewGroup>("analytics.body").getChildAt(0)).findViewWithTag<View>("analytics.story.headline"))
+                assertTrue(headline.isShown)
+                assertTrue(report.window!!.decorView.findViewWithTag<View>("analytics.tab.overview").isSelected)
                 assertEquals(View.GONE, report.window!!.decorView.findViewWithTag<View>("analytics.section.body.settings").visibility)
                 assertNull(report.window!!.decorView.findViewWithTag<View>("analytics.section.body.topics"))
             }
-            scrollAnalyticsViewIntoView(report, "analytics.story.all")
-            compose.onNodeWithTag("analytics.story.all").assertIsDisplayed().performClick()
-            compose.waitForIdle()
-            compose.runOnIdle {
-                assertNotNull(report.window!!.decorView.findViewWithTag<View>("analytics.portrait.types.chart"))
-                assertEquals(View.GONE, report.window!!.decorView.findViewWithTag<View>("analytics.section.body.types").visibility)
-            }
-            expandAnalyticsSection(report, "types")
-            scrollAnalyticsViewIntoView(report, "analytics.portrait.types.selection")
+            saveDialogPreview("host-local-analytics-overview-$theme")
+            tapAnalyticsControl(report, "analytics.more")
+            compose.onNodeWithText("导出与分享").assertIsDisplayed()
+            compose.onNodeWithText("保存到历史报告").assertIsDisplayed()
+            compose.onNodeWithText("历史报告").assertIsDisplayed()
+            saveDialogPreview("host-local-analytics-menu-$theme")
+            compose.onNodeWithText("刷新数据").assertIsDisplayed().performClick()
+            waitForAnalyticsLoad(report, "正在本地记录")
+            tapAnalyticsControl(report, "analytics.tab.interest")
+            scrollAnalyticsViewIntoView(report, "analytics.interest.types.bars")
             saveDialogPreview("host-local-analytics-content-$theme")
-            expandAnalyticsSection(report, "topics")
-            scrollAnalyticsViewIntoView(report, "analytics.portrait.topics.selection")
+            scrollAnalyticsViewIntoView(report, "analytics.journal.topics.selection")
             saveDialogPreview("host-local-analytics-topics-$theme")
-            scrollAnalyticsViewIntoView(report, "analytics.manage")
-            compose.onNodeWithTag("analytics.manage").assertIsDisplayed().performClick()
-            compose.waitForIdle()
+            tapAnalyticsControl(report, "analytics.tab.actions")
+            saveDialogPreview("host-local-analytics-actions-$theme")
+            tapAnalyticsControl(report, "analytics.manage")
             expandAnalyticsSection(report, "settings")
             scrollAnalyticsViewIntoView(report, "analytics.purpose")
             compose.onNodeWithTag("analytics.purpose").assertIsDisplayed().performClick()
@@ -493,8 +508,7 @@ class MiuixHostSettingsTest {
             waitForAnalyticsLoad(report, "正在本地记录")
             assertEquals("测试数据：摄影、旅行与做饭灵感", LocalPortraitContext.current(hostActivity).purpose)
 
-            scrollAnalyticsViewIntoView(report, "analytics.range.selector")
-            compose.onNodeWithTag("analytics.range.selector").assertIsDisplayed().performClick()
+            tapAnalyticsControl(report, "analytics.range.selector")
             compose.onNodeWithTag("miuix.dialog.choice.2").assertIsDisplayed().performClick()
             waitForAnalyticsLoad(report, "最近 30 天")
             compose.runOnIdle {
@@ -509,8 +523,7 @@ class MiuixHostSettingsTest {
             compose.runOnUiThread { screen.openSidebarEntry("analytics") }
             val reopened = ShadowDialog.getLatestDialog()
             waitForAnalyticsLoad(reopened, "正在本地记录")
-            scrollAnalyticsViewIntoView(reopened, "analytics.manage")
-            compose.onNodeWithTag("analytics.manage").performClick()
+            tapAnalyticsControl(reopened, "analytics.manage")
             compose.onNodeWithTag("analytics.recording").assertIsOn()
             compose.runOnUiThread {
                 screen.close()
@@ -552,19 +565,19 @@ class MiuixHostSettingsTest {
         }
     }
 
+    private fun tapAnalyticsControl(dialog: Dialog, tag: String) {
+        compose.runOnIdle {
+            val control = dialog.window!!.decorView.findViewWithTag<View>(tag)
+            assertTrue(tag, control.isShown && control.getGlobalVisibleRect(android.graphics.Rect()))
+            assertTrue(tag, control.performClick())
+        }
+        compose.waitForIdle()
+    }
+
     private fun expandAnalyticsSection(dialog: Dialog, key: String) {
         val tag = "analytics.section.toggle.$key"
         scrollAnalyticsViewIntoView(dialog, tag)
-        try {
-            compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
-        } catch (failure: AssertionError) {
-            val v = dialog.window!!.decorView.findViewWithTag<View>(tag)
-            val rect = android.graphics.Rect()
-            val scroll = dialog.window!!.decorView.findViewWithTag<android.widget.ScrollView>("analytics.scroll")
-            val bounds = android.graphics.Rect(0, 0, v.width, v.height)
-            scroll.offsetDescendantRectToMyCoords(v, bounds)
-            throw AssertionError("$tag shown=${v.isShown}, global=${v.getGlobalVisibleRect(rect)}:$rect, scrollY=${scroll.scrollY}, target=$bounds, viewport=${scroll.width}x${scroll.height}", failure)
-        }
+        tapAnalyticsControl(dialog, tag)
         compose.runOnIdle {
             assertEquals(View.VISIBLE, dialog.window!!.decorView
                 .findViewWithTag<View>("analytics.section.body.$key").visibility)

@@ -3,6 +3,10 @@ package com.douai.module.analytics;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Set;
+import com.douai.module.analytics.PortraitEvidence.Observation;
 
 /** Pure, zero-safe calculations over full distributions. No claims about latent personality. */
 public final class PortraitMetrics {
@@ -43,6 +47,80 @@ public final class PortraitMetrics {
 
     static String percent(double value) { return String.format(Locale.ROOT, "%.1f%%", value * 100); }
 
+    static final class Candidates {
+        private final List<Choice> choices = new ArrayList<>();
+
+        void add(Observation observation, int tier, int days, double difference) {
+            choices.add(new Choice(observation, tier, days, difference));
+        }
+
+        List<Observation> ranked() {
+            choices.sort(Comparator.comparingInt((Choice c) -> c.days)
+                    .thenComparingInt(c -> c.tier).thenComparingDouble(c -> c.difference)
+                    .reversed().thenComparing(c -> c.value.id));
+            Set<String> samples = new HashSet<>();
+            List<Observation> sorted = new ArrayList<>();
+            for (Choice choice : choices) {
+                Observation o = choice.value;
+                String key = o.type + "\n" + o.sampleId;
+                if ("action".equals(o.type)) key += "\n" + action(o);
+                if (samples.add(key)) sorted.add(o);
+            }
+            return sorted;
+        }
+
+        private static final class Choice {
+            final Observation value;
+            final int tier, days;
+            final double difference;
+            Choice(Observation value,int tier,int days,double difference) {
+                this.value=value;this.tier=tier;this.days=days;this.difference=difference;
+            }
+        }
+    }
+
+    static List<Observation> highlights(List<Observation> ranked, String prompt) {
+        List<Observation> selected = new ArrayList<>(ranked);
+        if (prompt != null && !prompt.trim().isEmpty()) {
+            String request = prompt.toLowerCase(Locale.ROOT);
+            selected.sort(Comparator.comparingInt(o -> focus(request,o)));
+        }
+        Set<String> seen = new HashSet<>();
+        selected.removeIf(o -> !seen.add(o.type + "\n" + o.sampleId));
+        return List.copyOf(selected.subList(0, Math.min(3,selected.size())));
+    }
+
+    private static String action(Observation o) {
+        if (o.id.endsWith("work_like:success")) return "点赞";
+        if (o.id.endsWith("work_collect:success")) return "收藏";
+        if (o.id.endsWith("work_follow:success")) return "关注";
+        if (o.id.endsWith("work_comment:success")) return "评论";
+        if (o.id.endsWith("work_reply:success")) return "回复";
+        if (o.id.endsWith("work_share_im:success")) return "分享";
+        return o.id.endsWith("copy_text:success") ? "复制" : "保存";
+    }
+
+    private static int focus(String request, Observation o) {
+        String[] words = switch (o.type) {
+            case "topic" -> new String[]{"话题","标签","主题","topic"};
+            case "authors" -> new String[]{"作者","博主","创作者","author"};
+            case "types" -> new String[]{"类型","形态","图集","视频","type"};
+            case "hours" -> new String[]{"时段","小时","时间段","节奏","周末","工作日","hour"};
+            case "action" -> new String[]{action(o),"操作","功能","action"};
+            case "familiarity" -> new String[]{"重逢","停留","重复","dwell"};
+            case "trend" -> new String[]{"前期","变化","趋势","对照","上周","上月","trend"};
+            case "change" -> new String[]{"保存率","保存入口","保存变化"};
+            case "exploration" -> new String[]{"探索","追问","ai"};
+            default -> new String[0];
+        };
+        int first = Integer.MAX_VALUE;
+        for (String word : words) {
+            int index = request.indexOf(word);
+            if (index >= 0) first = Math.min(first,index);
+        }
+        return first;
+    }
+
     static List<PortraitSnapshot.Insight> insights(long views, long features, long unique, int browseDays,
             List<AnalyticsSnapshot.Rank> authors, List<AnalyticsSnapshot.Rank> topics,
             List<AnalyticsSnapshot.Rank> types, List<AnalyticsSnapshot.Rank> sources,
@@ -68,7 +146,7 @@ public final class PortraitMetrics {
             result.add(new PortraitSnapshot.Insight("daily_rhythm", "你的浏览节奏",
                     "本期有浏览记录的日期为 " + browseDays + " 天；凌晨占 " + percent(night) + "，周末占 " + percent(weekend) + "。",
                     "凌晨定义 00:00–05:59；周末为周六和周日；分母均为本期 " + views + " 次浏览记录。",
-                    "时段和话题的各自占比不能合成为‘深夜喜欢某话题’。周末占比未按工作日/周末天数归一。"));
+                    "时段和话题的各自占比不能合成为‘深夜喜欢某话题’。比较日均次数时仅计有浏览记录的日期。"));
             result.add(new PortraitSnapshot.Insight("familiarity", "重逢与新遇见",
                     "有 " + repeated + " 个作品在不同日期再次出现，占去重作品的 " + percent(ratio(repeated, unique)) + "。",
                     "跨日重复作品 " + repeated + " / 本期去重作品 " + unique + "；总浏览 " + views + " 次。",
@@ -86,10 +164,10 @@ public final class PortraitMetrics {
                     "来源未知 " + unknown + " 次；功能次数与浏览次数分别统计。",
                     "入口、请求、受理和成功是不同阶段，次数不可直接当作任务数。自动操作不能代表主动认可。"));
         }
-        if (views > 0 || features > 0) result.add(new PortraitSnapshot.Insight("change", "这段时间的变化",
-                "本期浏览 " + comparison.currentViews + " 次、功能 " + comparison.currentFeatures
+        if ((views > 0 || features > 0) && !comparison.currentStart.isEmpty()) result.add(new PortraitSnapshot.Insight("change", "这段时间的变化",
+                "截至上个完整自然日，本期浏览 " + comparison.currentViews + " 次、功能 " + comparison.currentFeatures
                         + " 次；等长前期分别为 " + comparison.previousViews + " 次、" + comparison.previousFeatures + " 次。"
-                        + (!comparison.previousComplete ? "前期记录覆盖不足，暂不判断增长或下降。" : "本期包含今天未结束的记录，变化仍会继续。"),
+                        + (!comparison.previousComplete || !comparison.currentComplete ? "记录覆盖不足，暂不判断增长或下降。" : ""),
                 comparison.currentStart + " 至 " + comparison.currentEnd + " 对比 "
                         + comparison.previousStart + " 至 " + comparison.previousEnd + "。",
                 comparison.limitation));
@@ -100,10 +178,11 @@ public final class PortraitMetrics {
                     : comparison.previousTopics.get(0).label + "（" + comparison.previousTopics.get(0).count + " 次出现）";
             result.add(new PortraitSnapshot.Insight("topic_change", "话题主线的迁移",
                     "本期出现最多的话题是 " + currentTopic + "；等长前期为 " + previousTopic + "。"
-                            + (!comparison.previousComplete ? "前期覆盖不完整，只并列已记录内容，暂不判断偏好变化。" : "榜首变化反映接触结构，不能直接等同兴趣变化。"),
+                            + (!comparison.previousViewsComplete ? "前期覆盖不完整，只并列已记录内容，暂不判断偏好变化。"
+                            : !comparison.currentViewsComplete ? "本期覆盖不完整，只并列保留计数。" : "榜首反映接触结构，不能直接等同兴趣变化。"),
                     comparison.previousStart + " 至 " + comparison.previousEnd + " → " + comparison.currentStart + " 至 " + comparison.currentEnd
                             + "；榜单来自全量话题统计，一条作品可有多个话题。",
-                    comparison.limitation + " 本期含今天未结束的记录；尾部合并为其他，未上榜不等于从未接触。"));
+                    comparison.limitation + " 尾部合并为其他，未上榜不等于从未接触。"));
         }
         if (captured > 0) result.add(new PortraitSnapshot.Insight("observed_attention", "有记录的停留片段",
                 "最近保留范围内捕获 " + captured + " 个可见片段，累计确认可见 " + (visible / 1000) + " 秒。",

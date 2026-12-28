@@ -149,6 +149,22 @@ public final class ProviderConnectionTest {
         }
     }
 
+    @Test public void onlyReportSessionsAcceptTheExtendedReadWindow() throws Exception {
+        try (MockWebServer server = new MockWebServer(); Loopback report = new Loopback(true);
+                Loopback ordinary = new Loopback()) {
+            server.enqueue(new MockResponse().setBody("ok"));
+            ProviderConnection other = ordinary.open(server);
+            other.setReadTimeout(600_000);
+            assertThrows(IOException.class, other::getResponseCode);
+            assertEquals(0, server.getRequestCount());
+            ProviderConnection page = report.open(server);
+            page.setConnectTimeout(120_000);
+            page.setReadTimeout(600_000);
+            assertEquals(200, page.getResponseCode());
+            assertEquals(1, server.getRequestCount());
+        }
+    }
+
     private static void runWorker(Runnable task) {
         Thread thread = new Thread(task, "provider-wire-test");
         thread.setDaemon(true);
@@ -156,14 +172,16 @@ public final class ProviderConnectionTest {
     }
 
     private static final class Loopback implements ProviderConnection.Pipe, AutoCloseable {
-        final ProviderHttp service = new ProviderHttp();
+        final ProviderHttp service;
         final CountDownLatch finished = new CountDownLatch(1);
         final Socket client;
         final Socket serviceSocket;
         final DataInputStream input;
         final DataOutputStream output;
 
-        Loopback() throws IOException {
+        Loopback() throws IOException { this(false); }
+        Loopback(boolean report) throws IOException {
+            service = new ProviderHttp(report);
             InetAddress local = InetAddress.getLoopbackAddress();
             try (ServerSocket listener = new ServerSocket(0, 1, local)) {
                 client = new Socket(local, listener.getLocalPort());

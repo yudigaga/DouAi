@@ -43,7 +43,7 @@ public final class AnalyticsBackup {
             new Table("meta", "key,value", 4, 0),
             new Table("visits", "token,work_hash,type,day,hour,source,started,visible_ms,ended,end_reason,author_hash,duration_band,image_band,is_ad", 20_000, 0),
             new Table("visit_topics", "token,topic", 200_000, 0, 1),
-            new Table("actions", "id,day,token,feature,source,stage,ts", 30_000, 0),
+            new Table("actions", "id,day,token,feature,source,stage,ts,event_ref", 30_000, 0),
             new Table("collection_boundaries", "id,ts,enabled", 100_000, 0),
             new Table("flow_events", "id,operation_id,token,kind,stage,task,day,ts,seq", 30_000, 0),
             new Table("source_coverage", "source,status,since,trimmed_before", 16, 0),
@@ -114,7 +114,7 @@ public final class AnalyticsBackup {
             exact(payload, "version", "capturedAt", "tables", "context");
             reason = BackupValidationException.Reason.ANALYTICS_VERSION;
             field = "version";
-            int version = (int) integer(payload.get("version"), 1, 3);
+            int version = (int) integer(payload.get("version"), 1, 4);
             reason = BackupValidationException.Reason.CAPTURED_AT_RANGE;
             field = "capturedAt";
             long captured = integer(payload.get("capturedAt"), 0, System.currentTimeMillis() + 300_000);
@@ -133,6 +133,7 @@ public final class AnalyticsBackup {
             LocalPortraitContext.State state = LocalPortraitContext.backupState(purpose, feedback);
             Map<String, List<Object[]>> result = new LinkedHashMap<>(); int rows = 0;
             Set<String> visits = new HashSet<>();
+            Set<String> eventRefs = new HashSet<>();
             Set<String> flowKeys = new HashSet<>(), flowSeq = new HashSet<>();
             Map<String,List<Object>> flowOrigins = new LinkedHashMap<>();
             long views = 0, features = 0; String first = "", last = "";
@@ -148,6 +149,7 @@ public final class AnalyticsBackup {
                     field = table.name;
                     JSONArray row = incoming.getJSONArray(index);
                     int expected = table.columns.length - (version == 1 && table.name.equals("visits") ? 4 : version == 2 && table.name.equals("flow_events") ? 1 : 0);
+                    if (version < 4 && table.name.equals("actions")) expected--;
                     if (row.length() != expected) throw invalid();
                     Object[] cells = new Object[table.columns.length];
                     for (int column = 0; column < row.length(); column++) {
@@ -169,6 +171,7 @@ public final class AnalyticsBackup {
                         if (last.isEmpty() || day.compareTo(last) > 0) last = day;
                     }
                     if (table.name.equals("visits")) visits.add((String) cells[0]);
+                    if (table.name.equals("actions") && cells[7] != null && !eventRefs.add((String) cells[7])) throw invalid();
                     if (table.name.equals("flow_events")) {
                         if (!flowKeys.add(cells[1] + ":" + cells[4] + ":" + cells[5])) throw invalid();
                         if (cells[8] != null && (!"ai".equals(cells[3]) || !flowSeq.add(cells[1]+":"+cells[8]))) throw invalid();
@@ -278,7 +281,7 @@ public final class AnalyticsBackup {
                 }
                 tables.put(table.name, values);
             }
-            return new JSONObject().put("version", 3).put("capturedAt", capturedAt).put("tables", tables);
+            return new JSONObject().put("version", 4).put("capturedAt", capturedAt).put("tables", tables);
         } catch (RuntimeException failure) { throw failure; }
         catch (Exception failure) { throw invalid(); }
     }
@@ -304,8 +307,8 @@ public final class AnalyticsBackup {
     }
 
     private static Object validateCell(String table, String column, Object value, long captured, LocalDate lastDay) {
-        if (List.of("author_hash", "duration_band", "image_band", "is_ad", "trimmed_before").contains(column) && value == JSONObject.NULL) return null;
-        if (column.equals("author_hash")) { String hash = text(value,64,false); if (!hash.matches("[a-f0-9]{64}")) throw invalid(); return hash; }
+        if (List.of("author_hash", "event_ref", "duration_band", "image_band", "is_ad", "trimmed_before").contains(column) && value == JSONObject.NULL) return null;
+        if (column.equals("author_hash") || column.equals("event_ref")) { String hash = text(value,64,false); if (!hash.matches("[a-f0-9]{64}")) throw invalid(); return hash; }
         if (column.equals("duration_band")) return enumeration(value,"under_15s","15_59s","1_5m","5m_plus");
         if (column.equals("image_band")) return enumeration(value,"1","2_5","6_10","11_plus");
         if (column.equals("is_ad")) return integer(value,0,1);
@@ -314,7 +317,7 @@ public final class AnalyticsBackup {
         if (table.equals("queue_gaps") && column.equals("source")) return enumeration(value,"summary","history","visit_history","visits","events","dwell","ai","download","playback","speed","backward");
         if (column.equals("since") || column.equals("trimmed_before")) return integer(value,0,captured);
         if (column.equals("status")) return enumeration(value,"available","unavailable","unknown");
-        if (table.equals("source_coverage") && column.equals("source")) return enumeration(value,"metadata","download","ai","gesture","playback","events","visits");
+        if (table.equals("source_coverage") && column.equals("source")) return enumeration(value,"metadata","download","ai","gesture","playback","events","visits","like","collect","follow","comment","share_im","share_out");
         if (table.equals("flow_events") && column.equals("kind")) return enumeration(value,"download","ai","playback","speed","backward");
         if (table.equals("flow_events") && column.equals("stage")) return enumeration(value,"entry","request","accepted","task_end","output_closed","cancelled","failure","generated","dispatched","visible","followup_click","more_click","video_click","route_dispatched","manual_select","restore","inherited","requested","readback","playing","paused","ended","confirmed");
         if (column.equals("day")) {

@@ -235,7 +235,7 @@ public final class HelpDialogTest {
         String reading = helpPart("reading-41", "记下和找回片段");
         String commentBookmarks = helpPart("reading-41", "评论筛选与收藏");
         String pauseAndSpeed = helpPart("reading-41", "观看暂停与作者倍速");
-        String analytics = helpPart("analytics", "开始记录");
+        String analytics = helpPart("analytics", "首次使用");
         String downloads = helpPart("downloads", "查看下载进度或取消");
         String automation = helpPart("automation", "发送与记录");
         String autoReply = helpPart("auto_reply", "评论回复额度、提示与记录");
@@ -249,6 +249,8 @@ public final class HelpDialogTest {
         assertTrue(pauseAndSpeed.contains("在手势、快捷菜单或侧边栏通过“作者倍速”动作"));
         assertFalse(pauseAndSpeed.contains("设置作者倍速菜单"));
         assertTrue(analytics.contains("侧边栏"));
+        assertTrue(analytics.contains("开启本地记录"));
+        assertTrue(analytics.contains("更多 → 导出与分享 → 完整报告"));
         assertFalse(analytics.contains("设置的“扩展功能"));
         assertTrue(downloads.contains("侧边栏"));
         assertFalse(downloads.contains("下载相关 → 下载任务"));

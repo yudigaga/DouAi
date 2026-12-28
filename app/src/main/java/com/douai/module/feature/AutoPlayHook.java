@@ -640,7 +640,9 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
             boolean covered=frame!=null && beginHandoff(frame,aid,panel,currentPager,targetDirection,dispatcher);
             boolean smooth=!covered;
             attempted = true;
-            com.douai.module.analytics.LocalAnalytics.markAutomaticAdvance();
+            Object page = HostTargets.invoke(currentPager, "getCurrentItem");
+            com.douai.module.analytics.LocalAnalytics.markAutomaticAdvance(panel, currentPager,
+                    page instanceof Integer && (int) page >= 0 ? (int) page + targetDirection : -1);
             operation.stage("native_advance", "direction=" + targetDirection
                     + ";smooth_scroll="+smooth+";request_only=true;transition_frame=" + covered);
             Object moved;

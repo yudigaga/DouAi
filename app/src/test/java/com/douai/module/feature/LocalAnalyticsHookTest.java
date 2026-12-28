@@ -1,6 +1,7 @@
 package com.douai.module.feature;
 
 import android.app.Activity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 
@@ -78,7 +79,15 @@ public final class LocalAnalyticsHookTest {
     public static final class Params { public Panel mFeedContext = new Panel(); }
     public static final class Panel {
         public Holder current;
+        public Pager f;
         public Object getCurrentViewHolderP() { return current; }
+    }
+    public static final class Pager extends FrameLayout {
+        int index;
+        boolean accept = true;
+        Pager(Activity owner) { super(owner); }
+        public int getCurrentItem() { return index; }
+        @Override public boolean dispatchTouchEvent(MotionEvent event) { return accept; }
     }
     public static final class ImageHolder {
         public FrameLayout f;
@@ -95,15 +104,75 @@ public final class LocalAnalyticsHookTest {
         @Override public boolean hasWindowFocus() { return focused; }
     }
 
-    @Test public void installsOnlySelectionHooksAndDeduplicatesBothVideoCallbacks() throws Throwable {
+    @Test public void installsSelectionAndPagerHooksAndDeduplicatesBothVideoCallbacks() throws Throwable {
         try (Fixture f = new Fixture()) {
-            assertEquals(3, f.harness.interceptors.size());
+            assertEquals(4, f.harness.interceptors.size());
             assertFalse(f.harness.interceptors.containsKey(Holder.class.getMethod("bind")));
             f.select();
             f.harness.invoke(Holder.class.getMethod("selected", int.class), f.holder, 1);
             assertEquals(1, f.count());
             f.holder.aid = "two"; f.select(); assertEquals(2, f.count());
             f.holder.aid = "one"; f.select(); assertEquals(3, f.count());
+        }
+    }
+
+    @Test public void samePagerGesturePairsOnceInEitherDirectionAfterAutomaticAdvance() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            f.select(); f.count();
+            Panel panel = f.holder.A2.mFeedContext;
+            LocalAnalytics.markAutomaticAdvance(panel, panel.f, 1);
+            f.page(1, "automatic");
+            f.swipe(800, 200);
+            f.page(2, "next");
+            f.select(); f.count();
+            f.swipe(150, 700);
+            f.page(1, "automatic");
+            f.page(2, "jump");
+            f.focus(false); f.focus(true); f.count();
+            var behavior = f.store.snapshot(7).portrait.evidence.behavior;
+            assertEquals(2, behavior.manual);
+            assertEquals(1, behavior.automatic);
+            assertEquals(1, behavior.system);
+            assertEquals(2, behavior.unknown);
+            assertEquals(5, f.count());
+        }
+    }
+
+    @Test public void staleUnmatchedCancelledAndInterruptedGesturesDoNotMarkSelections() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            f.select(); f.count();
+            f.swipe(800, 200);
+            f.page(2, "jump");
+            f.swipe(800, 200);
+            ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(1501));
+            f.page(3, "expired");
+            f.touch(MotionEvent.ACTION_DOWN, 800);
+            f.touch(MotionEvent.ACTION_CANCEL, 200);
+            f.page(4, "cancel");
+            f.swipe(800, 200);
+            f.holder.A2.mFeedContext.f = new Pager(f.activity);
+            f.page(5, "other-pager");
+            f.swipe(800, 200);
+            Panel replacement = new Panel();
+            replacement.f = f.holder.A2.mFeedContext.f;
+            replacement.current = f.holder;
+            f.holder.A2.mFeedContext = replacement;
+            f.page(6, "other-panel");
+            f.swipe(600, 600);
+            f.page(7, "tap");
+            f.swipe(600, 800);
+            f.page(8, "wrong-way");
+            replacement.f.accept = false;
+            f.swipe(800, 200);
+            f.page(9, "rejected");
+            replacement.f.accept = true;
+            f.swipe(800, 200);
+            f.focus(false); f.focus(true); f.count();
+            f.page(10, "after-resume");
+            var behavior = f.store.snapshot(7).portrait.evidence.behavior;
+            assertEquals(0, behavior.manual);
+            assertEquals(1, behavior.system);
+            assertEquals(10, behavior.unknown);
         }
     }
 
@@ -341,6 +410,7 @@ public final class LocalAnalyticsHookTest {
                     View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY));
             decor.layout(0, 0, 500, 1000);
             holder.w = root; holder.A2.mFeedContext.current = holder;
+            holder.A2.mFeedContext.f = new Pager(activity);
             if (modern) ((ModernHolder) holder).B2.mFeedContext.current = holder;
             hook = LocalAnalyticsHook.install(harness.framework, report(holder.getClass()), getClass().getClassLoader(),
                     activity, ignored -> { });
@@ -352,6 +422,21 @@ public final class LocalAnalyticsHookTest {
                     LocalAnalyticsHook.visible(root, activity));
         }
         void select() throws Throwable { harness.invoke(holder.getClass().getMethod("pageSelected"), holder); }
+        void touch(int action, int y) throws Throwable {
+            MotionEvent event = MotionEvent.obtain(0, 0, action, 50, y, 0);
+            try {
+                harness.invoke(Pager.class.getMethod("dispatchTouchEvent", MotionEvent.class), holder.A2.mFeedContext.f, event);
+            } finally { event.recycle(); }
+        }
+        void swipe(int down, int up) throws Throwable {
+            touch(MotionEvent.ACTION_DOWN, down);
+            touch(MotionEvent.ACTION_UP, up);
+        }
+        void page(int index, String id) throws Throwable {
+            holder.A2.mFeedContext.f.index = index;
+            holder.aid = id;
+            select(); count();
+        }
         void focus(boolean focused) throws Exception {
             root.focused = focused;
             Method dispatch = android.view.ViewTreeObserver.class.getDeclaredMethod("dispatchOnWindowFocusChange", boolean.class);
@@ -371,6 +456,7 @@ public final class LocalAnalyticsHookTest {
         addType(results, "feed_holder_main_root", holderType);
         add(results, "image_holder_page_selected", ImageHolder.class.getMethod("pageSelected"));
         addType(results, "image_holder_main_root", ImageHolder.class);
+        add(results, "auto_slide_pager_touch", Pager.class.getMethod("dispatchTouchEvent", MotionEvent.class));
         return new HostScanReport("fixture", results, false);
     }
     private static void add(List<RuleScanResult> results, String id, Method target) {

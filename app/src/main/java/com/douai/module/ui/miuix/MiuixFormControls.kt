@@ -54,6 +54,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.douai.module.BuildConfig
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -80,6 +81,9 @@ object MiuixFormControls {
 
     @JvmStatic
     fun button(context: Context): android.widget.Button = FormButton(context)
+
+    @JvmStatic
+    fun primaryButton(context: Context): android.widget.Button = FormButton(context, compact = false, primary = true)
 
     @JvmStatic
     fun compactButton(context: Context): android.widget.Button = FormButton(context, compact = true)
@@ -476,7 +480,11 @@ private class ButtonState : ControlState("miuix.form.button") {
     var text by mutableStateOf("")
 }
 
-private class FormButton(context: Context, private val compact: Boolean) : android.widget.Button(context), FormControl {
+private class FormButton(
+    context: Context,
+    private val compact: Boolean,
+    private val primary: Boolean = false,
+) : android.widget.Button(context), FormControl {
     constructor(context: Context) : this(context, false)
 
     private var state: ButtonState? = null
@@ -494,6 +502,7 @@ private class FormButton(context: Context, private val compact: Boolean) : andro
             } else Button(
                 onClick = { performClick() },
                 enabled = state.enabled,
+                colors = if (primary) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors(),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(state.tag),
             ) { Text(state.text) }
         }

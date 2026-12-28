@@ -45,6 +45,84 @@ public final class ResponsesAnalysisStreamTest {
         assertEquals("from delta", read(delta("from delta") + noSnapshot));
     }
 
+    @Test public void reportCombinesIndexedSnapshotsOnlyAfterTheResponseCompletes() throws Exception {
+        String first = event(new JSONObject().put("type", "response.output_text.done").put("text", "one"));
+        String second = "event: response.content_part.done\ndata: {\"content_index\":1,"
+                + "\"part\":{\"type\":\"output_text\",\"text\":\"two\"}}\n\n";
+        String item = event(new JSONObject().put("type", "response.output_item.done")
+                .put("item", new JSONObject().put("type", "message").put("role", "assistant")
+                        .put("status", "completed").put("content", new JSONArray()
+                                .put(new JSONObject().put("type", "output_text").put("text", "one"))
+                                .put(new JSONObject().put("type", "output_text").put("text", "two")))));
+        String terminal = event(new JSONObject().put("type", "response.completed")
+                .put("response", new JSONObject().put("status", "completed")));
+        String frames = delta("o") + second + first + first + item;
+        assertEquals("onetwo", report(frames + terminal));
+        assertEquals("onetwo", report(frames + completed("onetwo")));
+        assertEquals("onetwo", report(item + terminal));
+        assertEquals("one", report(first + terminal));
+        assertFailure(first + terminal, ResponsesAnalysisStream.Failure.Kind.EMPTY);
+        for (String rejected : List.of(frames, frames + "data: [DONE]\n\n", frames + completed("different"),
+                first + first.replace("\"one\"", "\"different\"") + terminal, delta("other") + first + terminal,
+                first + delta("after") + terminal, item.replace("completed", "incomplete") + terminal)) {
+            assertThrows(ResponsesAnalysisStream.Failure.class, () -> report(rejected));
+        }
+    }
+
+    @Test public void reportSnapshotBoundsAndMessageOwnershipAreEnforced() throws Exception {
+        String terminal = event(new JSONObject().put("type", "response.completed")
+                .put("response", new JSONObject().put("status", "completed")));
+        String oversized = event(new JSONObject().put("type", "response.output_text.done")
+                .put("text", "x".repeat(4033)));
+        assertEquals(ResponsesAnalysisStream.Failure.Kind.OVERLONG,
+                assertThrows(ResponsesAnalysisStream.Failure.class, () -> report(oversized + terminal)).kind);
+        for (String type : List.of("reasoning", "function_call", "message")) {
+            String item = event(new JSONObject().put("type", "response.output_item.done")
+                    .put("item", new JSONObject().put("type", type).put("role", "user")
+                            .put("content", new JSONArray().put(new JSONObject().put("type", "output_text")
+                                    .put("text", "PRIVATE_TEXT")))));
+            assertThrows(ResponsesAnalysisStream.Failure.class, () -> report(item + terminal));
+        }
+    }
+
+    @Test public void reportUnderstandsAStalledStreamWithoutRecordingUnknownData() throws Exception {
+        String stream = "data: {\"type\":\"response.created\"}\n\n: PRIVATE_HEARTBEAT\n\n"
+                + event(new JSONObject().put("type", "response.reasoning_text.delta").put("delta", "PRIVATE_REASON"))
+                + event(new JSONObject().put("type", "PRIVATE_EVENT").put("text", "PRIVATE_VALUE"))
+                + "data: {\"type\":\"response.output_text.delta\",\"delta\":\"PRIVATE_UNFRAMED\"}\n";
+        byte[] payload = stream.getBytes(StandardCharsets.UTF_8);
+        InputStream stalled = new java.io.FilterInputStream(new ByteArrayInputStream(payload)) {
+            @Override public int read(byte[] bytes, int offset, int length) throws java.io.IOException {
+                int count = in.read(bytes, offset, length);
+                if (count < 0) throw new SocketTimeoutException("synthetic");
+                return count;
+            }
+        };
+        var metrics = new ResponsesAnalysisStream.ReportStream();
+        var guard = new ResponsesAnalysisStream.IoGuard() {
+            @Override public void check() { }
+            @Override public ResponsesAnalysisStream.ReportStream reportStream() { return metrics; }
+        };
+        assertThrows(SocketTimeoutException.class, () -> ResponsesAnalysisStream.read(stalled, 4032, guard, ignored -> {}));
+        String evidence = metrics.evidence();
+        assertTrue(evidence, evidence.contains("sse_bytes=" + payload.length + ";"));
+        assertTrue(evidence, evidence.contains("sse_events=3;"));
+        assertTrue(evidence, evidence.contains("sse_heartbeats=1;"));
+        assertTrue(evidence, evidence.contains("sse_last_event=other;"));
+        assertTrue(evidence, evidence.contains("sse_progress=reasoning;"));
+        assertTrue(evidence, evidence.contains("sse_progress_age_ms="));
+        assertFalse(evidence.contains("PRIVATE_"));
+        assertFalse(metrics.label().contains("PRIVATE_"));
+    }
+
+    private static String report(String stream) throws Exception {
+        return ResponsesAnalysisStream.read(bytes(stream), 4032, new ResponsesAnalysisStream.IoGuard() {
+            final ResponsesAnalysisStream.ReportStream metrics = new ResponsesAnalysisStream.ReportStream();
+            @Override public void check() {}
+            @Override public ResponsesAnalysisStream.ReportStream reportStream() { return metrics; }
+        }, ignored -> {});
+    }
+
     @Test public void reasoningToolsAndUnknownEventsNeverBecomeBodyOrDiagnostics() throws Exception {
         List<String> diagnostics = new ArrayList<>();
         String stream = event(new JSONObject().put("type", "response.reasoning_text.delta").put("delta", "PRIVATE_REASONING"))

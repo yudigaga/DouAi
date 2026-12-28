@@ -8,6 +8,7 @@ import com.douai.module.diagnostics.DouAiLog;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
@@ -46,6 +48,7 @@ import java.util.function.Supplier;
 public final class LocalAnalytics implements AutoCloseable {
     public static final int RETENTION_DAYS = 365;
     public static final int VISIT_RETENTION_DAYS = 30;
+    public static final long HEARTBEAT_MILLIS = 750;
     private static final long MAX_VISIBLE_MILLIS = 30 * 60 * 1000L;
     private static final int MAX_VISITS = 20_000;
     private static final int QUEUE_CAPACITY = 256;
@@ -53,6 +56,9 @@ public final class LocalAnalytics implements AutoCloseable {
     private static final Map<String, LocalAnalytics> INSTANCES = new HashMap<>();
     private static volatile LocalAnalytics active;
     private static long automaticAdvanceAt = -1;
+    private static WeakReference<Object> automaticPanel = new WeakReference<>(null);
+    private static WeakReference<Object> automaticPager = new WeakReference<>(null);
+    private static int automaticTarget;
 
     private final File directory;
     private final AtomicFile enabledFile;
@@ -77,13 +83,21 @@ public final class LocalAnalytics implements AutoCloseable {
     private boolean trimVisitsPending, trimActionsPending;
     private Visit currentVisit;
     private Visit windowCoveredVisit;
+    private final Set<Reaction> pendingReactions = Collections.newSetFromMap(new WeakHashMap<>());
+    private long reactionOrder;
+    private final Set<String> reactionSources = new HashSet<>();
+    private long reactionEpoch;
+    private long reactionCoverageGeneration = -1;
 
     private static final class Visit {
-        final String token, workHash;
+        final String token, workHash, authorHash;
         final long generation, started;
+        final boolean advertisement;
         long visibleMillis, persistedMillis;
-        Visit(String token, String workHash, long generation, long started) {
+        Visit(String token, String workHash, String authorHash, long generation, long started, boolean advertisement) {
             this.token = token; this.workHash = workHash; this.generation = generation; this.started = started;
+            this.authorHash = authorHash;
+            this.advertisement = advertisement;
         }
     }
 
@@ -104,12 +118,23 @@ public final class LocalAnalytics implements AutoCloseable {
 
     public static void initialize(Context context) { active = get(context); }
 
-    public static synchronized void markAutomaticAdvance() { automaticAdvanceAt = android.os.SystemClock.elapsedRealtime(); }
-    public static synchronized void cancelAutomaticAdvance() { automaticAdvanceAt = -1; }
-    public static synchronized String consumeAdvanceSource() {
-        long elapsed = android.os.SystemClock.elapsedRealtime() - automaticAdvanceAt;
-        boolean automatic = automaticAdvanceAt >= 0 && elapsed >= 0 && elapsed <= 3000;
+    public static synchronized void markAutomaticAdvance(Object panel, Object pager, int target) {
+        automaticPanel = new WeakReference<>(panel);
+        automaticPager = new WeakReference<>(pager);
+        automaticTarget = target;
+        automaticAdvanceAt = android.os.SystemClock.elapsedRealtime();
+    }
+    public static synchronized void cancelAutomaticAdvance() {
+        automaticPanel.clear();
+        automaticPager.clear();
         automaticAdvanceAt = -1;
+    }
+    public static synchronized String consumeAdvanceSource(Object panel, Object pager, int page) {
+        long elapsed = android.os.SystemClock.elapsedRealtime() - automaticAdvanceAt;
+        boolean automatic = automaticAdvanceAt >= 0 && elapsed >= 0 && elapsed <= 3000
+                && panel != null && panel == automaticPanel.get() && pager != null && pager == automaticPager.get()
+                && page >= 0 && page == automaticTarget;
+        cancelAutomaticAdvance();
         return automatic ? "automatic" : "unknown";
     }
 
@@ -319,6 +344,8 @@ public final class LocalAnalytics implements AutoCloseable {
                 }
                 boolean countView = !workHash.equals(lastWorkHash) || !local.toLocalDate().equals(lastWorkDay);
                 String visitToken = source == null ? null : UUID.randomUUID().toString();
+                boolean newCoverage = visitToken != null && reactionCoverageGeneration != token;
+                List<String> sources = newCoverage ? List.copyOf(reactionSources) : List.of();
                 boolean queued = enqueueWrite(token, local.toLocalDate(), visitToken == null ? "history" : countView ? "visit_history" : "visits", db -> {
                     if (visitToken != null) {
                         db.execSQL("INSERT INTO visits(token,work_hash,type,day,hour,source,started,visible_ms,ended,end_reason,author_hash,duration_band,image_band,is_ad) VALUES (?,?,?,?,?,?,?,0,0,'',?,?,?,?)",
@@ -326,6 +353,7 @@ public final class LocalAnalytics implements AutoCloseable {
                         for (String topic : uniqueTopics) db.execSQL("INSERT OR IGNORE INTO visit_topics(token,topic) VALUES (?,?)", new Object[]{visitToken, topic});
                         markAvailable(db, "metadata", timestamp);
                         markAvailable(db, "visits", timestamp);
+                        for (String available : sources) markAvailable(db, available, timestamp);
                         trimVisitsPending = true;
                     }
                     if (!countView) return;
@@ -346,7 +374,10 @@ public final class LocalAnalytics implements AutoCloseable {
                 if (queued) {
                     lastWorkHash = workHash;
                     lastWorkDay = local.toLocalDate();
-                    if (visitToken != null) currentVisit = new Visit(visitToken, workHash, token, timestamp);
+                    if (visitToken != null) {
+                        currentVisit = new Visit(visitToken, workHash, segmentAuthorHash, token, timestamp, Boolean.TRUE.equals(advertisement));
+                        if (newCoverage) reactionCoverageGeneration = token;
+                    }
                     return visitToken;
                 }
             }
@@ -390,6 +421,248 @@ public final class LocalAnalytics implements AutoCloseable {
         if (visit == null || visit.generation != generation || workId == null) return false;
         try { return visit.workHash.equals(hash(workId.trim())); }
         catch (Exception ignored) { return false; }
+    }
+
+    /** A request can finish after its card disappears. Its identity stays bound to the original visit. */
+    public final class Reaction {
+        private final Visit visit;
+        private final String kind, feature, source;
+        private final long order, requestedAt;
+
+        private Reaction(Visit visit, String kind, boolean positive, String source) {
+            this.visit = visit;
+            this.kind = kind;
+            this.feature = (positive ? "work_" : "work_un") + kind;
+            this.source = "manual".equals(source) || "automatic".equals(source) ? source : "unknown";
+            this.order = ++reactionOrder;
+            this.requestedAt = clock.millis();
+        }
+
+        public void failure() {
+            synchronized (stateLock) { pendingReactions.remove(this); }
+        }
+
+        public void success(String workId) {
+            synchronized (stateLock) {
+                if (!pendingReactions.remove(this) || !isEnabled() || !matchesWork(visit, workId)) return;
+                // Compare dispatch order even when two opposite requests share a millisecond.
+                boolean follow = "follow".equals(kind);
+                String subject = follow ? visit.authorHash : visit.workHash;
+                pendingReactions.removeIf(other -> other.order < order && other.kind.equals(kind)
+                        && subject.equals(follow ? other.visit.authorHash : other.visit.workHash));
+                LocalDate day = Instant.ofEpochMilli(visit.started).atZone(zone.get()).toLocalDate();
+                enqueueWrite(visit.generation, day, "events", db -> {
+                    if (day.isBefore(today().minusDays(VISIT_RETENTION_DAYS - 1L))) return;
+                    String[] args = {subject, "work_" + kind, "work_un" + kind};
+                    try (Cursor last = db.rawQuery("SELECT a.feature FROM visits v JOIN actions a ON a.token=v.token "
+                            + (follow ? "WHERE v.author_hash=? " : "WHERE v.work_hash=? ")
+                            + "AND a.feature IN (?,?) AND a.stage='success' "
+                            + "ORDER BY a.ts DESC,a.id DESC LIMIT 1", args)) {
+                        if (last.moveToFirst() && feature.equals(last.getString(0))) return;
+                    }
+                    // Trimming can remove an original visit while a request is in flight.
+                    db.execSQL("INSERT INTO actions(day,token,feature,source,stage,ts) "
+                                    + "SELECT day,token,?,?,'success',? FROM visits WHERE token=? AND work_hash=?",
+                            new Object[]{feature, source, requestedAt, visit.token, visit.workHash});
+                    if (scalar(db, "SELECT changes()", null) == 0) return;
+                    markAvailable(db, kind, visit.started);
+                    db.execSQL("UPDATE source_coverage SET since=? WHERE source=? AND since>?",
+                            new Object[]{visit.started, kind, visit.started});
+                    markAvailable(db, "events", requestedAt);
+                    trimActionsPending = true;
+                });
+            }
+        }
+    }
+
+    public void reactionAvailable(String kind) {
+        synchronized (stateLock) {
+            if (!List.of("like", "collect", "follow", "comment", "share_im", "share_out").contains(kind))
+                throw new IllegalArgumentException("Unknown interaction source");
+            if (reactionSources.add(kind)) reactionCoverageGeneration = -1;
+        }
+    }
+
+    public void detachReactions() {
+        synchronized (stateLock) {
+            pendingReactions.clear();
+            reactionSources.clear();
+            reactionEpoch++;
+        }
+    }
+
+    public Reaction beginReaction(String workId, String kind, boolean positive, String source) {
+        synchronized (stateLock) {
+            if (!isEnabled() || currentVisit == null || currentVisit.advertisement
+                    || !matchesWork(currentVisit, workId)) return null;
+            if (!("like".equals(kind) || "collect".equals(kind)) || !reactionSources.contains(kind)) return null;
+            Reaction request = new Reaction(currentVisit, kind, positive, source);
+            pendingReactions.add(request);
+            return request;
+        }
+    }
+
+    private Visit interactionVisit(String workId, String kind, boolean allowCovered) {
+        Visit visit = currentVisit == null && allowCovered ? windowCoveredVisit : currentVisit;
+        return isEnabled() && reactionSources.contains(kind) && matchesWork(visit, workId)
+                && !visit.advertisement ? visit : null;
+    }
+
+    public Reaction beginFollow(String workId, String authorId, boolean positive, String source, boolean fromMenu) {
+        synchronized (stateLock) {
+            Visit visit = interactionVisit(workId, "follow", fromMenu);
+            if (visit == null || authorId == null || authorId.trim().isEmpty()
+                    || !hash("id:" + authorId.trim()).equals(visit.authorHash)) return null;
+            Reaction request = new Reaction(visit, "follow", positive, source);
+            pendingReactions.add(request);
+            return request;
+        }
+    }
+
+    /** Keep only the visit and the local operation time across the asynchronous send. */
+    private abstract class Submission {
+        final Visit visit;
+        final String source;
+        final long epoch, time;
+        private boolean finished;
+        boolean retryable;
+
+        Submission(Visit visit, String source, long time) {
+            this.visit = visit;
+            this.source = "manual".equals(source) || "automatic".equals(source) ? source : "unknown";
+            this.epoch = reactionEpoch;
+            this.time = time;
+        }
+
+        public final void failure() {
+            synchronized (stateLock) {
+                if (finished) return;
+                finished = true;
+                retryable = true;
+            }
+        }
+
+        public final void success(String workId, String identity) {
+            synchronized (stateLock) {
+                if (finished) return;
+                finished = true;
+                if (!isEnabled() || epoch != reactionEpoch || !matchesWork(visit, workId)
+                        || identity == null || identity.trim().isEmpty() || "0".equals(identity.trim())) return;
+                record(identity.trim());
+            }
+        }
+
+        abstract void record(String identity);
+    }
+
+    public final class Publication extends Submission {
+        private final boolean reply;
+        private Publication(Visit visit, String source, boolean reply) {
+            super(visit, source, clock.millis());
+            this.reply = reply;
+        }
+        public Publication retry() {
+            synchronized (stateLock) {
+                if (!retryable || !isEnabled() || epoch != reactionEpoch || visit.generation != generation) return null;
+                retryable = false;
+                return new Publication(visit, source, reply);
+            }
+        }
+        @Override void record(String cid) {
+            recordSubmission(visit, "comment", source, time, reply ? "work_reply" : "work_comment",
+                    hash("comment:" + cid), null);
+        }
+    }
+
+    public Publication beginPublication(String workId, boolean reply, String source) {
+        synchronized (stateLock) {
+            Visit visit = interactionVisit(workId, "comment", true);
+            return visit == null ? null : new Publication(visit, source, reply);
+        }
+    }
+
+    public final class ShareOrigin {
+        private final Visit visit;
+        private final long epoch, time;
+        private final Set<String> acceptedTargets = new HashSet<>();
+        private ShareOrigin(Visit visit) {
+            this.visit = visit;
+            this.epoch = reactionEpoch;
+            this.time = clock.millis();
+        }
+
+        public ShareAttempt begin(String source, String sessionId) {
+            synchronized (stateLock) {
+                if (!isEnabled() || epoch != reactionEpoch || visit.generation != generation
+                        || sessionId == null || sessionId.trim().isEmpty()) return null;
+                return new ShareAttempt(this, source, hash("session:" + sessionId.trim()));
+            }
+        }
+    }
+
+    public ShareOrigin captureImShare(String workId) {
+        synchronized (stateLock) {
+            Visit visit = interactionVisit(workId, "share_im", true);
+            return visit == null ? null : new ShareOrigin(visit);
+        }
+    }
+
+    public ShareAttempt beginImShare(String workId, String source, String sessionId) {
+        ShareOrigin origin = captureImShare(workId);
+        return origin == null ? null : origin.begin(source, sessionId);
+    }
+
+    public final class ShareAttempt extends Submission {
+        private final ShareOrigin origin;
+        private final String session;
+        private ShareAttempt(ShareOrigin origin, String source, String session) {
+            super(origin.visit, source, origin.time);
+            this.origin = origin;
+            this.session = session;
+        }
+        /** Two separate contact objects may refer to the same conversation in one selection. */
+        public void accepted(String workId, String messageId, String conversation) {
+            synchronized (stateLock) {
+                if (conversation != null && !conversation.isEmpty()
+                        && !origin.acceptedTargets.add(hash(session + ":" + conversation))) {
+                    failure();
+                    return;
+                }
+                success(workId, messageId);
+            }
+        }
+        @Override void record(String messageId) {
+            recordSubmission(visit, "share_im", source, time, "work_share_target",
+                    hash("message:" + messageId), session);
+        }
+    }
+
+    public void externalShareIntent(String workId, String channel, String source) {
+        if (!List.of("weixin", "weixin_moments", "qq", "qzone", "weibo", "copy", "token").contains(channel)) return;
+        synchronized (stateLock) {
+            Visit visit = interactionVisit(workId, "share_out", true);
+            if (visit != null) recordSubmission(visit, "share_out", normalizeSource(source), clock.millis(),
+                    "share_intent_" + channel, hash("intent:" + UUID.randomUUID()), null);
+        }
+    }
+
+    private void recordSubmission(Visit visit, String kind, String source, long time,
+                                  String feature, String ref, String session) {
+        LocalDate day = Instant.ofEpochMilli(visit.started).atZone(zone.get()).toLocalDate();
+        enqueueWrite(visit.generation, day, "events", db -> {
+            if (day.isBefore(today().minusDays(VISIT_RETENTION_DAYS - 1L))) return;
+            String insert = "INSERT OR IGNORE INTO actions(day,token,feature,source,stage,ts,event_ref) "
+                    + "SELECT day,token,?,?,?,?,? FROM visits WHERE token=? AND work_hash=?";
+            String stage = "share_out".equals(kind) ? "entry" : "success";
+            db.execSQL(insert, new Object[]{feature,source,stage,time,ref,visit.token,visit.workHash});
+            if (scalar(db, "SELECT changes()", null) == 0) return;
+            // Every accepted work message counts once, but a multi-select has a single session.
+            if (session != null) db.execSQL(insert, new Object[]{"work_share_im",source,stage,time,session,visit.token,visit.workHash});
+            markAvailable(db, kind, visit.started);
+            db.execSQL("UPDATE source_coverage SET since=? WHERE source=? AND since>?", new Object[]{visit.started,kind,visit.started});
+            markAvailable(db, "events", time);
+            trimActionsPending = true;
+        });
     }
 
     public void recordAction(long expectedGeneration, String workId, String key, String label, String source, String stage) {
@@ -754,7 +1027,7 @@ public final class LocalAnalytics implements AutoCloseable {
                 if (!secureDelete.moveToFirst() || secureDelete.getInt(0) != 1)
                     throw new IllegalStateException("Local storage cannot securely clear records");
             }
-            if (opened.getVersion() > 4) throw new IllegalStateException("Unsupported analytics schema");
+            if (opened.getVersion() > 5) throw new IllegalStateException("Unsupported analytics schema");
             opened.beginTransaction();
             try {
             opened.execSQL("CREATE TABLE IF NOT EXISTS daily(day TEXT PRIMARY KEY, views INTEGER NOT NULL, features INTEGER NOT NULL, ads INTEGER NOT NULL, content_duration INTEGER NOT NULL)");
@@ -765,6 +1038,7 @@ public final class LocalAnalytics implements AutoCloseable {
             opened.execSQL("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
             opened.execSQL("CREATE TABLE IF NOT EXISTS visits(token TEXT PRIMARY KEY,work_hash TEXT NOT NULL,type TEXT NOT NULL,day TEXT NOT NULL,hour INTEGER NOT NULL,source TEXT NOT NULL,started INTEGER NOT NULL,visible_ms INTEGER NOT NULL,ended INTEGER NOT NULL,end_reason TEXT NOT NULL)");
             opened.execSQL("CREATE INDEX IF NOT EXISTS visit_day ON visits(day)");
+            opened.execSQL("CREATE INDEX IF NOT EXISTS visit_work ON visits(work_hash)");
             opened.execSQL("CREATE INDEX IF NOT EXISTS visit_started ON visits(started DESC)");
             opened.execSQL("CREATE TABLE IF NOT EXISTS visit_topics(token TEXT NOT NULL,topic TEXT NOT NULL,PRIMARY KEY(token,topic))");
             opened.execSQL("CREATE TABLE IF NOT EXISTS actions(id INTEGER PRIMARY KEY AUTOINCREMENT,day TEXT NOT NULL,token TEXT,feature TEXT NOT NULL,source TEXT NOT NULL,stage TEXT NOT NULL,ts INTEGER NOT NULL)");
@@ -790,7 +1064,10 @@ public final class LocalAnalytics implements AutoCloseable {
                 markLegacyDrops(opened, clock.millis());
             }
             opened.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS flow_seq ON flow_events(operation_id,seq)");
-            opened.setVersion(4);
+            if (opened.getVersion() < 5) opened.execSQL("ALTER TABLE actions ADD COLUMN event_ref TEXT");
+            opened.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS action_event ON actions(event_ref) WHERE event_ref IS NOT NULL");
+            opened.execSQL("CREATE INDEX IF NOT EXISTS visit_author ON visits(author_hash)");
+            opened.setVersion(5);
             opened.setTransactionSuccessful();
             } finally { opened.endTransaction(); }
             database = opened;
@@ -1042,26 +1319,36 @@ public final class LocalAnalytics implements AutoCloseable {
         long dropped = scalar(db, "SELECT value FROM meta WHERE key='queue_dropped'", null);
         long collectionStart = scalar(db, "SELECT value FROM meta WHERE key='collection_start'", null);
         long earliest = firstSeen > 0 && collectionStart > 0 ? Math.min(firstSeen, collectionStart) : Math.max(firstSeen, collectionStart);
-        PortraitSnapshot.Comparison comparison = comparison(db, start, end, earliest);
-        PortraitSnapshot.Comparison week = comparison(db, end.minusDays(6), end, earliest);
-        PortraitSnapshot.Comparison month = comparison(db, end.minusDays(29), end, earliest);
+        ZoneId localZone = zone.get();
+        PortraitSnapshot.Comparison comparison = PortraitTrends.comparison(db, start, end, earliest, localZone, end);
+        PortraitSnapshot.Comparison week = start.equals(end) || start.equals(end.minusDays(6)) ? comparison
+                : PortraitTrends.comparison(db, end.minusDays(6), end, earliest, localZone, end);
+        PortraitSnapshot.Comparison month = start.equals(end) || start.equals(end.minusDays(29)) ? comparison
+                : PortraitTrends.comparison(db, end.minusDays(29), end, earliest, localZone, end);
         List<PortraitSnapshot.Joint> topicHours = new ArrayList<>();
         try (Cursor cursor = db.rawQuery("SELECT v.hour,t.topic,COUNT(*) AS n FROM visits v JOIN visit_topics t ON v.token=t.token WHERE v.day BETWEEN ? AND ? GROUP BY v.hour,t.topic ORDER BY n DESC,t.topic ASC,v.hour ASC LIMIT 48", range)) {
             while (cursor.moveToNext()) topicHours.add(new PortraitSnapshot.Joint(cursor.getInt(0) + "时", cursor.getString(1), cursor.getLong(2)));
         }
         List<PortraitSnapshot.Joint> typeActions = new ArrayList<>();
-        try (Cursor cursor = db.rawQuery("SELECT v.type,a.feature,a.source,a.stage,COUNT(*) AS n FROM actions a JOIN visits v ON a.token=v.token WHERE a.day BETWEEN ? AND ? GROUP BY v.type,a.feature,a.source,a.stage ORDER BY n DESC,a.feature ASC LIMIT 48", range)) {
+        try (Cursor cursor = db.rawQuery("SELECT v.type,a.feature,a.source,a.stage,COUNT(*) AS n FROM actions a JOIN visits v ON a.token=v.token WHERE v.day BETWEEN ? AND ? "
+                + "AND a.feature NOT IN ('work_like','work_unlike','work_collect','work_uncollect','work_follow','work_unfollow') "
+                + "AND a.event_ref IS NULL "
+                + "GROUP BY v.type,a.feature,a.source,a.stage ORDER BY n DESC,a.feature,a.source,a.stage,v.type LIMIT 48", range)) {
             while (cursor.moveToNext()) typeActions.add(new PortraitSnapshot.Joint(typeLabel(cursor.getString(0)),
                     featureLabel(cursor.getString(1)) + " · " + sourceLabel(cursor.getString(2)) + " · " + stageLabel(cursor.getString(3)), cursor.getLong(4)));
         }
+        PortraitEvidence evidence = PortraitEvidenceQuery.read(db, start, end, end, localZone, comparison, week, month);
+        BrowsingBehavior behavior = evidence.behavior;
         List<String> coverage = new ArrayList<>();
         coverage.add("统计窗口 " + start + " 至 " + end + "；今天尚未结束。浏览次数包括再次刷到；空白日可能未使用、关闭采集或未覆盖。");
-        coverage.add("日期汇总最多保留 365 天；关联可见片段保留 30 天且最多 20,000 段，动作最多 30,000 条。旧汇总不会补造关联。");
+        coverage.add("日期汇总最多保留 365 天。关联明细最多保留 30 天，片段上限 20,000 段，动作和流程事件合计上限 30,000 条。"
+                + (behavior.visits == 0 ? "本期没有可见片段。" : "可见样本 " + behavior.startDate + " 至 " + behavior.endDate
+                + "，其中 " + behavior.incompleteIntervals + "/" + behavior.visits + " 段未采到完整间隔。"));
         coverage.add("停留是前台有焦点的可见采样，不保证识别同窗口遮挡或实际注视，也不等于完整观看或喜欢。约每 3 秒保存检查点，进程终止可能丢失未落盘尾部；单片段上限 30 分钟。");
         coverage.add("话题占比以全部话题出现次数为分母，一条作品可以包含多个话题；作者与话题均匀度来自全量分布，不只 Top 10。");
         coverage.add("已识别作者的记录 " + PortraitMetrics.total(allAuthors) + " / 总浏览 " + views + "；未知作者不计入作者数量、均匀度和集中度，作者占比以已识别作者记录为分母。");
         coverage.add("主动、自动、系统与未知来源分别统计；旧版功能事件来源未知。动作阶段分别计数，不能直接当作独立任务数。");
-        coverage.add("时段关联采用可见片段开始小时；关联图只展示实际同段记录中次数最多的 48 组。未关联动作仍计入功能次数，不进入作品关联图。");
+        coverage.add("时段按片段开始小时归类，跨日关联动作随片段日期统计。关联图只展示同段记录中次数最多的 48 组。未关联动作仅计入功能次数。");
         if (earliest > 0) coverage.add("可追溯记录起点：" + Instant.ofEpochMilli(earliest).atZone(zone.get()).toLocalDate() + "；没有记录的更早日期不能当作零使用。");
         coverage.add("本地写入队列自清空以来拒绝 " + dropped + " 个任务；拒绝会导致样本缺失。采集不覆盖宿主所有页面。");
         String evidenceLevel = views == 0 ? "暂无浏览样本" : views < 50 || browseDays < 3 ? "样本较少，仅作记录描述" : views < 200 || browseDays < 7 ? "已有跨日样本，仍受覆盖限制" : "跨日样本较充足，仍只代表已记录行为";
@@ -1077,37 +1364,9 @@ public final class LocalAnalytics implements AutoCloseable {
                 PortraitMetrics.ratio(repeated, unique), PortraitMetrics.ratio(night, views), PortraitMetrics.ratio(weekend, views),
                 comparison, week, month, PortraitMetrics.insights(views, features, unique, browseDays, allAuthors,
                         allTopics, allTypes, sources, repeated, PortraitMetrics.ratio(night, views), PortraitMetrics.ratio(weekend, views), captured, visible, comparison),
-                topicHours, typeActions, coverage, evidenceLevel, PortraitEvidenceQuery.read(db, start, end, today()),
+                topicHours, typeActions, coverage, evidenceLevel, evidence,
                 topicTiles.size() > displayedRanks ? allTopics.subList(displayedRanks, allTopics.size()) : List.of(),
                 authorPareto.size() > displayedRanks ? allAuthors.subList(displayedRanks, allAuthors.size()) : List.of());
-    }
-
-    private PortraitSnapshot.Comparison comparison(SQLiteDatabase db, LocalDate start, LocalDate end, long first) {
-        long length = ChronoUnit.DAYS.between(start, end) + 1;
-        LocalDate previousEnd = start.minusDays(1), previousStart = start.minusDays(length);
-        String[] current = {start.toString(), end.toString()}, previous = {previousStart.toString(), previousEnd.toString()};
-        long from = previousStart.atStartOfDay(zone.get()).toInstant().toEpochMilli();
-        long until = start.atStartOfDay(zone.get()).toInstant().toEpochMilli();
-        boolean dateComplete = first > 0 && first <= from && !previousStart.isBefore(today().minusDays(RETENTION_DAYS - 1L));
-        long stopped = scalar(db, "SELECT COUNT(*) FROM collection_boundaries WHERE enabled=0 AND ts>=? AND ts<?", new String[]{Long.toString(from), Long.toString(until)});
-        // A disable before the window can also cover its beginning.
-        long disabledAtStart = scalar(db, "SELECT CASE WHEN enabled=0 THEN 1 ELSE 0 END FROM collection_boundaries WHERE ts<? ORDER BY ts DESC,id DESC LIMIT 1", new String[]{Long.toString(from)});
-        boolean previousComplete = dateComplete && stopped == 0 && disabledAtStart == 0;
-        String limitation = "按本地自然日比较等长窗口，本期含未结束的今天。"
-                + (previousComplete ? "前期日期在保留范围内，但未覆盖页面、宿主退出与采集缺口仍可能漏记。" : "前期早于记录/保留起点，或含已知关闭采集时间；不计算增长率。")
-                + "次数变化不能直接归因为兴趣变化。";
-        List<AnalyticsSnapshot.Rank> currentAuthors = allRanks(db, current, "author"), previousAuthors = allRanks(db, previous, "author");
-        currentAuthors.removeIf(rank -> "未识别作者".equals(rank.label));
-        previousAuthors.removeIf(rank -> "未识别作者".equals(rank.label));
-        return new PortraitSnapshot.Comparison(start.toString(), end.toString(), previousStart.toString(), previousEnd.toString(),
-                scalar(db, "SELECT COALESCE(SUM(views),0) FROM daily WHERE day BETWEEN ? AND ?", current),
-                scalar(db, "SELECT COALESCE(SUM(views),0) FROM daily WHERE day BETWEEN ? AND ?", previous),
-                scalar(db, "SELECT COALESCE(SUM(features),0) FROM daily WHERE day BETWEEN ? AND ?", current),
-                scalar(db, "SELECT COALESCE(SUM(features),0) FROM daily WHERE day BETWEEN ? AND ?", previous),
-                allRanks(db, current, "type"), allRanks(db, previous, "type"), false, previousComplete, limitation,
-                PortraitMetrics.headAndTail(allRanks(db, current, "topic"), 8),
-                PortraitMetrics.headAndTail(allRanks(db, previous, "topic"), 8),
-                PortraitMetrics.headAndTail(currentAuthors, 8), PortraitMetrics.headAndTail(previousAuthors, 8));
     }
 
     private static List<AnalyticsSnapshot.Rank> allRanks(SQLiteDatabase db, String[] range, String kind) {
@@ -1258,8 +1517,10 @@ public final class LocalAnalytics implements AutoCloseable {
         }
     }
 
-    private static String hash(String value) throws Exception {
-        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+    private static String hash(String value) {
+        byte[] bytes;
+        try { bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)); }
+        catch (java.security.NoSuchAlgorithmException failure) { throw new IllegalStateException(failure); }
         StringBuilder result = new StringBuilder(bytes.length * 2);
         for (byte element : bytes) result.append(Character.forDigit((element >>> 4) & 15, 16)).append(Character.forDigit(element & 15, 16));
         return result.toString();

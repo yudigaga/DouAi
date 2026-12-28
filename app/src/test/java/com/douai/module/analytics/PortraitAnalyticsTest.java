@@ -67,6 +67,21 @@ public class PortraitAnalyticsTest {
         assertTrue(p.insights.size() >= 5);
     }
 
+    @Test public void todayOnlyDescribesRetainedFactsFromToday() {
+        clock.set("2026-10-17T04:00:00Z");
+        store.setEnabled(true);
+        store.recordView("yesterday","image","a","甲",List.of("昨日"),false,0);
+        store.snapshot(1);
+        clock.set("2026-10-18T04:00:00Z");
+        store.recordView("now","image","b","乙",List.of("今天"),false,0);
+        PortraitSnapshot p=store.snapshot(1).portrait;
+        assertTrue(p.comparison.currentStart.isEmpty());
+        assertTrue(p.weekComparison.currentTopics.isEmpty());
+        assertTrue(p.monthComparison.previousTopics.isEmpty());
+        assertTrue(p.insights.stream().noneMatch(i -> i.id.endsWith("change")));
+        assertEquals("今天",p.topicTiles.get(0).label);
+    }
+
     @Test public void unidentifiedAuthorsAreCoverageGapsInsteadOfAnotherPerson() {
         store.setEnabled(true);
         store.recordView("unknown", "image", null, null, List.of("风景"), false, 0);
@@ -86,9 +101,11 @@ public class PortraitAnalyticsTest {
         for (int i = 0; i < 12; i++) store.recordView("old" + i, "image", "author" + i, "作者" + i,
                 List.of("旧主线", "旧话题" + i), false, 0);
         store.snapshot(7);
-        clock.set("2026-10-18T04:00:00Z");
+        clock.set("2026-10-17T04:00:00Z");
         for (int i = 0; i < 15; i++) store.recordView("new" + i, "short_video", "author" + i, "作者" + i,
                 List.of("新主线", "新话题" + i), false, 0);
+        store.snapshot(7);
+        clock.set("2026-10-18T04:00:00Z");
         PortraitSnapshot p = store.snapshot(7).portrait;
         assertEquals("新主线", p.comparison.currentTopics.get(0).label);
         assertEquals("旧主线", p.comparison.previousTopics.get(0).label);
@@ -121,22 +138,68 @@ public class PortraitAnalyticsTest {
     }
 
     @Test public void comparisonsHaveEqualCalendarWindowsAndNeverTreatPartialBaselineAsComplete() {
-        clock.set("2026-10-05T04:00:00Z"); // Previous 7-day window starts Oct 5, but noon is partial.
+        clock.set("2026-10-04T04:00:00Z");
         store.setEnabled(true);
         store.recordView("old", "image", "a", "甲", List.of(), false, 0);
         store.snapshot(7);
         clock.set("2026-10-18T04:00:00Z");
         store.recordView("current", "short_video", "a", "甲", List.of(), false, 0);
         PortraitSnapshot p = store.snapshot(7).portrait;
-        assertEquals("2026-10-12", p.comparison.currentStart);
-        assertEquals("2026-10-18", p.comparison.currentEnd);
-        assertEquals("2026-10-05", p.comparison.previousStart);
-        assertEquals("2026-10-11", p.comparison.previousEnd);
+        assertEquals("2026-10-11", p.comparison.currentStart);
+        assertEquals("2026-10-17", p.comparison.currentEnd);
+        assertEquals("2026-10-04", p.comparison.previousStart);
+        assertEquals("2026-10-10", p.comparison.previousEnd);
+        assertEquals(0, p.comparison.currentViews);
+        assertEquals(1, p.days.get(6).views);
         assertEquals(1, p.comparison.previousViews);
         assertFalse(p.comparison.previousComplete);
-        assertFalse(p.comparison.currentComplete);
+        assertTrue(p.comparison.currentComplete);
         assertFalse(p.monthComparison.previousComplete);
         assertEquals("图集", p.comparison.previousTypes.get(0).label);
+    }
+
+    @Test public void sparseTagStaysInRanksAndStableDimensionsCanBeFocusedAndReset() {
+        clock.set("2026-10-10T04:00:00Z");
+        store.setEnabled(true);
+        for (int day = 12; day <= 18; day++) {
+            clock.set("2026-10-" + day + "T04:00:00Z");
+            for (int i = 0; i < 40; i++) store.recordView(day + "-" + i, "image", "a", "甲",
+                    day == 15 && i == 0 ? List.of("只出现一次") : List.of(), false, 0);
+            store.snapshot(7);
+        }
+        AnalyticsSnapshot data = store.snapshot(7);
+        assertEquals(1, data.topics.get(0).count);
+        var evidence = data.portrait.evidence;
+        assertFalse(evidence.observations.stream().anyMatch(o -> o.type.equals("topic")));
+        assertEquals(3, evidence.observations.size());
+        for (String[] pair : new String[][]{{"请介绍活跃时段","hours"},{"作者集中度","authors"},{"作品类型","types"}}) {
+            AnalyticsSnapshot focused = data.focused(pair[0]);
+            assertEquals(pair[1], focused.portrait.evidence.observations.get(0).type);
+            assertEquals(evidence.observations, focused.focused("").portrait.evidence.observations);
+        }
+        String trends = String.join("\n", evidence.trendDetails);
+        assertTrue(trends, trends.contains("工作日 5 天") && trends.contains("周末 2 天") && trends.contains("40.0 次"));
+    }
+
+    @Test public void weeklyMatchesByIdentityAcrossTheDisplayCutoffAndDailyGapsAreScoped() {
+        clock.set("2026-10-01T04:00:00Z");
+        store.setEnabled(true);
+        store.recordView("a", "image", "a", "甲", List.of(), false, 0);
+        store.snapshot(7);
+        clock.set("2026-10-18T04:00:00Z");
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(new File(directory, "usage.db").getPath(), null, 0)) {
+            db.execSQL("INSERT INTO ranks VALUES ('2026-10-05','topic','x','远行',1),('2026-10-11','topic','x','远行',3),('2026-10-12','topic','x','远行',1)");
+            for (int i = 0; i < 10; i++) db.execSQL("INSERT INTO ranks VALUES ('2026-10-05','topic',?,?,2)", new Object[]{"t"+i, "主题"+i});
+            db.execSQL("INSERT INTO queue_gaps VALUES ('2026-10-12','summary'),('2026-10-05','ai')");
+        }
+        PortraitSnapshot p = store.snapshot(7).portrait;
+        assertTrue(p.weekComparison.previousViewsComplete);
+        assertTrue(p.weekComparison.currentViewsComplete);
+        assertFalse(p.weekComparison.currentFeaturesComplete);
+        assertTrue(p.weekComparison.previousFeaturesComplete);
+        String rows = String.join("\n", p.evidence.trendDetails);
+        assertTrue(rows, rows.contains("远行") && rows.contains("1/21") && rows.contains("4/4")
+                && rows.contains("75.0%"));
     }
 
     @Test public void knownOptOutGapInvalidatesPreviousWindowEvenWithOlderRecords() {
@@ -153,6 +216,37 @@ public class PortraitAnalyticsTest {
         clock.set("2026-10-18T00:00:00Z");
         store.recordView("new", "image", "a", "甲", List.of(), false, 0);
         assertFalse(store.snapshot(7).portrait.comparison.previousComplete);
+    }
+
+    @Test public void rollingPeriodsUseLongSummariesEvenWhenDetailsExpireOrAGapFallsInOneMonth() {
+        clock.set("2026-07-01T00:00:00Z");
+        store.setEnabled(true);
+        store.snapshot(90);
+        clock.set("2026-10-18T04:00:00Z");
+        var day = java.time.LocalDate.of(2026,10,18);
+        try(SQLiteDatabase db = SQLiteDatabase.openDatabase(new File(directory,"usage.db").getPath(),null,0)){
+            db.beginTransaction();
+            try {
+                for(int i=1;i<=90;i++){
+                    String stamp=day.minusDays(i).toString();
+                    db.execSQL("INSERT INTO daily VALUES (?,2,0,0,0)",new Object[]{stamp});
+                    db.execSQL("INSERT INTO ranks VALUES (?,'topic','p','摄影',1),(?,'author','a','春海',2)",
+                            new Object[]{stamp,stamp});
+                }
+                db.execSQL("INSERT INTO queue_gaps VALUES (?,'history')",new Object[]{day.minusDays(35).toString()});
+                db.execSQL("INSERT OR REPLACE INTO source_coverage VALUES ('visits','available',1,?)",
+                        new Object[]{clock.millis()-3600_000L});
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        }
+        var data=store.snapshot(90).portrait.evidence;
+        assertEquals(day.minusDays(29).toString(),data.detailStartDate);
+        assertEquals(3,data.monthly.size());
+        assertEquals(12,data.weekly.size());
+        assertTrue(data.monthly.get(0).contains("摄影") && data.monthly.get(0).contains("30/30"));
+        assertTrue(data.monthly.get(1).contains("覆盖不足"));
+        assertTrue(data.monthly.get(2).contains("春海") && data.monthly.get(2).contains("60/60"));
+        assertFalse(data.monthly.get(2).contains("覆盖不足"));
     }
 
     @Test public void topicHourAndTypeActionComeOnlyFromActuallyLinkedSegments() {
@@ -251,7 +345,7 @@ public class PortraitAnalyticsTest {
         assertEquals("来源未知", report.portrait.featureSources.get(0).label);
         assertEquals(3, report.portrait.featureSources.get(0).count);
         try (SQLiteDatabase db = SQLiteDatabase.openDatabase(new File(directory, "usage.db").getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
-            assertEquals(4, db.getVersion());
+            assertEquals(5, db.getVersion());
         }
     }
 
@@ -274,15 +368,22 @@ public class PortraitAnalyticsTest {
     }
 
     @Test public void automaticAdvanceMarkerExpiresAndIsConsumedOnlyOnce() {
-        LocalAnalytics.markAutomaticAdvance();
-        assertEquals("automatic", LocalAnalytics.consumeAdvanceSource());
-        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource());
-        LocalAnalytics.markAutomaticAdvance();
+        Object panel = new Object(), pager = new Object();
+        LocalAnalytics.markAutomaticAdvance(panel, pager, 2);
+        assertEquals("automatic", LocalAnalytics.consumeAdvanceSource(panel, pager, 2));
+        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource(panel, pager, 2));
+        LocalAnalytics.markAutomaticAdvance(panel, pager, 2);
         ShadowSystemClock.advanceBy(Duration.ofMillis(3001));
-        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource());
-        LocalAnalytics.markAutomaticAdvance();
+        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource(panel, pager, 2));
+        LocalAnalytics.markAutomaticAdvance(panel, pager, 2);
         LocalAnalytics.cancelAutomaticAdvance();
-        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource());
+        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource(panel, pager, 2));
+        LocalAnalytics.markAutomaticAdvance(panel, pager, 2);
+        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource(new Object(), pager, 2));
+        LocalAnalytics.markAutomaticAdvance(panel, pager, 2);
+        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource(panel, new Object(), 2));
+        LocalAnalytics.markAutomaticAdvance(panel, pager, 2);
+        assertEquals("unknown", LocalAnalytics.consumeAdvanceSource(panel, pager, 3));
     }
 
     @Test public void pureMetricsAreFiniteForEmptySingleAndUnevenDistributions() {

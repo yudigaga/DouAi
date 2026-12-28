@@ -168,6 +168,8 @@ final class ProtocolResponseStream {
                         if (calls.length() > 0) toolCall = true;
                     }
                     if (nonNull(delta, "function_call")) toolCall = true;
+                    if (!finished && delta.opt("reasoning_content") instanceof String part && !part.trim().isEmpty())
+                        guard.generating();
                     Object content = delta.opt("content");
                     if (content != null && content != JSONObject.NULL) {
                         if (!(content instanceof String)) throw failure(ResponsesAnalysisStream.Failure.Kind.FORMAT);
@@ -215,6 +217,8 @@ final class ProtocolResponseStream {
                     if (!messageStarted || finished || blockType == null) throw failure(ResponsesAnalysisStream.Failure.Kind.FORMAT);
                     JSONObject delta = event.optJSONObject("delta");
                     if (delta == null) throw failure(ResponsesAnalysisStream.Failure.Kind.FORMAT);
+                    if ("thinking".equals(blockType) && "thinking_delta".equals(delta.opt("type"))
+                            && delta.opt("thinking") instanceof String part && !part.trim().isEmpty()) guard.generating();
                     if ("text".equals(blockType) && "text_delta".equals(delta.opt("type"))) {
                         Object value = delta.opt("text");
                         if (!(value instanceof String)) throw failure(ResponsesAnalysisStream.Failure.Kind.FORMAT);
@@ -272,7 +276,11 @@ final class ProtocolResponseStream {
                         JSONObject part = parts.optJSONObject(partIndex);
                         if (part == null) throw failure(ResponsesAnalysisStream.Failure.Kind.FORMAT);
                         if (nonNull(part, "thought") && !(part.opt("thought") instanceof Boolean)) throw failure(ResponsesAnalysisStream.Failure.Kind.FORMAT);
-                        if (Boolean.TRUE.equals(part.opt("thought"))) continue;
+                        if (Boolean.TRUE.equals(part.opt("thought"))) {
+                            if (!finished && part.opt("text") instanceof String thought && !thought.trim().isEmpty())
+                                guard.generating();
+                            continue;
+                        }
                         if (nonNull(part, "functionCall")) toolCall = true;
                         Object value = part.opt("text");
                         if (value != null && value != JSONObject.NULL) {
@@ -302,6 +310,7 @@ final class ProtocolResponseStream {
             if (finished) throw failure(ResponsesAnalysisStream.Failure.Kind.INCOMPLETE);
             if (value.length() > maximumChars - text.length()) throw new ResponsesAnalysisStream.Failure(ResponsesAnalysisStream.Failure.Kind.OVERLONG, text.length() + value.length());
             text.append(value);
+            guard.textReceived(text.length());
             if (!firstText) { firstText = true; diagnostic("stream_first_text"); }
         }
 

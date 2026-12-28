@@ -16,6 +16,7 @@ import org.robolectric.annotation.Config;
 
 import java.util.Collections;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
@@ -396,6 +397,53 @@ public final class ChatCompletionClientTest {
             catch (CancellationException expected) { assertFalse(cancelOnce.get()); }
             assertEquals("next", client.replyStructuredAnalysis("analysis", "ping", profile, "task", "{}"));
             assertEquals(2, server.getRequestCount());
+        }
+    }
+
+    @Test public void onlyAnExplicitLocalReportCollectsItsResponsesStreamWatermarks() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            AiModelSettings profile = settings(config(server, AiModelConfig.RESPONSES, true).put("responseMode", "streaming"));
+            String stream = ": ping\n\n" + "data: {\"type\":\"response.created\"}\n\n"
+                    + "data: {\"type\":\"response.output_text.done\",\"text\":\"PRIVATE_ANSWER\"}\n\n"
+                    + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+            for (int i = 0; i < 2; i++)
+                server.enqueue(new MockResponse().setHeader("Content-Type", "text/event-stream").setBody(stream));
+            ChatCompletionClient client = new ChatCompletionClient();
+            var progress = new ChatCompletionClient.ReportProgress(profile.selected());
+            assertEquals("", progress.streamEvidence());
+            assertEquals("PRIVATE_ANSWER", client.replyLocalReport("question", profile, "task", "{}", progress));
+            assertEquals(14, progress.chars());
+            for (String field : List.of("sse_events=3;", "sse_heartbeats=1;", "sse_snapshots=1;", "sse_last_event=completed;"))
+                assertTrue(progress.streamEvidence(), progress.streamEvidence().contains(field));
+            assertTrue(progress.streamLabel().contains("3 个事件"));
+            assertFalse(progress.streamEvidence().contains("PRIVATE_"));
+            assertFalse(progress.streamLabel().contains("PRIVATE_"));
+            var failure = assertThrows(ChatCompletionClient.ReplyFailure.class,
+                    () -> client.replyStructuredAnalysis("local-analytics", "question", profile, "task", "{}"));
+            assertEquals(ChatCompletionClient.ReplyFailure.Kind.EMPTY, failure.kind());
+            assertEquals(2, server.getRequestCount());
+        }
+    }
+
+    @Test public void acknowledgementAndHeartbeatsDoNotCountAsReportText() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            AiModelSettings profile = settings(config(server, AiModelConfig.RESPONSES, true).put("responseMode", "streaming"));
+            String stream = "event: response.created\ndata: {\"response\":{\"status\":\"in_progress\"}}\n\n"
+                    + ": ping\n\nevent: heartbeat\n\n";
+            server.enqueue(new MockResponse().setHeader("Content-Type", "text/event-stream").setBody(stream));
+            var progress = new ChatCompletionClient.ReportProgress(profile.selected());
+            var failure = assertThrows(ChatCompletionClient.ReplyFailure.class,
+                    () -> new ChatCompletionClient().replyLocalReport("question", profile, "task", "{}", progress));
+            assertEquals(ChatCompletionClient.ReplyFailure.Kind.INCOMPLETE, failure.kind());
+            assertEquals(ChatCompletionClient.ReportProgress.Phase.GENERATING, progress.phase());
+            assertEquals(0, progress.chars());
+            assertTrue(progress.streamEvidence(), progress.streamEvidence().contains("sse_events=1;"));
+            assertTrue(progress.streamEvidence(), progress.streamEvidence().contains("sse_heartbeats=2;"));
+            assertTrue(progress.streamEvidence().contains("sse_progress=created"));
+            assertFalse(progress.streamLabel().contains("字符"));
+            assertEquals(1, server.getRequestCount());
         }
     }
 

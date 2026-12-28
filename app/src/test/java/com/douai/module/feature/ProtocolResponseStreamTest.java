@@ -23,6 +23,35 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
 public final class ProtocolResponseStreamTest {
+    @Test public void generationProgressIsSeparateFromReplyTextAndKeepAlives() throws Exception {
+        String ignored = ": ping\n\ndata: {}\n\n";
+        String chatStream = ignored + "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"PRIVATE_METADATA\"}}]}\n\n"
+                + chat("ok", "stop") + "data: [DONE]\n\n";
+        String responses = ignored + "event: response.reasoning_summary_text.delta\ndata: {\"delta\":\"PRIVATE_METADATA\"}\n\n"
+                + "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"\"}\n\n"
+                + "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n"
+                + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        String claude = claudeStart() + claudeBlockStart(0, "thinking", "")
+                + claudeDelta(0, "thinking_delta", "thinking", "PRIVATE_METADATA") + claudeBlockStop(0)
+                + claudeBlockStart(1, "text", "") + claudeDelta(1, "text_delta", "text", "ok") + claudeBlockStop(1)
+                + "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"
+                + "data: {\"type\":\"message_stop\"}\n\n";
+        String gemini = ignored + "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"PRIVATE_METADATA\"}]}}]}\n\n"
+                + gemini("ok", "STOP");
+        for (var item : java.util.Map.of(AiModelConfig.CHAT, chatStream, AiModelConfig.RESPONSES, responses,
+                AiModelConfig.ANTHROPIC, claude, AiModelConfig.GEMINI, gemini).entrySet()) {
+            List<String> phases = new ArrayList<>(), logs = new ArrayList<>();
+            ResponsesAnalysisStream.IoGuard guard = new ResponsesAnalysisStream.IoGuard() {
+                @Override public void check() {}
+                @Override public void generating() { phases.add("generation"); }
+                @Override public void textReceived(int chars) { phases.add("body-" + chars); }
+            };
+            assertEquals("ok", ProtocolResponseStream.read(item.getKey(), bytes(item.getValue()), 4000, guard, logs::add));
+            assertEquals(item.getKey(), List.of("generation", "body-2"), phases);
+            assertFalse(String.join("\n", logs).contains("PRIVATE_METADATA"));
+        }
+    }
+
     @Test public void chatHandlesSingleByteUtf8CrLfMultilineDataCommentsAndUsageAfterStop() throws Exception {
         String stream = "\uFEFF: heartbeat\r\nid: ignored\r\nretry: 1\r\n\r\n"
                 + "data: {\"choices\":[{\"index\":0,\r\ndata: \"delta\":{\"role\":\"assistant\",\"content\":\"旅行 😀\"}}]}\r\n\r\n"

@@ -157,7 +157,7 @@ public final class AutoFollowHook implements AutoCloseable {
                                 || button.getVisibility() != View.VISIBLE
                                 || !button.isEnabled()
                                 || !button.isAttachedToWindow()
-                                || !button.performClick()) {
+                                || !AnalyticsFollowHook.performAutomaticClick(button)) {
                             trace.finish(DouAiLog.Outcome.SKIPPED, "follow_target_changed_or_click_rejected", "native_ack_observed=false");
                             attemptedIds.remove(awemeId);
                         } else {

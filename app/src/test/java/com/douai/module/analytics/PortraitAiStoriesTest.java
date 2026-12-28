@@ -34,6 +34,41 @@ public class PortraitAiStoriesTest {
         assertTrue(result.shareText().contains("分散在多天"));
         assertTrue(result.shareText().contains("接触不等于喜欢"));
     }
+    @Test public void ordinaryWordsAndIndependentFieldsSurviveValidation() throws Exception {
+        JSONObject input = new JSONObject(reply("topic:persistent", "这类内容分散在不同日期。"));
+        JSONObject row = input.getJSONArray("discoveries").getJSONObject(0);
+        row.put("question", "这只是一个巧合吗？");
+        AnalyticsAiAnalysis.Result full = AnalyticsAiAnalysis.parseResult(normalize(input.toString()));
+        assertTrue(full.questions.contains("一个巧合"));
+        assertTrue(full.hasSection("topics"));
+        assertFalse(full.hasSection("hours"));
+        assertFalse(full.partial());
+        assertFalse(full.shareText().contains("本地依据已显示在图表中"));
+        for (String invented : new String[]{"你刷了 888 次吗？", "你刷了一个小时吗？", "你是第一名吗？", "这是三月的数据吗？"}) {
+            row.put("question", invented);
+            AnalyticsAiAnalysis.Result partial = AnalyticsAiAnalysis.parseResult(normalize(input.toString()));
+            assertTrue(partial.partial());
+            assertTrue(partial.shareText().contains("分散在不同日期"));
+            assertTrue(partial.shareText().contains("推荐内容变化"));
+            assertFalse(partial.shareText().contains(invented));
+        }
+    }
+
+    @Test public void duplicateIdsCannotOverrideLocalFactsOrAnotherChart() throws Exception {
+        JSONObject input = new JSONObject(reply("topic:persistent", "不可信解释"));
+        JSONArray rows = input.getJSONArray("discoveries");
+        rows.put(rows.getJSONObject(0));
+        AnalyticsAiAnalysis.Result local = AnalyticsAiAnalysis.parseResult(normalize(input.toString()));
+        assertFalse(local.hasAiText());
+        assertTrue(local.shareText().contains("12 次"));
+        assertFalse(local.shareText().contains("不可信解释"));
+        input.put("charts", new JSONObject().put("hours","晚间的样本更多。").put("authors","姓名出现六十次。"));
+        AnalyticsAiAnalysis.Result mixed = AnalyticsAiAnalysis.parseResult(normalize(input.toString()));
+        assertTrue(mixed.hasAiText());
+        assertTrue(mixed.partial());
+        assertTrue(mixed.hasSection("hours"));
+        assertFalse(mixed.hasSection("authors"));
+    }
     @Test public void inventedNumbersOrWrongEvidenceFallbackToLocalText() throws Exception {
         for(String r:new String[]{reply("topic:persistent","你看了 999 次。"),reply("other-week","未核对的结论"),reply("topic:persistent","看了九十九次。"),reply("topic:persistent","一半的浏览会触发保存。"),reply("topic:persistent","保存比例翻倍。")}) {
             String shared=AnalyticsAiAnalysis.parseResult(normalize(r)).shareText();

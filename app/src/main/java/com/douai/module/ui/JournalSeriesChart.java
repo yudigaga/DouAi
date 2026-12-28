@@ -22,7 +22,7 @@ final class JournalSeriesChart extends View {
     private final double[][] values;
     private final double ceiling;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path trace = new Path(), area = new Path();
+    private final Path trace = new Path(), area = new Path(), symbol = new Path();
     private final float density, font;
     private final DashPathEffect dash;
 
@@ -53,7 +53,7 @@ final class JournalSeriesChart extends View {
         paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         setTag("analytics.story.chart");
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-        StringBuilder desc=new StringBuilder(share?"每日占当日浏览比例":"每日话题出现次数").append("，").append(from).append(" 至 ").append(to);
+        StringBuilder desc=new StringBuilder(share?"每日占当日话题出现总次数的比例":"每日话题出现次数").append("，").append(from).append(" 至 ").append(to);
         appendSummary(desc,a); if(b!=null)appendSummary(desc,b);
         desc.append("。空缺：没有可用记录。逐日数值见内容章。");
         setContentDescription(desc.toString());
@@ -103,7 +103,7 @@ final class JournalSeriesChart extends View {
                     // Hollow over filled on coincident observations keeps both symbols visible.
                     float radius=(k==0?3f:5.2f)*density;
                     paint.setStyle(k==0?Paint.Style.FILL:Paint.Style.STROKE);paint.setStrokeWidth(1.8f*density);
-                    c.drawCircle(xx,yy,radius,paint);
+                    drawMarker(c,xx,yy,radius,JournalTopicColors.shapeForInk(color));
                 }
             }
         }
@@ -116,6 +116,16 @@ final class JournalSeriesChart extends View {
             if(center-paint.measureText(s)/2>left+paint.measureText(date(start))+6*density && center+paint.measureText(s)/2<right-paint.measureText(date(end))-6*density)
                 label(c,s,center,baseline,Paint.Align.CENTER);
         }
+    }
+    private void drawMarker(Canvas canvas,float x,float y,float r,int shape) {
+        if(shape==0){canvas.drawCircle(x,y,r,paint);return;}
+        if(shape==1){canvas.drawRect(x-r,y-r,x+r,y+r,paint);return;}
+        symbol.reset();
+        symbol.moveTo(x,y-r);
+        if(shape==2){symbol.lineTo(x+r,y);symbol.lineTo(x,y+r);symbol.lineTo(x-r,y);}
+        else{symbol.lineTo(x+r,y+r);symbol.lineTo(x-r,y+r);}
+        symbol.close();
+        canvas.drawPath(symbol,paint);
     }
     private float x(int i,float l,float r){return days<=1?(l+r)/2:l+(r-l)*i/(days-1);}
     private static String date(LocalDate d){return String.format(Locale.ROOT,"%02d/%02d",d.getMonthValue(),d.getDayOfMonth());}

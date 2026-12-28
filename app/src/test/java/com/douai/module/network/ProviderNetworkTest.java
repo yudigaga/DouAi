@@ -113,7 +113,8 @@ public class ProviderNetworkTest {
         IBinder endpoint = service.onBind(new Intent());
         try {
             ShadowBinder.setCallingUid(10143);
-            for (int operation : new int[]{ProviderNetwork.HTTP, ProviderNetwork.SKILL, ProviderNetwork.CANCEL}) {
+            for (int operation : new int[]{ProviderNetwork.HTTP, ProviderNetwork.SKILL, ProviderNetwork.CANCEL,
+                    ProviderNetwork.REPORT_HTTP}) {
                 assertThrows(SecurityException.class, () -> transact(endpoint, operation));
             }
             ShadowBinder.setCallingUid(10142);

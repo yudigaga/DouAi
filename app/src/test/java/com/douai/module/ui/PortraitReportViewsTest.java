@@ -21,12 +21,66 @@ import static org.junit.Assert.*;
 @Config(sdk = 35, qualifiers = "notnight")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public final class PortraitReportViewsTest {
+    @Test public void pagesHaveExplicitOwnersIndependentOfAccessOrder() throws Exception {
+        Context c=RuntimeEnvironment.getApplication();
+        var data=com.douai.module.analytics.JournalExample.twoWeeks(
+                java.nio.file.Files.createTempDirectory(c.getCacheDir().toPath(),"pages").toFile()).portrait;
+        var owners=new java.util.LinkedHashMap<String,String>();
+        var cards=new java.util.LinkedHashMap<String,android.widget.LinearLayout>();
+        var questions=new ArrayList<String>();
+        var views=new PortraitReportViews(c,data,new PortraitReportViews.Host() {
+            public android.widget.LinearLayout section(String title) { throw new AssertionError(title); }
+            public android.widget.LinearLayout section(String key,String title) {
+                var v=new android.widget.LinearLayout(c); v.setTag(key); v.setOrientation(1);
+                assertNull(cards.put(key,v));return v;
+            }
+            public void analysis(android.widget.LinearLayout card,String key) {
+                assertNull(owners.put(key,String.valueOf(card.getTag())));
+            }
+            public void question(android.widget.LinearLayout group,String title,String fact) { questions.add(fact); }
+        });
+        for(String page:List.of("changes","rhythm","interest"))views.page(page);
+        for(String id:List.of("changes","trend","hours","associations","types","topics","authors"))
+            assertEquals(id,owners.get(id));
+        assertNotNull(cards.get("topics").findViewWithTag("analytics.interest.topics.bars"));
+        View choice=cards.get("hours").findViewWithTag("analytics.rhythm.list");
+        assertNotNull(choice);
+        choice.performClick();
+        assertNotNull(cards.get("hours").findViewWithTag("analytics.rhythm.cell.0"));
+        cards.get("hours").findViewWithTag("analytics.rhythm.cell.8").performClick();
+        String fact=questions.get(questions.size()-1);
+        assertTrue(fact,fact.contains("周一 8 时") && fact.contains("2026-11-02") && fact.contains("摄影 2 次"));
+        assertTrue(fact,fact.contains("短视频 2 段"));
+        assertFalse(fact.contains("fixture-work-"));
+    }
+
+    @Test public void unlistedTopicsKeepAStableColorAndSymbol() {
+        JournalTopicColors first=new JournalTopicColors(null,List.of(),null);
+        JournalTopicColors second=new JournalTopicColors(null,List.of(),null);
+        for(String topic:List.of("私藏","远方","第九十名")) {
+            second.color("额外话题",false);
+            assertEquals(first.color(topic,true),second.color(topic,true));
+            assertEquals(first.marker(topic),second.marker(topic));
+        }
+    }
     @Test @Config(qualifiers="notnight-mdpi")
     public void theSameTwoTopicsKeepTheirHuesAndBothTiedEndpointsAcrossScreenAndPaper() throws Exception {
         Context c=RuntimeEnvironment.getApplication();
         var snapshot=com.douai.module.analytics.JournalExample.twoWeeks(
                 java.nio.file.Files.createTempDirectory(c.getCacheDir().toPath(),"ink").toFile());
-        var data=snapshot.portrait;
+        var source=snapshot.portrait;
+        var comparison=new com.douai.module.analytics.PortraitSnapshot.Comparison(
+                "2026-11-01","2026-11-07","2026-10-25","2026-10-31",24,21,7,7,
+                List.of(),List.of(),true,true,"完整自然日",source.topicTiles,
+                List.of(new com.douai.module.analytics.AnalyticsSnapshot.Rank("旅行",14),
+                        new com.douai.module.analytics.AnalyticsSnapshot.Rank("摄影",7)),List.of(),List.of());
+        var data=new com.douai.module.analytics.PortraitSnapshot(source.startDate,source.endDate,source.days,
+                source.weekdayHours,source.topicTiles,source.authorPareto,source.featureSources,source.browseDays,
+                source.authorCount,source.topicCount,source.topicOccurrences,source.repeatedWorks,source.capturedVisits,
+                source.finishedVisits,source.visibleMillis,source.queueDropped,source.authorDiversity,source.topicDiversity,
+                source.topAuthorShare,source.topTopicShare,source.crossDayRepeatShare,source.nightShare,source.weekendShare,
+                comparison,comparison,source.monthComparison,source.insights,source.topicHours,source.typeActions,
+                source.coverage,source.evidenceLevel,source.evidence);
         var colors=new JournalTopicColors(data.evidence,data.topicTiles,data.comparison);
         for(String surface : List.of("light","dark","paper")) {
             boolean paper=surface.equals("paper"),dark=surface.equals("dark");

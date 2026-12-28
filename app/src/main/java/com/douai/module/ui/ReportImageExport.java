@@ -35,6 +35,9 @@ final class ReportImageExport {
     static final class LongPngLimitException extends IllegalArgumentException {
         LongPngLimitException() { super("报告超过单张长图尺寸限制，请选择 PDF 导出完整内容"); }
     }
+    static final class PageLimitException extends IllegalArgumentException {
+        PageLimitException() { super("报告内容超过 PDF 页数限制，请缩小统计范围"); }
+    }
     private ReportImageExport() { }
 
     static Document capture(View report, String range, boolean dark, int outputWidth, int pageHeight) {
@@ -56,16 +59,16 @@ final class ReportImageExport {
             report.measure(View.MeasureSpec.makeMeasureSpec(layoutWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             int height = report.getMeasuredHeight();
-            if (height <= 0 || height > (long) pageContent * MAX_PAGES)
-                throw new IllegalArgumentException("报告内容超过 PDF 页数限制，请缩小统计范围");
+            if (height <= 0) throw new IllegalArgumentException("报告为空");
+            if (height > (long) pageContent * MAX_PAGES) throw new PageLimitException();
             report.layout(0, 0, layoutWidth, height);
             List<int[]> blocks = new ArrayList<>(); collectBlocks(report, 0, pageContent, blocks);
             List<Integer> cuts = new ArrayList<>(); cuts.add(0);
             int start = 0;
             while (start < height) {
                 int cut = safeCut(Math.min(height, start + pageContent), blocks);
-                if (cut <= start || cuts.size() > MAX_PAGES)
-                    throw new IllegalArgumentException("报告无法完整分页，请缩小统计范围");
+                if (cuts.size() > MAX_PAGES) throw new PageLimitException();
+                if (cut <= start) throw new IllegalArgumentException("报告无法完整分页，请缩小统计范围");
                 cuts.add(cut); start = cut;
             }
             if (cuts.size() > 2 && height - cuts.get(cuts.size() - 2) < pageContent / 4) {
@@ -76,7 +79,9 @@ final class ReportImageExport {
             }
             Picture drawing = new Picture(); Canvas recording = drawing.beginRecording(layoutWidth, height);
             try { report.draw(recording); } finally { drawing.endRecording(); }
-            return new Document(drawing, outputWidth, height, pngScale, pdfScale, cuts, range, dark);
+            ReportPresentation.Kind kind = report.getTag() instanceof ReportPresentation.Kind value
+                    ? value : ReportPresentation.Kind.FULL;
+            return new Document(drawing, outputWidth, height, pngScale, pdfScale, cuts, range, dark, kind);
         } finally {
             if (oldWidth > 0) {
                 report.measure(View.MeasureSpec.makeMeasureSpec(oldWidth, View.MeasureSpec.EXACTLY),
@@ -105,6 +110,11 @@ final class ReportImageExport {
         }
         if (view instanceof TextView && ((TextView) view).getLayout() != null) {
             TextView text = (TextView) view;
+            // Keep compact table rows and captions whole; long prose can flow across pages.
+            if (text.getLayout().getLineCount() <= 3 && view.getHeight() <= maxHeight) {
+                blocks.add(new int[]{top, top + view.getHeight()});
+                return;
+            }
             for (int line = 0; line < text.getLayout().getLineCount(); line++) {
                 int from = top + text.getCompoundPaddingTop() + text.getLayout().getLineTop(line);
                 int to = top + text.getCompoundPaddingTop() + text.getLayout().getLineBottom(line);
@@ -137,11 +147,13 @@ final class ReportImageExport {
             int nextTop = parentTop + next.getTop();
             if (nextTop - top >= maxHeight) break;
             if (isHeading(next)) {
+                if (fallback != end) break;
                 int nested = headingContentEnd(next, nextTop, maxHeight);
                 return nested - top <= maxHeight ? nested : fallback;
             }
             if (next instanceof TextView && ((TextView) next).getLayout() != null) {
                 TextView text = (TextView) next;
+                if (fallback != end && nextTop > fallback) break;
                 if (fallback == end) fallback = firstTextLinesEnd(text, nextTop, 2);
                 // Only short captions may be crossed while looking for a chart or subheading.
                 if (text.getLayout().getLineCount() > 3) break;
@@ -149,7 +161,7 @@ final class ReportImageExport {
             }
             int bottom = nextTop + next.getHeight();
             String tag = next.getTag() instanceof String ? (String) next.getTag() : "";
-            if ((tag.startsWith("analytics.portrait.") && tag.endsWith(".chart")) || fallback == end)
+            if ("report.keepTogether".equals(tag) || (tag.startsWith("analytics.portrait.") && tag.endsWith(".chart")) || fallback == end)
                 return bottom - top <= maxHeight ? bottom : fallback;
             break;
         }
@@ -175,13 +187,28 @@ final class ReportImageExport {
         private final List<Integer> cuts;
         private final String range;
         private final boolean dark;
-        Document(Picture drawing, int width, int height, float pngScale, float pdfScale, List<Integer> cuts, String range, boolean dark) {
+        final ReportPresentation.Kind kind;
+        final String title;
+        Document(Picture drawing, int width, int height, float pngScale, float pdfScale, List<Integer> cuts, String range, boolean dark,
+                 ReportPresentation.Kind kind) {
             this.drawing = drawing; this.width = width; this.height = height; this.pngScale = pngScale; this.pdfScale = pdfScale;
             this.cuts = cuts; this.range = range == null ? "" : range; this.dark = dark;
+            this.kind = kind;
+            this.title = kind.title;
         }
         int contentHeight() { return height; }
         int longPngHeight() { return (int) Math.ceil(height * (double) pngScale) + PNG_FOOTER; }
         int pdfPageCount() { return cuts.size() - 1; }
+        int width(Format format) { return format == Format.PDF ? PDF_WIDTH : width; }
+        int height(Format format) { return format == Format.PDF ? PDF_HEIGHT : longPngHeight(); }
+        void drawPreview(Canvas canvas, Format format, int page, int previewWidth) {
+            int saved = canvas.save();
+            float scale = (float) previewWidth / width(format);
+            canvas.scale(scale, scale);
+            if (format == Format.PDF) drawPdfPage(canvas, page);
+            else drawPng(canvas);
+            canvas.restoreToCount(saved);
+        }
         void requireFormat(Format format) {
             if (format == null) throw new IllegalArgumentException("请选择报告格式");
             if (format == Format.LONG_PNG && (longPngHeight() > MAX_LONG_EDGE || (long) width * longPngHeight() > MAX_LONG_PIXELS))
@@ -207,10 +234,8 @@ final class ReportImageExport {
                     check(valid); int rows = Math.min(STRIP_HEIGHT, longPngHeight() - top);
                     Bitmap strip = Bitmap.createBitmap(width, rows, Bitmap.Config.ARGB_8888);
                     try {
-                        Canvas canvas = new Canvas(strip); canvas.drawColor(background()); canvas.translate(0, -top);
-                        canvas.save(); canvas.clipRect(0, 0, width, longPngHeight() - PNG_FOOTER);
-                        canvas.scale(pngScale, pngScale); canvas.drawPicture(drawing); canvas.restore();
-                        Paint text = labelPaint(width / 40f); canvas.drawText("DouAi · 完整本地分析报告", 12, longPngHeight() - 12, text);
+                        Canvas canvas = new Canvas(strip); canvas.translate(0, -top);
+                        drawPng(canvas);
                         strip.getPixels(pixels, 0, width, 0, 0, width, rows);
                         for (int y = 0; y < rows; y++) {
                             check(valid); row[0] = 0; rgb(pixels, y * width, width, row, 1); compressed.write(row);
@@ -219,6 +244,17 @@ final class ReportImageExport {
                 }
                 compressed.finish(); chunks.finish(); check(valid); writeChunk(data, "IEND", new byte[0], 0);
             } finally { deflater.end(); }
+        }
+
+        private void drawPng(Canvas canvas) {
+            canvas.drawColor(kind == ReportPresentation.Kind.CARD ? ReportShareCard.NAVY : background());
+            canvas.save(); canvas.clipRect(0, 0, width, longPngHeight() - PNG_FOOTER);
+            canvas.scale(pngScale, pngScale); canvas.drawPicture(drawing); canvas.restore();
+            if (kind == ReportPresentation.Kind.CARD) {
+                Paint text = labelPaint(width / 45f);
+                text.setColor(0xFFD1D9E4);
+                canvas.drawText("DouAi  ·  本地数据分析", 64, longPngHeight() - 18, text);
+            } else canvas.drawText("DouAi · " + title, 12, longPngHeight() - 12, labelPaint(width / 40f));
         }
 
         private void writePdf(OutputStream output, BooleanSupplier valid) throws IOException {
@@ -257,12 +293,12 @@ final class ReportImageExport {
 
         private void drawPdfPage(Canvas canvas, int page) {
             canvas.drawColor(0xFFFFFFFF); Paint text = labelPaint(30);
-            canvas.drawText("DouAi · 本地分析报告", 28, 40, text); text.setTextSize(24);
+            canvas.drawText("DouAi · " + title, 28, 40, text); text.setTextSize(24);
             canvas.drawText(range, 620, 40, text);
             canvas.save(); canvas.clipRect(0, PDF_HEADER, PDF_WIDTH, PDF_HEIGHT - PDF_FOOTER);
             canvas.translate(0, PDF_HEADER); canvas.scale(pdfScale, pdfScale); canvas.translate(0, -cuts.get(page));
             canvas.clipRect(0, cuts.get(page), PDF_WIDTH / pdfScale, cuts.get(page + 1)); canvas.drawPicture(drawing); canvas.restore();
-            canvas.drawText("第 " + (page + 1) + " / " + pdfPageCount() + " 页 · 完整本地分析报告", 28, PDF_HEIGHT - 16, text);
+            canvas.drawText("第 " + (page + 1) + " / " + pdfPageCount() + " 页 · " + title, 28, PDF_HEIGHT - 16, text);
         }
         private int background() { return dark ? 0xFF141414 : 0xFFF6F8F8; }
         private Paint labelPaint(float size) {

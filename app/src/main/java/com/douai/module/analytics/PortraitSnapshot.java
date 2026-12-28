@@ -105,14 +105,53 @@ public final class PortraitSnapshot {
         }
     }
 
-    /** Equal calendar-length windows ending today; today is still in progress. */
+    PortraitSnapshot focused(String prompt) {
+        PortraitEvidence selected = evidence.focused(prompt);
+        if (selected == evidence) return this;
+        return new PortraitSnapshot(startDate, endDate, days, weekdayHours, topicTiles, authorPareto,
+                featureSources, browseDays, authorCount, topicCount, topicOccurrences, repeatedWorks,
+                capturedVisits, finishedVisits, visibleMillis, queueDropped, authorDiversity, topicDiversity,
+                topAuthorShare, topTopicShare, crossDayRepeatShare, nightShare, weekendShare, comparison,
+                weekComparison, monthComparison, insights, topicHours, typeActions, coverage, evidenceLevel,
+                selected, topicTail, authorTail);
+    }
+
+    public static final class Ranked {
+        public final int rank, days;
+        public final long count, total, peak;
+        public final boolean tied, covered;
+        Ranked(int rank, int days, long count, long total, long peak, boolean tied, boolean covered) {
+            this.rank=rank; this.days=days; this.count=count; this.total=total; this.peak=peak;
+            this.tied=tied; this.covered=covered;
+        }
+        public double share() { return total > 0 ? (double) count / total : Double.NaN; }
+    }
+
+    /** Only the display label crosses the query boundary. Matching uses the original stored identity. */
+    public static final class Movement {
+        public final String label;
+        public final Ranked previous, current;
+        public final Double differencePoints;
+        public final boolean newInPeriod;
+        Movement(String label, Ranked previous, Ranked current) {
+            this.label=label; this.previous=previous; this.current=current;
+            boolean comparable = previous.covered && current.covered && previous.total > 0 && current.total > 0;
+            differencePoints = comparable ? 100 * (current.share() - previous.share()) : null;
+            newInPeriod = comparable && previous.rank == 0 && current.rank > 0;
+        }
+    }
+
+    /** Adjacent equal-length windows of finished local dates. */
     public static final class Comparison {
         public final String currentStart, currentEnd, previousStart, previousEnd, limitation;
         public final long currentViews, previousViews, currentFeatures, previousFeatures;
         public final List<AnalyticsSnapshot.Rank> currentTypes, previousTypes;
         public final List<AnalyticsSnapshot.Rank> currentTopics, previousTopics, currentAuthors, previousAuthors;
+        public final List<Movement> topicChanges, authorChanges;
         /** Date coverage only. Even true cannot establish complete host observation. */
         public final boolean currentComplete, previousComplete;
+        public final boolean currentViewsComplete, previousViewsComplete, currentFeaturesComplete, previousFeaturesComplete;
+        final List<String> matchedRanks;
         public Comparison(String currentStart, String currentEnd, String previousStart, String previousEnd,
                 long currentViews, long previousViews, long currentFeatures, long previousFeatures,
                 List<AnalyticsSnapshot.Rank> currentTypes, List<AnalyticsSnapshot.Rank> previousTypes,
@@ -127,6 +166,19 @@ public final class PortraitSnapshot {
                 boolean currentComplete, boolean previousComplete, String limitation,
                 List<AnalyticsSnapshot.Rank> currentTopics, List<AnalyticsSnapshot.Rank> previousTopics,
                 List<AnalyticsSnapshot.Rank> currentAuthors, List<AnalyticsSnapshot.Rank> previousAuthors) {
+            this(currentStart, currentEnd, previousStart, previousEnd, currentViews, previousViews,
+                    currentFeatures, previousFeatures, currentTypes, previousTypes, currentComplete,
+                    previousComplete, limitation, currentTopics, previousTopics, currentAuthors, previousAuthors,
+                    currentComplete, previousComplete, List.of(), List.of(), List.of());
+        }
+        Comparison(String currentStart, String currentEnd, String previousStart, String previousEnd,
+                long currentViews, long previousViews, long currentFeatures, long previousFeatures,
+                List<AnalyticsSnapshot.Rank> currentTypes, List<AnalyticsSnapshot.Rank> previousTypes,
+                boolean currentViewsComplete, boolean previousViewsComplete, String limitation,
+                List<AnalyticsSnapshot.Rank> currentTopics, List<AnalyticsSnapshot.Rank> previousTopics,
+                List<AnalyticsSnapshot.Rank> currentAuthors, List<AnalyticsSnapshot.Rank> previousAuthors,
+                boolean currentFeaturesComplete, boolean previousFeaturesComplete, List<String> matchedRanks,
+                List<Movement> topicChanges, List<Movement> authorChanges) {
             this.currentStart = currentStart; this.currentEnd = currentEnd;
             this.previousStart = previousStart; this.previousEnd = previousEnd;
             this.currentViews = currentViews; this.previousViews = previousViews;
@@ -134,7 +186,14 @@ public final class PortraitSnapshot {
             this.currentTypes = immutable(currentTypes); this.previousTypes = immutable(previousTypes);
             this.currentTopics = immutable(currentTopics); this.previousTopics = immutable(previousTopics);
             this.currentAuthors = immutable(currentAuthors); this.previousAuthors = immutable(previousAuthors);
-            this.currentComplete = currentComplete; this.previousComplete = previousComplete; this.limitation = limitation;
+            this.currentViewsComplete = currentViewsComplete; this.previousViewsComplete = previousViewsComplete;
+            this.currentFeaturesComplete = currentFeaturesComplete; this.previousFeaturesComplete = previousFeaturesComplete;
+            this.currentComplete = currentViewsComplete && currentFeaturesComplete;
+            this.previousComplete = previousViewsComplete && previousFeaturesComplete;
+            this.limitation = limitation;
+            this.matchedRanks = immutable(matchedRanks);
+            this.topicChanges = immutable(topicChanges);
+            this.authorChanges = immutable(authorChanges);
         }
         static Comparison empty() {
             return new Comparison("", "", "", "", 0, 0, 0, 0, List.of(), List.of(), false, false, "尚无记录");

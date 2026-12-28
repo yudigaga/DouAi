@@ -80,6 +80,8 @@ class LocalAnalyticsAiSettingsMiuixTest {
                 ?.text?.toString()?.contains("记录已关闭") == true
         }
         compose.waitForIdle()
+        compose.runOnIdle { report.window!!.decorView.findViewWithTag<View>("analytics.manage").performClick() }
+        compose.waitForIdle()
         scrollTo(report, "analytics.analysis.model")
         compose.onNodeWithTag("analytics.analysis.model").assertIsDisplayed().performClick()
         compose.onNodeWithText("跟随全局模型").assertIsDisplayed()

@@ -36,7 +36,7 @@ public final class ProviderNetworkService extends Service {
 
     private final Binder endpoint = new Binder() {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-            if (code < ProviderNetwork.HTTP || code > ProviderNetwork.CANCEL) {
+            if (code < ProviderNetwork.HTTP || code > ProviderNetwork.REPORT_HTTP) {
                 return super.onTransact(code, data, reply, flags);
             }
             checkHost(Binder.getCallingUid());
@@ -98,10 +98,14 @@ public final class ProviderNetworkService extends Service {
         private boolean linked;
         private boolean finished;
 
+        private final int sessionSeconds;
+
         Session(IBinder token, ParcelFileDescriptor socket, int code) {
             this.token = token;
             this.socket = socket;
-            http = code == ProviderNetwork.HTTP ? new ProviderHttp() : null;
+            http = code == ProviderNetwork.SKILL ? null : new ProviderHttp(code == ProviderNetwork.REPORT_HTTP);
+            // The service watchdog outlives the caller's maximum report deadline by 30 seconds.
+            sessionSeconds = code == ProviderNetwork.REPORT_HTTP ? ProviderHttp.MAX_REPORT_SECONDS + 30 : http == null ? 65 : 150;
             work = new FutureTask<>(() -> {
                 serve();
                 return null;
@@ -116,7 +120,7 @@ public final class ProviderNetworkService extends Service {
 
         void serve() {
             ScheduledFuture<?> timeout = ProviderNetwork.Timer.CLOCK.schedule(this::cancel,
-                    http == null ? 65 : 150, TimeUnit.SECONDS);
+                    sessionSeconds, TimeUnit.SECONDS);
             try {
                 DataInputStream input = new DataInputStream(new BufferedInputStream(
                         new FileInputStream(socket.getFileDescriptor())));

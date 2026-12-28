@@ -52,7 +52,7 @@ final class ReportImageShare {
             Uri uri = destination;
             if (media) {
                 ContentValues values = new ContentValues();
-                values.put(MediaStore.MediaColumns.DISPLAY_NAME, "DouAi-report-" + System.currentTimeMillis() + "-"
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, "DouAi-" + document.kind.fileName + "-" + System.currentTimeMillis() + "-"
                         + UUID.randomUUID().toString().substring(0, 8) + "." + format.extension);
                 values.put(MediaStore.MediaColumns.MIME_TYPE, format.mimeType);
                 values.put(MediaStore.MediaColumns.RELATIVE_PATH,
@@ -62,7 +62,7 @@ final class ReportImageShare {
                         : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
             }
             if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) throw new IOException("请选择报告文件保存位置");
-            saved = new Saved(resolver, media, uri, format);
+            saved = new Saved(resolver, media, uri, format, document.title);
             ReportImageExport.check(valid);
             try (OutputStream output = resolver.openOutputStream(uri, "wt")) {
                 if (output == null) throw new IOException("无法写入报告文件");
@@ -86,19 +86,21 @@ final class ReportImageShare {
     static final class Saved {
         final Uri uri;
         private final ReportImageExport.Format format;
+        private final String title;
         private final ContentResolver resolver;
         private final boolean media;
         private final AtomicBoolean disposed = new AtomicBoolean();
         private boolean handedOff;
-        Saved(ContentResolver resolver, boolean media, Uri uri, ReportImageExport.Format format) {
+        Saved(ContentResolver resolver, boolean media, Uri uri, ReportImageExport.Format format, String title) {
             this.resolver = resolver; this.media = media; this.uri = uri; this.format = format;
+            this.title = title;
         }
         Intent chooser() {
             Intent send = new Intent(Intent.ACTION_SEND).setType(format.mimeType)
-                    .putExtra(Intent.EXTRA_SUBJECT, "DouAi · 完整本地分析报告")
+                    .putExtra(Intent.EXTRA_SUBJECT, "DouAi · " + title)
                     .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             send.setClipData(new ClipData("DouAi report", new String[]{format.mimeType}, new ClipData.Item(uri)));
-            return Intent.createChooser(send, "分享完整报告" + (format == ReportImageExport.Format.PDF ? " PDF" : "长图"))
+            return Intent.createChooser(send, "分享" + title + (format == ReportImageExport.Format.PDF ? " PDF" : " PNG"))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         }
         synchronized void handOff() {

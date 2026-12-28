@@ -7,6 +7,9 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.view.View;
 import android.widget.LinearLayout;
+import com.douai.module.analytics.AnalyticsAiAnalysis;
+import com.douai.module.analytics.AnalyticsSnapshot;
+import com.douai.module.analytics.LocalAnalytics;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -28,6 +31,122 @@ import static org.junit.Assert.*;
 public final class ReportFileExportTest {
     private Context context;
     @Before public void setup() { context = RuntimeEnvironment.getApplication(); }
+
+    @Test public void confirmedReactionsAgreeAcrossFullReportAndAiButAreNotSharedInSummary() throws Exception {
+        try (LocalAnalytics store = LocalAnalytics.get(context)) {
+            store.setEnabled(true);
+            store.reactionAvailable("like");
+            store.reactionAvailable("collect");
+            for (String kind : List.of("comment", "follow", "share_im", "share_out")) store.reactionAvailable(kind);
+            for (int i = 0; i < 8; i++) {
+                String id = "synthetic-work-" + i;
+                String author = "synthetic-author-" + (i % 2);
+                store.beginVisit(store.generation(), id, "short_video", author, i % 2 == 0 ? "秋水" : "远山",
+                        List.of(i < 4 ? "摄影" : "旅行"), false, 45000, "manual");
+                if (i < 4) store.beginReaction(id, "like", true, i == 0 ? "automatic" : "manual").success(id);
+                if (i == 3) store.beginReaction(id, "like", false, "manual").success(id);
+                if (i == 4 || i == 5) store.beginReaction(id, "collect", true, i == 4 ? "manual" : "unknown").success(id);
+                if (i == 0 || i == 1) store.beginFollow(id, author, true, i == 0 ? "automatic" : "manual", false).success(id);
+                if (i == 2) store.beginFollow(id,author,false,"manual",true).success(id);
+                if (i < 3) store.beginPublication(id,i == 2,i == 1 ? "automatic" : "manual").success(id,"synthetic-cid-" + i);
+                if (i == 4) {
+                    for (int target = 0; target < 3; target++)
+                        store.beginImShare(id,"manual","synthetic-session").success(id,"synthetic-message-" + target);
+                }
+                if (i == 5 || i == 6) store.externalShareIntent(id,"weixin","manual");
+                if (i == 7) store.externalShareIntent(id,"copy","manual");
+            }
+            AnalyticsSnapshot data = store.snapshot(7);
+            String document = AnalyticsAiAnalysis.document(data, 7, "");
+            org.json.JSONArray details = new org.json.JSONObject(document).getJSONObject("portraitEvidence")
+                    .getJSONArray("behaviorDetails");
+            List<String> sent = new ArrayList<>();
+            for (int index = 0; index < details.length(); index++) sent.add(details.getString(index));
+            View report = ReportPresentation.build(context, data, "合成示例 · 最近 7 天", System.currentTimeMillis(), null, "", "", 0);
+            StringBuilder full = new StringBuilder(), summary = new StringBuilder();
+            collectSummaryText(report, full);
+            collectSummaryText(ReportPresentation.buildSummary(context, data, "最近 7 天", 0), summary);
+            for (String label : List.of("手动点赞 2/8 段，自动 1", "取消点赞 1 次", "手动收藏 1/8 段，自动 0、来源未知 1",
+                    "手动关注 1/8 段", "取消关注 1 次", "评论成功次数 · 手动 1、自动 1", "回复成功次数 · 手动 1",
+                    "站内分享成功次数 · 手动 1", "成功目标累计 · 手动 3", "微信好友 · 手动 2", "复制链接 · 手动 1")) {
+                assertTrue(label, sent.stream().anyMatch(row -> row.contains(label)));
+                assertFalse(label, summary.toString().contains(label));
+            }
+            var interactions = data.portrait.evidence.interactions;
+            for (String id : List.of("like", "collect", "follow", "comment", "reply", "share_im", "share_target", "share_out")) {
+                var metric = interactions.metric(id);
+                android.widget.TextView item = report.findViewWithTag("analytics.interaction.paper." + id);
+                assertNotNull(id, item);
+                String text = item.getText().toString();
+                assertTrue(text, text.contains(metric.label));
+                assertTrue(text, text.contains(metric.counts.manual + " " + metric.unit));
+                assertTrue(text, text.contains("自动 " + metric.counts.automatic));
+                assertTrue(text, text.contains("未知 " + metric.counts.unknown));
+            }
+            for (String value : List.of("摄影", "旅行", "秋水", "远山", "微信好友", "复制链接")) {
+                assertTrue(value, full.toString().contains(value));
+                assertFalse(value, summary.toString().contains(value));
+            }
+            assertFalse(document.contains("synthetic-"));
+            File root = new File("build/reports/portrait-preview");
+            java.nio.file.Files.createDirectories(root.toPath());
+            var captured = ReportImageExport.capture(report, "合成示例 · 最近 7 天", false, 864, 4096, 540);
+            assertTrue("Eight visits on one day: " + cuts(captured), captured.pdfPageCount() <= 6);
+            try (var output = new FileOutputStream(new File(root, "native-reactions.pdf"))) {
+                captured.write(ReportImageExport.Format.PDF, output, () -> true);
+            }
+        }
+    }
+
+    @Test public void paperExcludesLocalPlaceholdersAndDuplicateInterpretations() {
+        String normalized = "{\"localSections\":{\"portraitTitle\":\"本期发现\","
+                + "\"portrait\":\"这条解释已有对应图表\",\"topics\":\"这条解释已有对应图表\","
+                + "\"hours\":\"仅供界面定位的本地依据\"},\"aiSections\":%s,\"explanations\":{},\"partial\":true,\"summary\":false}";
+        for (boolean interpreted : List.of(true, false)) {
+            AnalyticsAiAnalysis.Result result = AnalyticsAiAnalysis.parseResult(
+                    String.format(java.util.Locale.ROOT, normalized, interpreted ? "[\"topics\",\"portrait\"]" : "[]"));
+            View report = ReportPresentation.build(context, AnalyticsSnapshot.empty(), "今天", 1, result, "模拟模型", "今天", 1);
+            StringBuilder text = new StringBuilder();
+            collectSummaryText(report, text);
+            assertFalse(text.toString().contains("仅供界面定位的本地依据"));
+            assertEquals(interpreted ? 1 : 0, text.toString().split("这条解释已有对应图表", -1).length - 1);
+            assertTrue(text.toString().contains(interpreted ? "部分 AI 解读" : "仅含本地依据"));
+        }
+    }
+
+    @Test public void summaryUsesOnlyAggregateChartsAndIdentifiesBothShareFormats() throws Exception {
+        List<AnalyticsSnapshot.Rank> personal = List.of(new AnalyticsSnapshot.Rank("私人标签", 7));
+        long[] hours = new long[24]; hours[8] = 7;
+        AnalyticsSnapshot data = new AnalyticsSnapshot(7, 2, 5, 0, 1, 1, 42,
+                List.of(new AnalyticsSnapshot.Bucket("私人趋势标签", 7)),
+                List.of(new AnalyticsSnapshot.Rank("短视频", 5), new AnalyticsSnapshot.Rank("私人类型", 2)),
+                personal, personal, personal, hours, List.of(new AnalyticsSnapshot.Recent(100, "私人逐条记录", "view")));
+        LinearLayout paper = ReportPresentation.buildSummary(context, data, "今天", 100);
+        StringBuilder text = new StringBuilder();
+        collectSummaryText(paper, text);
+        for (String shared : List.of("汇总", "独立作品", "短视频", "08:00", "浏览趋势"))
+            assertTrue(shared, text.toString().contains(shared));
+        for (String privateValue : List.of("私人", "最近记录", "AI 解读", "作者排行", "话题排行"))
+            assertFalse(privateValue, text.toString().contains(privateValue));
+        ReportImageExport.Document document = ReportImageExport.capture(paper, "今天", false, 540, 4096, 540);
+        ReportImageExportTest.MediaProvider provider = ReportImageExportTest.provider(context);
+        for (ReportImageExport.Format format : ReportImageExport.Format.values()) {
+            ReportImageShare.Saved saved = ReportImageShare.save(context, document, format, null, () -> true);
+            Intent send = saved.chooser().getParcelableExtra(Intent.EXTRA_INTENT);
+            assertTrue(send.getStringExtra(Intent.EXTRA_SUBJECT).contains("汇总"));
+            assertEquals(format.mimeType, send.getType());
+            assertTrue(provider.files.get(saved.uri).length() > 0);
+            saved.handOff();
+        }
+    }
+
+    private static void collectSummaryText(View view, StringBuilder result) {
+        if (view instanceof android.widget.TextView) result.append(((android.widget.TextView) view).getText());
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) collectSummaryText(group.getChildAt(i), result);
+        }
+    }
 
     @Test public void oneLongPngDecodesPastSixThousandPixelsAndContainsTheOriginalTail() throws Exception {
         ReportImageExport.Document document = bands(68);
@@ -156,6 +275,25 @@ public final class ReportFileExportTest {
         assertEquals(2, doc.pdfPageCount());
     }
 
+    @Test public void shortRowsStayWithTheirHeadingWithoutPullingTheNextChapterAlong() throws Exception {
+        LinearLayout report = new LinearLayout(context);
+        report.setOrientation(LinearLayout.VERTICAL);
+        report.addView(new View(context), -1, 224);
+        for (int i = 0; i < 2; i++) {
+            android.widget.TextView heading = new android.widget.TextView(context);
+            heading.setTag("report.keepWithNext");
+            heading.setText("Chapter " + i);
+            report.addView(heading, -1, 26);
+            if (i == 0) {
+                android.widget.TextView text = new android.widget.TextView(context);
+                text.setText("One row");
+                report.addView(text, -1, 32);
+            } else report.addView(new View(context), -1, 235);
+        }
+        var doc = ReportImageExport.capture(report, "今天", false, 360, 900, 360);
+        assertEquals(Integer.valueOf(282), cuts(doc).get(1));
+    }
+
     @Test public void theJournalFixtureHasNeitherAnAlmostEmptyMiddlePageNorAnOrphanedFamiliarityTitle() throws Exception {
         var sample=com.douai.module.analytics.JournalExample.twoWeeks(
                 java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(),"page-breaks").toFile());
@@ -169,6 +307,7 @@ public final class ReportFileExportTest {
         // Require the chapter label and the first actual sample row below it on the same page.
         int title=textTop(paper,0,"再次遇见，停留有何不同");
         int row=textTop(paper,0,"近 28 天遇见过");
+        if (row < 0) row=textTop(paper,0,"可核对的重逢样本不足");
         assertTrue("Familiarity layout invariant: titleTop="+title+", rowTop="+row
                 +", paper="+layoutState(paper)+", evidence="+familiarityState(sample.portrait.evidence)
                 +", visits="+sample.portrait.capturedVisits+"/"+sample.portrait.finishedVisits

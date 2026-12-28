@@ -48,6 +48,7 @@ public final class ChatCompletionClient {
     private static final ThreadPoolExecutor STREAM_IO = ioWorkers();
     private static final ThreadPoolExecutor STREAM_CLEANUP = cleanupWorkers();
     public static final int MAX_IMAGES_PER_MESSAGE = 4;
+    public static final int MAX_ATTACHMENT_CHARS = 32768;
     private static final int MAX_HISTORY_IMAGE_BYTES = 12 * 1024 * 1024;
     private final Map<String, ArrayDeque<HistoryTurn>> history = new LinkedHashMap<>();
     private final ArrayDeque<HistoryTurn> historyOrder = new ArrayDeque<>();
@@ -321,6 +322,48 @@ public final class ChatCompletionClient {
                 document, ignored -> { }, MAX_STRUCTURED_REPLY_CHARS);
     }
 
+    /** Tracks only transport milestones. No provisional report text leaves the protocol decoder. */
+    public static final class ReportProgress {
+        public enum Phase { CONNECTING, SENT, RESPONSE, GENERATING, TEXT }
+        private final int intervalSeconds, maxWaitSeconds;
+        private volatile RequestDeadline deadline;
+        private volatile Phase phase = Phase.CONNECTING;
+        private volatile int chars;
+        private volatile ResponsesAnalysisStream.ReportStream stream;
+        public ReportProgress(AiModelConfig model) {
+            intervalSeconds = model.timeoutSeconds;
+            maxWaitSeconds = intervalSeconds * (model.streaming() && AiModelConfig.RESPONSES.equals(model.protocol) ? 5 : 2);
+        }
+        public Phase phase() { return phase; }
+        public int chars() { return chars; }
+        public String streamEvidence() {
+            ResponsesAnalysisStream.ReportStream tracker = stream;
+            return tracker == null ? "" : tracker.evidence();
+        }
+        public String streamLabel() {
+            ResponsesAnalysisStream.ReportStream tracker = stream;
+            return tracker == null ? "" : tracker.label();
+        }
+        public int maxWaitSeconds() { return maxWaitSeconds; }
+        public long elapsedSeconds() {
+            RequestDeadline active = deadline;
+            return active == null ? 0 : active.elapsedMillis() / 1000;
+        }
+        public int remainingSeconds() {
+            RequestDeadline active = deadline;
+            return active == null ? intervalSeconds : (int) ((active.remainingNanos() + 999_999_999L) / 1_000_000_000L);
+        }
+    }
+
+    public synchronized String replyLocalReport(String prompt, AiModelSettings settings, String task,
+                                               String document, ReportProgress progress) throws Exception {
+        AiModelConfig model = settings.selected();
+        RequestDeadline deadline = new RequestDeadline(System.nanoTime(), model.timeoutSeconds, progress);
+        progress.deadline = deadline;
+        return sendBoundedStream(model, "local-analytics", prompt, Collections.emptyList(), task, false, document,
+                ignored -> progress.phase = ReportProgress.Phase.SENT, MAX_STRUCTURED_REPLY_CHARS, null, null, deadline, null);
+    }
+
     /** Bounds one optional analysis operation without changing the configured wire response mode. */
     public synchronized String replyStructuredAnalysisBounded(String conversation, String prompt,
                                      AiModelSettings settings, String secondaryPrompt, String document,
@@ -402,7 +445,7 @@ public final class ChatCompletionClient {
         try {
             if (STREAM_CLEANUP.getQueue().remainingCapacity() == 0) throw new RejectedExecutionException();
             STREAM_IO.execute(io);
-            String result = io.get(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
+            String result = deadline.await(io);
             synchronized (requestLock) {
                 ensureActive(request);
                 deadline.remainingMillis();
@@ -412,7 +455,9 @@ public final class ChatCompletionClient {
             return result;
         } catch (TimeoutException timeout) {
             request.timedOut = true;
-            request.trace.stage("model_timeout", "deadline_seconds=" + config.timeoutSeconds + ";remote_result=unknown");
+            request.trace.stage("model_timeout", "deadline_seconds=" + TimeUnit.NANOSECONDS.toSeconds(deadline.budget)
+                    + ";configured_seconds=" + config.timeoutSeconds + ";elapsed_ms=" + deadline.elapsedMillis()
+                    + ";remote_result=unknown");
             if (request.ownsTrace) request.trace.finish(DouAiLog.Outcome.TIMED_OUT, "model_timeout", "remote_result=unknown");
             // Fence late results immediately; even interrupt/close work stays off the waiting caller.
             io.cancel(false);
@@ -539,7 +584,7 @@ public final class ChatCompletionClient {
                                   ActiveRequest request, RequestDeadline deadline) throws Exception {
         if (prompt.trim().isEmpty() && images.isEmpty() && document.trim().isEmpty()) throw new IllegalArgumentException("消息不能为空");
         if (prompt.length() > 4000) throw new IllegalArgumentException("消息最多 4000 个字符");
-        if (document.length() > 32768) throw new IllegalArgumentException("附件文本最多 32768 个字符");
+        if (document.length() > MAX_ATTACHMENT_CHARS) throw new IllegalArgumentException("附件文本最多 32768 个字符");
         String key = historyKey(conversation, config);
         long savedEpoch = memory == null ? 0 : memory.epoch();
         long epoch;
@@ -841,7 +886,7 @@ public final class ChatCompletionClient {
         config.validate(true);
         if (prompt.trim().isEmpty() && images.isEmpty() && document.trim().isEmpty()) throw new IllegalArgumentException("消息不能为空");
         if (prompt.length() > 4000) throw new IllegalArgumentException("消息最多 4000 个字符");
-        if (document.length() > 32768) throw new IllegalArgumentException("附件文本最多 32768 个字符");
+        if (document.length() > MAX_ATTACHMENT_CHARS) throw new IllegalArgumentException("附件文本最多 32768 个字符");
         String url = requestEndpoint(config, config.modelName);
         List<HistoryTurn> prior;
         String historyKey = historyKey(conversation, config);
@@ -879,7 +924,8 @@ public final class ChatCompletionClient {
             diagnostic(config, secondaryPrompt, prior.size(), "prepare", 0);
             JSONObject body = requestBody(config, prior, withDocument(prompt, document), images, secondaryPrompt);
             usage = beginUsage(config, request);
-            connection = connections.open(new URL(url));
+            connection = deadline != null && deadline.report != null
+                    ? ProviderNetwork.openReport(new URL(url)) : connections.open(new URL(url));
             synchronized (requestLock) {
                 request.connection = connection;
                 ensureActive(request);
@@ -907,6 +953,8 @@ public final class ChatCompletionClient {
             ensureActive(request);
             if (deadline != null) deadline.beforeIo(request, connection);
             int status = connection.getResponseCode();
+            if (deadline != null && deadline.report != null && status >= 200 && status < 300)
+                deadline.progress(ReportProgress.Phase.RESPONSE);
             request.trace.stage("model_http_response", "http_status=" + status + ";business_success=false");
             diagnostic(config, secondaryPrompt, prior.size(), "response", status);
             if (status < 200 || status >= 300) throw httpFailure(status);
@@ -984,8 +1032,26 @@ public final class ChatCompletionClient {
         };
         if (sse) {
             try {
+                if (deadline.report != null && AiModelConfig.RESPONSES.equals(config.protocol))
+                    deadline.report.stream = new ResponsesAnalysisStream.ReportStream();
+                ResponsesAnalysisStream.IoGuard guard = new ResponsesAnalysisStream.IoGuard() {
+                    @Override public ResponsesAnalysisStream.ReportStream reportStream() {
+                        return deadline.report == null ? null : deadline.report.stream;
+                    }
+                    @Override public void check() throws IOException { deadline.beforeIo(request, connection); }
+                    @Override public void generating() {
+                        if (deadline.report != null && deadline.report.chars == 0)
+                            deadline.progress(ReportProgress.Phase.GENERATING);
+                    }
+                    @Override public void textReceived(int chars) {
+                        if (deadline.report != null && chars > deadline.report.chars) {
+                            deadline.report.chars = chars;
+                            deadline.progress(ReportProgress.Phase.TEXT);
+                        }
+                    }
+                };
                 return ProtocolResponseStream.read(config.protocol, guarded, maximumReplyChars,
-                        () -> deadline.beforeIo(request, connection), value -> streamDiagnostic(request, deadline, value),
+                        guard, value -> streamDiagnostic(request, deadline, value),
                         request.onPartial == null ? null : value -> publishPartial(request, deadline, value),
                         frame -> usage.tokens.accept(config.protocol, frame));
             } catch (ResponsesAnalysisStream.Failure failure) {
@@ -1134,11 +1200,35 @@ public final class ChatCompletionClient {
 
     private static final class RequestDeadline {
         private final long started;
-        private final long budget;
-        RequestDeadline(long started, int seconds) { this.started = started; this.budget = TimeUnit.SECONDS.toNanos(seconds); }
-        RequestDeadline(long started, int seconds, long parentEndNanos) {
+        private final long interval;
+        private final ReportProgress report;
+        private volatile long budget;
+        RequestDeadline(long started, int seconds) { this(started, seconds, null); }
+        RequestDeadline(long started, int seconds, ReportProgress report) {
             this.started = started;
-            this.budget = Math.min(TimeUnit.SECONDS.toNanos(seconds), Math.max(0, parentEndNanos - started));
+            this.report = report;
+            this.interval = this.budget = TimeUnit.SECONDS.toNanos(seconds);
+        }
+        RequestDeadline(long started, int seconds, long parentEndNanos) {
+            this(started, seconds);
+            this.budget = Math.min(interval, Math.max(0, parentEndNanos - started));
+        }
+        void progress(ReportProgress.Phase phase) {
+            long elapsed = System.nanoTime() - started;
+            if (elapsed >= budget) return;
+            report.phase = phase;
+            // Some Responses servers acknowledge creation but publish no intermediate reasoning.
+            long maximum = TimeUnit.SECONDS.toNanos(report.maxWaitSeconds);
+            long next = phase == ReportProgress.Phase.GENERATING ? maximum : Math.min(maximum, elapsed + interval);
+            budget = Math.max(budget, next);
+        }
+        String await(FutureTask<String> io) throws InterruptedException, ExecutionException, TimeoutException {
+            while (true) {
+                try { return io.get(remainingNanos(), TimeUnit.NANOSECONDS); }
+                catch (TimeoutException expired) {
+                    if (report == null || remainingNanos() == 0) throw expired;
+                }
+            }
         }
         long remainingNanos() { return Math.max(0, budget - (System.nanoTime() - started)); }
         int remainingMillis() throws java.net.SocketTimeoutException {
@@ -1150,7 +1240,9 @@ public final class ChatCompletionClient {
         long endNanos() { return started + budget; }
         void beforeIo(ActiveRequest request, HttpURLConnection connection) throws IOException {
             ensureActive(request);
-            connection.setReadTimeout(remainingMillis());
+            int remaining = remainingMillis();
+            // The provider IPC freezes the socket timeout on connect. The caller enforces the shorter live deadline.
+            connection.setReadTimeout(report == null ? remaining : report.maxWaitSeconds * 1000);
         }
     }
 

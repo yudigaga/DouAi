@@ -82,7 +82,7 @@ public final class ModuleTheme {
             case 0xFFF8FAFA: case 0xFFF6F8F8: case 0xFFF5F6F9: return 0xFF141414;
             case 0xFFF8F9FA: case 0xFFEEEFF3: case 0xFFF2F3F7: case 0xFFE9EEF1: return 0xFF303438;
             case 0xFF009788: case 0xFF008579: case 0xFF00776C: case 0xFF009275: return 0xFF70D9C5;
-            case 0xFF0085E1: return 0xFF8AC8FF;
+            case 0xFF005EA6: case 0xFF0085E1: return 0xFF8AC8FF;
             case 0xFFE1F3ED: case 0xFFE7F5F2: return 0xFF203D37;
             case 0xFFD2EBE3: case 0xFFC9E5DF: case 0xFFACDBD3: return 0xFF41655D;
             case 0xFFD7DCDE: return 0xFF4D555A;

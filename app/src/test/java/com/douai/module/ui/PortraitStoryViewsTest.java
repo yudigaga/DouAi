@@ -16,6 +16,31 @@ import static org.junit.Assert.*;
 @Config(sdk = 35)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public final class PortraitStoryViewsTest {
+    @Test public void partialReactionSamplesShowCountsButNotComparativeRatesOnBothSurfaces() {
+        var a=new com.douai.module.analytics.PortraitEvidence.Group(7,21,21,3);
+        var b=new com.douai.module.analytics.PortraitEvidence.Group(1,25,24,3);
+        var rate=new com.douai.module.analytics.PortraitEvidence.ActionRate("test","摄影","work_collect:success",
+                "手动收藏",a,b,true,java.util.List.of("仅列保留样本"),"2026-11-01","2026-11-03",
+                com.douai.module.analytics.PortraitEvidence.ActionCoverage.PARTIAL);
+        assertFalse(rate.eligible);
+        assertNull(rate.differencePoints);
+        var data=new com.douai.module.analytics.PortraitEvidence("2026-11-01","2026-11-03",3,java.util.List.of(),
+                java.util.List.of(rate),com.douai.module.analytics.PortraitEvidence.Decomposition.empty("不足"),
+                java.util.List.of(),java.util.List.of());
+        for(boolean paper:new boolean[]{false,true}){
+            var root=new LinearLayout(RuntimeEnvironment.getApplication());
+            var host=new PortraitReportViews.Host(){
+                public LinearLayout section(String title){return root;}
+                public void analysis(LinearLayout section,String key){}
+            };
+            new PortraitStoryViews(root.getContext(),data,host,paper).actions(root);
+            String text=content(root);
+            assertTrue(text,text.contains("手动收藏")&&text.contains("7/21")&&text.contains("1/25"));
+            assertTrue(text,text.contains("覆盖不完整"));
+            assertFalse(text,text.contains("%"));
+        }
+    }
+
     @Test public void emptyEvidenceStillShowsCoverageAndReadableFallback() throws Exception {
         Class<?> evidence = Class.forName("com.douai.module.analytics.PortraitEvidence");
         Method empty = evidence.getDeclaredMethod("empty", String.class, String.class);
@@ -118,7 +143,9 @@ public final class PortraitStoryViewsTest {
         var contrast=new com.douai.module.analytics.PortraitEvidence.Observation("contrast","topic","两个话题的反差","本地观察","浏览日","次","2026-11-01","2026-11-03",12L,3L,null,"b","sample",java.util.List.of(),"a");
         var contrasting=new com.douai.module.analytics.PortraitEvidence("2026-11-01","2026-11-03",3,java.util.List.of(a,b),java.util.List.of(),evidence.decomposition,java.util.List.of(contrast),java.util.List.of());
         root.removeAllViews();new PortraitStoryViews(root.getContext(),contrasting,host).overview();
-        assertTrue(content(root).contains("●  B持续出现   12 次 / 3 天"));assertTrue(content(root).contains("○  A排行更高   20 次 / 1 天"));
+        var colors=new JournalTopicColors(contrasting,java.util.List.of(),null);
+        assertTrue(content(root).contains(colors.marker(b.label)+"  B持续出现   12 次 / 3 天"));
+        assertTrue(content(root).contains(colors.marker(a.label)+"  A排行更高   20 次 / 1 天"));
         assertNull(root.findViewWithTag("analytics.story.chart")); // No daily observations to plot.
     }
     @Test public void sharedCalendarPreservesRealZerosMissingDaysAndUnpairedDates(){
@@ -148,9 +175,10 @@ public final class PortraitStoryViewsTest {
         for(boolean paper:new boolean[]{false,true}){
             var root=new LinearLayout(RuntimeEnvironment.getApplication());root.setOrientation(LinearLayout.VERTICAL);
             var host=new PortraitReportViews.Host(){public LinearLayout section(String name){return root;}public void analysis(LinearLayout s,String k){}};
-            new PortraitStoryViews(root.getContext(),data,host,paper).actions(root);
+            PortraitStoryViews story=new PortraitStoryViews(root.getContext(),data,host,paper);
+            story.actions(root);story.rhythmDetails(root);
             String all=content(root);
-            assertTrue(all.contains("比例未知"));assertTrue(all.contains("无可用样本"));assertTrue(all.contains("排除 3 个片段"));
+            assertTrue(all.contains("比例未知"));assertTrue(all.contains("重逢样本不足"));assertTrue(all.contains("排除 3 个片段"));
             assertFalse(all.contains("0/0"));assertFalse(all.contains("100%"));assertFalse(all.contains("0 秒"));
         }
     }
@@ -182,6 +210,38 @@ public final class PortraitStoryViewsTest {
         renderPreview(evidence,412,2,false,false);
         renderPreview(evidence,320,2,false,false);
         renderPreview(evidence,412,1,true,false);
+    }
+
+    @Test public void everyHighlightHasItsOwnEvidenceAndAppearsOnPaper() throws Exception {
+        var data=sampledEvidence();
+        assertTrue(data.observations.size()>=2);
+        for(boolean paper:new boolean[]{false,true}){
+            var root=new LinearLayout(RuntimeEnvironment.getApplication());
+            var questions=new java.util.LinkedHashMap<String,LinearLayout>();
+            var host=new PortraitReportViews.Host(){
+                public LinearLayout section(String title){return root;}
+                public void analysis(LinearLayout section,String key){}
+                public void question(LinearLayout section,String title,String fact){questions.put(title,section);}
+            };
+            new PortraitStoryViews(root.getContext(),data,host,paper).overview();
+            assertEquals(paper?0:data.observations.size(),questions.size());
+            for(int i=0;i<data.observations.size();i++){
+                var finding=data.observations.get(i);
+                if(i>0)assertTrue(content(root).contains(finding.title));
+                android.widget.TextView detail=root.findViewWithTag("analytics.story.basis."+i);
+                assertNotNull(detail);
+                if(!paper){
+                    View container=(View)detail.getParent();
+                    assertEquals(View.GONE,container.getVisibility());
+                    assertSame(container,questions.get(finding.title));
+                    root.findViewWithTag("analytics.story.toggle."+i).performClick();
+                    assertEquals(View.VISIBLE,container.getVisibility());
+                }
+                assertEquals(View.VISIBLE,detail.getVisibility());
+                assertTrue(detail.getText().toString().contains(finding.startDate));
+                assertTrue(detail.getText().toString().contains(finding.comparison));
+            }
+        }
     }
 
     // Insert observations into SQLite and use the production query to select the contrast.
@@ -245,6 +305,13 @@ public final class PortraitStoryViewsTest {
         var story=new PortraitStoryViews(c,data,host,paper);story.overview();story.chapters();
         String all=content(root);
         assertTrue(all.contains("城市漫步   18 次 / 6 天"));assertTrue(all.contains("胶片摄影   18 次 / 1 天"));
+        if(!paper){
+            var candidates=new java.util.ArrayList<View>();
+            root.findViewsWithText(candidates,"查看操作与探索路径",View.FIND_VIEWS_WITH_TEXT);
+            assertEquals(1,candidates.size());
+            candidates.get(0).performClick();
+            all=content(root);
+        }
         assertTrue(all.contains("主动追问 → 点击相关作品   2 个会话"));assertTrue(all.contains("个作品日"));
         assertFalse(all.contains("0/0"));assertFalse(all.contains("NaN"));assertFalse(all.contains("/未知"));
         root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));

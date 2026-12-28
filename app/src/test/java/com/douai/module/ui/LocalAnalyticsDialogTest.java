@@ -11,7 +11,7 @@ import android.view.ViewGroup;
 import android.widget.Switch;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Spinner;
+
 
 import com.douai.module.analytics.AnalyticsSnapshot;
 import com.douai.module.analytics.AnalyticsSnapshot.Bucket;
@@ -100,8 +100,10 @@ public final class LocalAnalyticsDialogTest {
         assertNull(find("analytics.back"));
         ViewGroup root = find("analytics.root");
         assertNull("The shared dialog owns the outside surface", root.getBackground());
-        assertEquals(1, root.getChildCount());
-        assertSame(find("analytics.scroll"), root.getChildAt(0));
+        assertEquals(3, root.getChildCount());
+        assertSame(find("analytics.toolbar"), root.getChildAt(0));
+        assertSame(find("analytics.tabs"), root.getChildAt(1));
+        assertSame(find("analytics.scroll"), root.getChildAt(2));
         root.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.AT_MOST));
         root.layout(0, 0, root.getMeasuredWidth(), root.getMeasuredHeight());
@@ -130,22 +132,22 @@ public final class LocalAnalyticsDialogTest {
         assertFalse("A report containing two AI sessions cannot say it has no retained records", paperText(paper).contains("当前范围暂无保留记录"));
         assertTrue(paperText(paper).contains("无法计算夜间或周末占比"));
         assertFalse(paperText(paper).contains("夜间（0—5 时）占 0.0%"));
-        ViewGroup body = find("analytics.body");
-        assertNotNull("the first report surface is the discovery, not the recording settings", body.getChildAt(0).findViewWithTag("analytics.story.headline"));
-        assertNotNull(find("analytics.story.all"));
+        assertTrue(find("analytics.story.headline").isShown());
+        assertFalse(find("analytics.management").isShown());
+        assertTrue(find("analytics.tab.actions").isShown());
         assertTrue(find("analytics.analysis.request").isEnabled());
     }
 
-    @Test public void personalJournalKeepsExactNumbersAcrossFourChaptersAndExport() throws Exception {
+    @Test public void personalJournalKeepsExactNumbersAcrossPagesAndExport() throws Exception {
         java.io.File directory = java.nio.file.Files.createTempDirectory(activity.getCacheDir().toPath(), "journal-example").toFile();
         source.data = com.douai.module.analytics.JournalExample.twoWeeks(directory);
         drain();
         assertEquals(24, source.data.totalViews); assertEquals(7, source.data.portrait.browseDays);
-        for(String key : List.of("story.topics","story.rhythm","story.actions","story.changes")) expandSection(key);
+        visitPages();
         View phone = find("analytics.body");
-        View actionsChapter=find("analytics.section.body.story.actions");
+        View actionsChapter=find("analytics.section.body.features");
         assertNotNull(actionsChapter.findViewWithTag("analytics.analysis.section.features"));
-        assertNull(find("analytics.section.body.features"));
+        assertNull(find("analytics.page.overview").findViewWithTag("analytics.analysis.section.features"));
         View paper = ReportPresentation.build(activity,source.data,"最近 7 天",0,null,"","",0);
         String exportedText = paperText(paper);
         for (String label : List.of("模块功能排行", "最近记录", source.data.recent.get(0).label, "使用历程")) {
@@ -155,11 +157,17 @@ public final class LocalAnalyticsDialogTest {
             String text=paperText(tree);
             assertTrue(text, text.contains("10/10 次（100.0%）"));
             assertTrue(text, text.contains("12/14 次（85.7%）"));
-            assertTrue(text, text.contains("摄影   #2（7 次）  →  #1（12 次）"));
+            assertTrue(text, text.contains("摄影") && text.contains("前期 #2  6/18") && text.contains("本期 #1  13/15"));
             assertNotNull(tree.findViewWithTag("analytics.journal.hour-profiles"));
-            assertNotNull(tree.findViewWithTag("analytics.journal.rank-lines"));
-            assertNotNull(tree.findViewWithTag("analytics.portrait.journal.topics.chart"));
-            assertNotNull(tree.findViewWithTag("analytics.portrait.journal.authors.chart"));
+            assertTrue(text.contains("覆盖不完整"));
+            assertNull(tree.findViewWithTag("analytics.journal.rank-lines"));
+            if (tree == phone) {
+                assertNotNull(tree.findViewWithTag("analytics.interest.topics.bars"));
+                assertNotNull(tree.findViewWithTag("analytics.interest.authors.bars"));
+            } else {
+                assertNotNull(tree.findViewWithTag("analytics.portrait.journal.topics.chart"));
+                assertNotNull(tree.findViewWithTag("analytics.portrait.journal.authors.chart"));
+            }
         }
         View screen=find("analytics.root");
         screen.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),
@@ -177,62 +185,135 @@ public final class LocalAnalyticsDialogTest {
         assertEquals(0,analysis.requests.size());
     }
 
-    @Test public void journalBuildsStatisticsOncePerSnapshotOnlyWhenExpanded() throws Exception {
+    @Test public void journalMountsEachPageOnceWithoutReloadingTheSnapshot() throws Exception {
         File cache = activity.getCacheDir();
         source.data = JournalExample.twoWeeks(java.nio.file.Files.createTempDirectory(cache.toPath(), "week").toFile());
         drain();
         ViewGroup body = find("analytics.body");
         int initialNodes = nodeCount(body);
-        System.out.println("Journal opening view nodes (Android Views, 7 days): " + initialNodes);
         assertNotNull(find("analytics.story.headline"));
-        for (String tag : List.of("analytics.portrait.types.chart", "analytics.section.body.authors",
-                "analytics.section.body.features", "analytics.section.body.recent")) assertNull(tag, find(tag));
-        find("analytics.story.all").performClick();
-        View chart = find("analytics.portrait.types.chart");
+        for (String id : List.of("interest", "rhythm", "actions", "changes")) assertNull(find("analytics.page." + id));
+        tab("interest");
+        View chart = find("analytics.interest.types.bars");
         assertNotNull(chart);
+        tab("changes");
+        assertEquals("24 次浏览 · 7 天有记录", text("analytics.section.summary.trend"));
+        tab("overview");
+        expandSection("recent");
+        assertTrue(paperText(find("analytics.section.body.recent")).contains(source.data.recent.get(0).label));
+        tab("actions");
+        assertNotNull(find("analytics.section.body.features").findViewWithTag("analytics.analysis.section.features"));
+        tab("overview");
         int expandedNodes = nodeCount(body);
         assertTrue(expandedNodes > initialNodes);
-        System.out.println("Journal expanded view nodes (Android Views, 7 days): " + expandedNodes);
-        assertEquals("24 次浏览 · 7 天有记录", text("analytics.section.summary.trend"));
-        assertTrue(paperText(find("analytics.section.body.recent")).contains(source.data.recent.get(0).label));
-        assertNotNull(find("analytics.section.body.story.actions").findViewWithTag("analytics.analysis.section.features"));
-        assertNull(find("analytics.section.body.features").findViewWithTag("analytics.analysis.section.features"));
-        expandSection("types");
-        find("analytics.story.all").performClick();
         assertFalse(chart.isShown());
-        find("analytics.story.all").performClick();
-        assertSame(chart, find("analytics.portrait.types.chart"));
+        tab("interest");
+        assertSame(chart, find("analytics.interest.types.bars"));
         assertEquals(expandedNodes, nodeCount(body));
-        assertEquals("Toggling statistics reads no additional snapshots", 1, source.reads);
-
+        assertEquals("Tabs reuse the snapshot", 1, source.reads);
         source.data = JournalExample.twoWeeks(java.nio.file.Files.createTempDirectory(cache.toPath(), "month").toFile(), 30);
-        find("analytics.range.30").performClick();
+        selectRange(30);
         drain();
         assertEquals(30, source.lastDays);
-        assertEquals("45 次浏览 · 14 天有记录", text("analytics.section.summary.trend"));
-        assertNotSame(chart, find("analytics.portrait.types.chart"));
+        assertNotSame(chart, find("analytics.interest.types.bars"));
         assertTrue(find("analytics.section.body.types").isShown());
-        find("analytics.story.all").performClick();
-        find("analytics.refresh").performClick();
+        tab("changes");
+        assertEquals("45 次浏览 · 14 天有记录", text("analytics.section.summary.trend"));
+        tab("overview");
+        chooseMore(page, "刷新数据");
         drain();
-        assertNull("Refreshing a collapsed report defers statistics again", find("analytics.portrait.types.chart"));
-        find("analytics.analysis.request").performClick();
+        assertNull(find("analytics.page.interest"));
+        startAnalysis();
+        tab("actions");
         finishAnalysis();
+        assertTrue(find("analytics.tab.actions").isSelected());
         assertEquals(AI_TEXTS[5], text("analytics.analysis.text.features"));
-        assertNull(find("analytics.analysis.section.overview"));
-        find("analytics.story.all").performClick();
         assertEquals(AI_TEXTS[0], text("analytics.analysis.text.overview"));
-        assertNull("The story keeps ownership of its AI text after opening statistics",
-                find("analytics.section.body.features").findViewWithTag("analytics.analysis.text.features"));
+        assertNull(find("analytics.page.interest"));
+        tab("interest");
+        assertEquals(AI_TEXTS[2], text("analytics.analysis.text.types"));
         assertEquals(1, analysis.requests.size());
+    }
+
+    @Test public void mixedNavigationRestoresTheAnchorSubpageAndSavedState() throws Exception {
+        source.enabled = true;
+        source.data = JournalExample.withInteractions(java.nio.file.Files.createTempDirectory(
+                activity.getCacheDir().toPath(), "tabs").toFile());
+        drain();
+        chooseMore(page, "保存到历史报告");
+        assertFalse(moreOptions(page).contains("保存到历史报告"));
+        drain();
+        assertEquals("已保存到历史报告", text("analytics.report.share.note"));
+        assertFalse(moreOptions(page).contains("保存到历史报告"));
+        tab("interest");
+        layoutPage();
+        ScrollView scroll = find("analytics.scroll");
+        scroll.scrollTo(0, 172);
+        assertEquals(172, scroll.getScrollY());
+        tab("actions");
+        layoutPage();
+        assertEquals(0, scroll.getScrollY());
+        find("analytics.interaction.tab.2").performClick();
+        View cell = find("analytics.interaction.cell.0.0");
+        cell.performClick();
+        layoutPage();
+        tab("interest");
+        layoutPage();
+        assertEquals(172, scroll.getScrollY());
+        tab("actions");
+        layoutPage();
+        assertTrue(find("analytics.interaction.tab.2").isSelected());
+        assertTrue(find("analytics.interaction.cell.0.0").isSelected());
+        assertEquals(1, source.reads);
+        tab("overview");
+        assertEquals("已保存到历史报告", text("analytics.report.share.note"));
+        assertFalse(moreOptions(page).contains("保存到历史报告"));
+        assertTrue(analysis.requests.isEmpty());
+        com.douai.module.analytics.AnalyticsHistory.clear(activity);
+    }
+
+    private void layoutPage() {
+        View root = find("analytics.root");
+        root.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(460, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 360, 460);
+        root.getViewTreeObserver().dispatchOnPreDraw();
+    }
+
+    @Test public void changingTheReportMonthLoadsTheRightSnapshotAndWaitsForConfirmation() throws Exception {
+        source.data = JournalExample.twoWeeks(java.nio.file.Files.createTempDirectory(
+                activity.getCacheDir().toPath(), "week-export").toFile());
+        drain();
+        startAnalysis();
+        finishAnalysis();
+        tab("rhythm");
+        chooseMore(page, "导出与分享");
+        source.data = JournalExample.twoWeeks(java.nio.file.Files.createTempDirectory(
+                activity.getCacheDir().toPath(), "month-export").toFile(), 30);
+        exportControl("content.periods").performClick();
+        assertTrue(exportControl("content.month").isShown());
+        exportControl("content.month").performClick();
+        drain();
+        assertEquals(List.of(7, 30), source.readRanges);
+        assertTrue(find("analytics.tab.rhythm").isSelected());
+        assertNull(find("analytics.analysis.result"));
+        exportControl("format.pdf").performClick();
+        String preview = ((TextView) exportControl("preview")).getText().toString();
+        assertTrue(preview.contains(source.data.portrait.startDate));
+        assertTrue(preview.contains("AI 解读 — 不含"));
+        assertTrue(worker.tasks.isEmpty());
+        ShadowDialog.getLatestDialog().dismiss();
+        assertEquals(1, analysis.requests.size());
+        assertNull(((ShadowActivity) Shadow.extract(activity)).getNextStartedActivity());
     }
 
     @Test public void reportEntryExpandsRecognizedTailInPagesAndKeepsItCompactInLongPng() throws Exception {
         File directory = java.nio.file.Files.createTempDirectory(activity.getCacheDir().toPath(), "journal-tail").toFile();
         source.data = JournalExample.recognizedTail(directory);
         drain();
-        expandSection("story.topics");
-        View content = find("analytics.section.body.story.topics");
+        tab("interest");
+        expandSection("authors");
+        View content = find("analytics.page.interest");
         assertNotNull(content);
         assertEquals(27, source.data.totalViews);
         assertEquals(27, source.data.portrait.topicCount);
@@ -284,12 +365,13 @@ public final class LocalAnalyticsDialogTest {
         float scaledDensity = activity.getResources().getDisplayMetrics().scaledDensity;
         assertEquals(16f, heading.getTextSize() / scaledDensity, 0.01f);
         assertEquals(0xFF1F272D, heading.getCurrentTextColor());
-        assertEquals(12f * activity.getResources().getDisplayMetrics().density,
+        assertEquals(16f * activity.getResources().getDisplayMetrics().density,
                 ((GradientDrawable) overview.getBackground()).getCornerRadius(), 0.01f);
         TextView purpose = find("analytics.purpose");
         assertEquals(0xFF008579, purpose.getCurrentTextColor());
         assertEquals(0xFFE7F5F2,
                 ((GradientDrawable) purpose.getBackground()).getColor().getDefaultColor());
+        tab("interest");
         assertNotNull(find("analytics.types.chart"));
     }
 
@@ -299,67 +381,88 @@ public final class LocalAnalyticsDialogTest {
         assertEquals(View.GONE, find("analytics.section.body.settings").getVisibility());
         assertEquals(View.VISIBLE, find("analytics.section.body.overview").getVisibility());
         assertEquals(View.VISIBLE, find("analytics.section.body.analysis").getVisibility());
-        for (String key : List.of("portrait", "trend", "types", "topics", "authors", "hours",
-                "changes", "associations", "features", "recent", "history")) {
+        assertNull(find("analytics.page.interest"));
+        for (String key : List.of("portrait", "recent", "history")) {
             assertEquals(key, View.GONE, find("analytics.section.body." + key).getVisibility());
             assertFalse(text("analytics.section.summary." + key).isEmpty());
             assertEquals("展开", text("analytics.section.toggle." + key));
         }
         renderArtifact(find("analytics.body"), 360, "portrait-360-collapsed-light.png", false);
-        find("analytics.section.toggle.types").performClick();
-        assertEquals(View.VISIBLE, find("analytics.section.body.types").getVisibility());
-        assertEquals(View.GONE, find("analytics.section.body.topics").getVisibility());
-        assertTrue(find("analytics.section.toggle.types").isSelected());
-        assertTrue(find("analytics.section.toggle.types").getContentDescription().toString().contains("已展开"));
-        find("analytics.section.toggle.types").performClick();
-        assertEquals(View.GONE, find("analytics.section.body.types").getVisibility());
+        tab("interest");
+        assertTrue(find("analytics.section.body.types").isShown());
+        assertFalse(find("analytics.section.body.authors").isShown());
+        expandSection("authors");
+        assertTrue(find("analytics.section.toggle.authors").isSelected());
+        assertTrue(find("analytics.section.toggle.authors").getContentDescription().toString().contains("已展开"));
+        find("analytics.section.toggle.authors").performClick();
+        assertFalse(find("analytics.section.body.authors").isShown());
     }
 
-    @Test public void expandedSectionsSurviveRefreshAndRangeChanges() {
-        source.data = fixture();
+    @Test public void refreshKeepsExpansionAndNewRangeKeepsThePage() {
+        source.data = portraitFixture();
         drain();
-        expandSection("types");
-        expandSection("features");
-        find("analytics.refresh").performClick();
+        tab("interest");
+        expandSection("authors");
+        chooseMore(page, "刷新数据");
         drain();
-        assertEquals(View.VISIBLE, find("analytics.section.body.types").getVisibility());
-        assertEquals(View.VISIBLE, find("analytics.section.body.features").getVisibility());
-        find("analytics.section.toggle.features").performClick();
-        find("analytics.range.30").performClick();
+        assertTrue(find("analytics.section.body.authors").isShown());
+        assertTrue(find("analytics.section.body.types").isShown());
+        selectRange(30);
         drain();
-        assertEquals(View.VISIBLE, find("analytics.section.body.types").getVisibility());
-        assertEquals(View.GONE, find("analytics.section.body.features").getVisibility());
+        assertTrue(find("analytics.tab.interest").isSelected());
+        assertTrue(find("analytics.section.body.types").isShown());
+        assertFalse(find("analytics.section.body.authors").isShown());
         assertEquals(View.GONE, find("analytics.section.body.settings").getVisibility());
     }
 
     @Test public void aiResultsKeepCardsCompactAndOfferExplicitExpansion() {
         source.data = fixture();
         drain();
+        tab("interest");
         View chart = find("analytics.types.chart");
-        find("analytics.analysis.request").performClick();
+        find("analytics.section.toggle.types").performClick();
+        tab("overview");
+        startAnalysis();
         finishAnalysis();
         assertSame(chart, find("analytics.types.chart"));
         assertEquals(View.GONE, find("analytics.section.body.types").getVisibility());
         assertTrue(text("analytics.section.summary.types").contains("含 AI 解读"));
-        assertNotNull(find("analytics.analysis.share"));
+        assertFalse(find("analytics.analysis.share").isShown());
+        assertFalse(find("analytics.analysis.expand").isShown());
+        find("analytics.analysis.full").performClick();
+        assertTrue(find("analytics.analysis.expand").isShown());
         find("analytics.analysis.expand").performClick();
-        for (String key : AI_KEYS) assertEquals(key, View.VISIBLE, find("analytics.section.body." + key).getVisibility());
+        AlertDialog menu = (AlertDialog) ShadowDialog.getLatestDialog();
+        int type = -1;
+        for (int i=0; i<menu.getListView().getCount(); i++)
+            if ("兴趣 · 类型".equals(menu.getListView().getItemAtPosition(i))) type=i;
+        assertTrue(type >= 0);
+        menu.getListView().performItemClick(null,type,type);
+        ShadowLooper.idleMainLooper();
+        assertTrue(find("analytics.analysis.text.types").isShown());
         assertEquals(AI_TEXTS[2], text("analytics.analysis.text.types"));
     }
 
     @Test public void completedAiResultIsReadableInsideTheReportWithoutExpandingEveryChart() {
         source.data = fixture();
         drain();
-        View chart = find("analytics.types.chart");
-        find("analytics.analysis.request").performClick();
+        assertNull(find("analytics.page.interest"));
+        startAnalysis();
         finishAnalysis();
         TextView result = find("analytics.analysis.result");
-        assertTrue("The report must directly show the completed analysis", result.isShown());
+        assertFalse(result.isShown());
+        find("analytics.analysis.full").performClick();
+        assertTrue(result.isShown());
         for (String section : AI_TEXTS) assertTrue("The visible report must include every existing AI section",
                 result.getText().toString().contains(section));
         assertTrue(result.isTextSelectable());
-        assertEquals(View.GONE, find("analytics.section.body.types").getVisibility());
-        assertSame(chart, find("analytics.types.chart"));
+        assertTrue(find("analytics.analysis.share").isShown());
+        assertTrue(find("analytics.analysis.expand").isShown());
+        find("analytics.analysis.full").performClick();
+        assertFalse(result.isShown());
+        assertFalse(find("analytics.analysis.share").isShown());
+        assertFalse(find("analytics.analysis.expand").isShown());
+        assertNull(find("analytics.page.interest"));
         assertEquals(1, analysis.requests.size());
         assertEquals(1, analysis.requests.get(0).runs);
     }
@@ -367,28 +470,30 @@ public final class LocalAnalyticsDialogTest {
     @Test public void fullReportImageShareIsAvailableWithoutAiAndDoesNotRequestAiAgain() {
         source.data = fixture();
         drain();
-        View imageShare = find("analytics.report.share.image");
-        assertNotNull("The complete report must be shareable as an image before requesting AI", imageShare);
         assertEquals("Export guidance belongs in Help; this view is reserved for runtime status",
                 "", text("analytics.report.share.note"));
-        assertTrue(imageShare.isEnabled());
-        imageShare.performClick();
+        chooseMore(page, "导出与分享");
+        assertTrue(exportControl("content.full").isShown());
         ((AlertDialog) ShadowDialog.getLatestDialog()).dismiss();
         drain();
         assertTrue(analysis.requests.isEmpty());
-        assertTrue(imageShare.isEnabled());
+        assertTrue(moreOptions(page).contains("导出与分享"));
     }
 
     @Test public void reportExportOffersOneLongPngOrPdfWithoutStartingAnotherAiRequest() {
         source.data = fixture(); drain();
-        TextView export = find("analytics.report.share.image");
-        assertEquals("导出/分享报告", export.getText().toString());
-        export.performClick(); ShadowLooper.idleMainLooper();
+        chooseMore(page, "导出与分享");
         AlertDialog formats = (AlertDialog) ShadowDialog.getLatestDialog();
         assertNotSame(page.dialog(), formats);
-        assertNotNull(formats.getListView());
-        assertEquals("长图 PNG", formats.getListView().getAdapter().getItem(0));
-        assertEquals("PDF 文档", formats.getListView().getAdapter().getItem(1));
+        for (String id : List.of("card", "periods", "full")) assertTrue(exportControl("content." + id).isShown());
+        exportControl("content.periods").performClick();
+        for (String id : List.of("week", "month")) assertTrue(exportControl("content." + id).isShown());
+        exportControl("content.card").performClick();
+        for (String id : List.of("png", "summary_png", "summary_pdf")) assertNotNull(exportControl("format."+id));
+        exportControl("format.png").performClick();
+        assertTrue(((TextView) exportControl("preview")).getText().toString().contains("不含作者"));
+        assertNotNull(exportControl("confirm"));
+        assertTrue(worker.tasks.isEmpty());
         formats.dismiss();
         assertTrue(analysis.requests.isEmpty());
         assertNull(((ShadowActivity) Shadow.extract(activity)).getNextStartedActivity());
@@ -423,10 +528,12 @@ public final class LocalAnalyticsDialogTest {
         answer.put("questions", "哪些内容来自主动搜索，哪些来自首页推荐？");
         answer.put("hours", detail + "报告尾部完整性标记：最后一段时段分析仍完整保留。");
         analysis.response = answer.toString();
-        drain(); find("analytics.analysis.request").performClick(); finishAnalysis();
+        drain(); startAnalysis(); finishAnalysis();
         assertNull(find("analytics.analysis.error"));
-        assertEquals(View.GONE, find("analytics.section.body.types").getVisibility());
+        assertNull(find("analytics.page.interest"));
+        tab("rhythm");
         View chart = find("analytics.portrait.rhythm.chart");
+        assertNotNull(chart);
         ReportImageExport.Document light = page.captureReportImage(1080, 4096);
         writeReportFiles(light, "paper-report-light");
         RuntimeEnvironment.setQualifiers("+night"); ModuleTheme.bind(find("analytics.root"));
@@ -434,7 +541,7 @@ public final class LocalAnalyticsDialogTest {
         writeReportFiles(dark, "paper-report-dark-host");
         assertEquals(light.longPngHeight(), dark.longPngHeight());
         assertEquals(light.pdfPageCount(), dark.pdfPageCount());
-        assertEquals(View.GONE, find("analytics.section.body.types").getVisibility());
+        assertNull(find("analytics.page.interest"));
         assertSame(chart, find("analytics.portrait.rhythm.chart"));
         assertEquals(1, analysis.requests.size());
     }
@@ -532,10 +639,10 @@ public final class LocalAnalyticsDialogTest {
 
     @Test public void changingRangeRejectsThePreviousImageCallbackAndClearsItsAiResult() throws Exception {
         source.data = fixture(); drain();
-        find("analytics.analysis.request").performClick(); finishAnalysis();
+        startAnalysis(); finishAnalysis();
         ReportImageExportTest.MediaProvider provider = ReportImageExportTest.provider(activity);
         chooseReportFormat(0); worker.runNext();
-        find("analytics.range.30").performClick(); drain();
+        selectRange(30); drain();
         provider.awaitDeleted(provider.inserts);
         assertTrue(provider.files.isEmpty()); assertEquals(provider.inserts, provider.deletes);
         assertNull(((ShadowActivity) Shadow.extract(activity)).getNextStartedActivity());
@@ -554,10 +661,19 @@ public final class LocalAnalyticsDialogTest {
         assertTrue(analysis.requests.isEmpty());
     }
 
+    private View exportControl(String key) {
+        View control = ShadowDialog.getLatestDialog().getWindow().getDecorView().findViewWithTag("analytics.export." + key);
+        assertNotNull(key, control);
+        return control;
+    }
+
     private void chooseReportFormat(int index) {
-        find("analytics.report.share.image").performClick();
-        AlertDialog formats = (AlertDialog) ShadowDialog.getLatestDialog();
-        formats.getListView().performItemClick(null, index, index); ShadowLooper.idleMainLooper();
+        chooseMore(page, "导出与分享");
+        exportControl("content.full").performClick();
+        exportControl(index == 0 ? "format.png" : "format.pdf").performClick();
+        assertNotNull(exportControl("preview"));
+        exportControl("confirm").performClick();
+        ShadowLooper.idleMainLooper();
     }
 
     private static void writeReportFiles(ReportImageExport.Document document, String prefix) throws Exception {
@@ -585,19 +701,34 @@ public final class LocalAnalyticsDialogTest {
         source.data = portraitFixture();
         drain();
         expandSection("portrait");
-        expandSection("trend");
+        tab("rhythm");
         View evidence = find("analytics.portrait.evidence.sources.text");
         find("analytics.portrait.evidence.sources").performClick();
         assertEquals(View.VISIBLE, evidence.getVisibility());
         View chart = find("analytics.portrait.calendar.chart");
         chart.performClick();
-        String selected = text("analytics.portrait.calendar.selection");
+        String selected = paperText(find("analytics.calendar.selected"));
         find("analytics.section.toggle.portrait").performClick();
         expandSection("portrait");
         assertSame(evidence, find("analytics.portrait.evidence.sources.text"));
         assertEquals(View.VISIBLE, evidence.getVisibility());
         assertSame(chart, find("analytics.portrait.calendar.chart"));
-        assertEquals(selected, text("analytics.portrait.calendar.selection"));
+        assertEquals(selected, paperText(find("analytics.calendar.selected")));
+    }
+
+    @Test public void reportHelpOpensItsOwnTopicAndReturnsToTheCurrentView() {
+        drain();
+        chooseMore(page, "帮助");
+        AlertDialog help = (AlertDialog) ShadowDialog.getLatestDialog();
+        TextView body = help.getWindow().getDecorView().findViewWithTag("help.body");
+        assertTrue(body.getText().toString().contains("开启本地记录"));
+        assertTrue(body.getText().toString().contains("更多 → 导出与分享"));
+        help.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        assertFalse(help.isShowing());
+        assertTrue(find("analytics.empty.enable").isShown());
+        assertTrue(analysis.requests.isEmpty());
+        assertTrue(moreOptions(page).contains("历史报告"));
     }
 
     @Test public void recordingDefaultsOffAndUsesBackgroundMutation() {
@@ -606,25 +737,40 @@ public final class LocalAnalyticsDialogTest {
         drain();
         Switch recording = find("analytics.recording");
         assertFalse(recording.isChecked());
-        assertNotNull(find("analytics.empty"));
-        recording.setChecked(true);
+        assertTrue(find("analytics.empty").isShown());
+        assertFalse(find("analytics.tabs").isShown());
+        assertNull(find("analytics.analysis.request"));
+        assertFalse(moreOptions(page).contains("导出与分享"));
+        assertTrue(moreOptions(page).contains("历史报告"));
+        assertTrue(find("analytics.empty.enable").isShown());
+        find("analytics.empty.enable").performClick();
         assertFalse(source.enabled);
         assertFalse(recording.isEnabled());
         drain();
         assertTrue(source.enabled);
         assertTrue(recording.isEnabled());
+        assertTrue(recording.isChecked());
         assertTrue(text("analytics.status").contains("正在本地记录"));
+        assertTrue(find("analytics.empty.refresh").isShown());
+        assertNull(find("analytics.analysis.request"));
+        source.data = fixture();
+        find("analytics.empty.refresh").performClick();
+        drain();
+        assertTrue(find("analytics.tabs").isShown());
+        assertTrue(find("analytics.analysis.request").isShown());
+        assertNull(find("analytics.empty"));
+        assertTrue(analysis.requests.isEmpty());
     }
 
     @Test public void staleRangeAndDismissedResultsCannotReplaceCurrentReport() {
-        find("analytics.range.30").performClick();
+        selectRange(30);
         assertEquals(1, worker.tasks.size());
         worker.runNext();
         ShadowLooper.idleMainLooper();
         assertEquals(1, source.reads);
         assertEquals(30, source.lastDays);
         assertTrue(text("analytics.status").contains("最近 30 天"));
-        find("analytics.range.0").performClick();
+        selectRange(0);
         String pendingStatus = text("analytics.status");
         page.dialog().dismiss();
         drain();
@@ -635,7 +781,7 @@ public final class LocalAnalyticsDialogTest {
     @Test public void rapidRangeChangesRunOnlyStartedAndLatestRead() {
         source.onRead = () -> {
             for (int range : new int[]{30, 90, 1, 7, 0}) {
-                find("analytics.range." + range).performClick();
+                selectRange(range);
             }
             assertEquals("Only one latest read may wait behind the running read", 1, worker.tasks.size());
         };
@@ -648,7 +794,7 @@ public final class LocalAnalyticsDialogTest {
     }
 
     @Test public void delayedRangeWhileFeedbackPopupOpenStillRendersAfterFeedback() throws Exception {
-        Spinner selector = openMiuixFeedbackWithDelayedRange();
+        openMiuixFeedbackWithDelayedRange();
         chooseFeedback();
         assertEquals(0, source.feedbackWrites);
         drain();
@@ -656,6 +802,7 @@ public final class LocalAnalyticsDialogTest {
         assertEquals(1, source.feedbackWrites);
         assertEquals("符合", source.savedFeedback);
         assertTrue(text("analytics.status").contains("最近 30 天"));
+        tab("interest");
         assertNotNull(find("analytics.types.chart"));
         assertFeedbackControlsEnabled();
         assertTrue(((TextView) pageField("feedbackButton")).getText().toString().contains("符合"));
@@ -672,9 +819,9 @@ public final class LocalAnalyticsDialogTest {
     }
 
     @Test public void laterRangeAfterFeedbackReadsAfterMutationWithFreshContext() throws Exception {
-        Spinner selector = openMiuixFeedbackWithDelayedRange();
+        openMiuixFeedbackWithDelayedRange();
         chooseFeedback();
-        deliverRangeSelection(selector, 3);
+        selectRange(90);
         drain();
         assertEquals(List.of(7, 90), source.readRanges);
         assertEquals(List.of("read:7:", "feedback:符合", "read:90:符合"), source.contextEvents);
@@ -685,7 +832,7 @@ public final class LocalAnalyticsDialogTest {
         assertEquals("符合", ((LocalPortraitContext.State) pageField("currentContext")).feedback);
     }
 
-    private Spinner openMiuixFeedbackWithDelayedRange() throws Exception {
+    private void openMiuixFeedbackWithDelayedRange() throws Exception {
         page.dialog().dismiss();
         page.close();
         worker = new ManualExecutor();
@@ -697,13 +844,11 @@ public final class LocalAnalyticsDialogTest {
         drain();
         ((View) pageField("feedbackButton")).performClick();
         assertTrue(ShadowDialog.getLatestDialog().isShowing());
-        Spinner selector = (Spinner) pageField("rangeSelector");
-        // Deliver the real listener already dispatched by Miuix, without tapping through the modal.
-        deliverRangeSelection(selector, 2);
+        selectRange(30);
         assertEquals(1, source.reads);
         assertTrue(text("analytics.status").contains("正在读取"));
-        assertFalse(((View) pageField("refresh")).isEnabled());
-        return selector;
+        assertFalse(((View) pageField("recording")).isEnabled());
+
     }
 
     private void chooseFeedback() {
@@ -711,8 +856,9 @@ public final class LocalAnalyticsDialogTest {
         ShadowLooper.idleMainLooper();
     }
 
-    private void deliverRangeSelection(Spinner selector, int position) {
-        selector.getOnItemSelectedListener().onItemSelected(selector, null, position, position);
+    private void selectRange(int range) {
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod(page, "selectRange",
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(int.class, range));
     }
 
     private Object pageField(String name) throws Exception {
@@ -722,7 +868,7 @@ public final class LocalAnalyticsDialogTest {
     }
 
     private void assertFeedbackControlsEnabled() throws Exception {
-        for (String name : List.of("recording", "refresh", "clear", "purposeButton", "feedbackButton")) {
+        for (String name : List.of("recording", "clear", "purposeButton", "feedbackButton")) {
             assertTrue(name, ((View) pageField(name)).isEnabled());
         }
     }
@@ -730,9 +876,11 @@ public final class LocalAnalyticsDialogTest {
     @Test public void closingDropsPendingReadsButPreservesConfirmedOptOut() {
         source.enabled = true;
         drain();
+        find("analytics.manage").performClick();
+        assertTrue(find("analytics.recording").isShown());
         ((Switch) find("analytics.recording")).setChecked(false);
-        find("analytics.range.30").performClick();
-        find("analytics.range.90").performClick();
+        selectRange(30);
+        selectRange(90);
         page.close();
         drain();
         assertFalse(source.enabled);
@@ -743,11 +891,12 @@ public final class LocalAnalyticsDialogTest {
     @Test public void confirmedClearPrecedesTheLatestRangeRead() {
         source.data = fixture();
         drain();
+        find("analytics.manage").performClick();
         find("analytics.clear").performClick();
         ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         ShadowLooper.idleMainLooper();
-        find("analytics.range.30").performClick();
-        find("analytics.range.90").performClick();
+        selectRange(30);
+        selectRange(90);
         drain();
         assertEquals(1, source.clears);
         assertEquals(List.of(7, 7, 90), source.readRanges);
@@ -759,6 +908,7 @@ public final class LocalAnalyticsDialogTest {
         source.enabled = true;
         source.data = fixture();
         drain();
+        find("analytics.manage").performClick();
         find("analytics.clear").performClick();
         AlertDialog confirmation = (AlertDialog) ShadowDialog.getLatestDialog();
         assertEquals(0, source.clears);
@@ -782,8 +932,9 @@ public final class LocalAnalyticsDialogTest {
         assertTrue(text("analytics.status").contains("读取失败"));
         source.failure = false;
         source.data = fixture();
-        find("analytics.refresh").performClick();
+        chooseMore(page, "刷新数据");
         drain();
+        tab("interest");
         assertNotNull(find("analytics.types.chart"));
         assertEquals(0, source.clears);
     }
@@ -792,6 +943,7 @@ public final class LocalAnalyticsDialogTest {
         source.enabled = true;
         source.data = fixture();
         drain();
+        find("analytics.manage").performClick();
         find("analytics.clear").performClick();
         AlertDialog confirmation = (AlertDialog) ShadowDialog.getLatestDialog();
         confirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
@@ -809,12 +961,14 @@ public final class LocalAnalyticsDialogTest {
     @Test public void chartAccessibilityCanSelectAnExactTrendValue() {
         source.data = fixture();
         drain();
+        tab("changes");
         View chart = find("analytics.trend.chart");
         assertTrue(chart.getContentDescription().toString().contains("10/12 250 次"));
         chart.performClick();
         assertEquals("10/12 · 250 次", text("analytics.trend.selection"));
         chart.performClick();
         assertEquals("10/13 · 246 次", text("analytics.trend.selection"));
+        tab("interest");
         View donut = find("analytics.types.chart");
         assertTrue(donut.getContentDescription().toString().contains("实况图集 200 次"));
         assertTrue(donut.getContentDescription().toString().contains("12.72%"));
@@ -824,10 +978,9 @@ public final class LocalAnalyticsDialogTest {
         source.data = fixture();
         drain();
         assertEquals(0, analysis.requests.size());
-        ViewGroup report = find("analytics.report");
-        assertSame(find("analytics.analysis.card"), report.getChildAt(report.getChildCount() - 1));
+        assertTrue(find("analytics.analysis.card").isShown());
         assertNull(find("analytics.analysis.share"));
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         assertEquals(1, analysis.requests.size());
         assertSame(source.data, analysis.snapshot);
         assertEquals(7, analysis.days);
@@ -837,6 +990,7 @@ public final class LocalAnalyticsDialogTest {
         finishAnalysis();
         assertEquals(1, analysis.requests.get(0).runs);
         for (String section : AI_TEXTS) assertTrue(text("analytics.analysis.result").contains(section));
+        visitPages();
         for (int index = 0; index < AI_KEYS.length; index++) {
             TextView sectionText = find("analytics.analysis.text." + AI_KEYS[index]);
             assertEquals(AI_TEXTS[index], sectionText.getText().toString());
@@ -852,6 +1006,8 @@ public final class LocalAnalyticsDialogTest {
         assertNull(find("analytics.analysis.request"));
         ShadowActivity shadowActivity = Shadow.extract(activity);
         assertNull(shadowActivity.getNextStartedActivity());
+        find("analytics.analysis.full").performClick();
+        assertTrue(find("analytics.analysis.share").isShown());
         find("analytics.analysis.share").performClick();
         Intent chooser = shadowActivity.getNextStartedActivity();
         assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
@@ -871,18 +1027,18 @@ public final class LocalAnalyticsDialogTest {
     @Test public void refreshedChartsInvalidateAnalysisAndRangeChangeAlsoResetsIt() {
         source.data = fixture();
         drain();
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
-        find("analytics.refresh").performClick();
+        chooseMore(page, "刷新数据");
         drain();
         assertNull(find("analytics.analysis.result"));
         assertNotNull(find("analytics.analysis.request"));
         for (String key : AI_KEYS) assertNull(find("analytics.analysis.text." + key));
         assertEquals(1, analysis.requests.size());
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
         assertNotNull(find("analytics.analysis.result"));
-        find("analytics.range.30").performClick();
+        selectRange(30);
         drain();
         assertNull(find("analytics.analysis.result"));
         assertNotNull(find("analytics.analysis.request"));
@@ -892,9 +1048,9 @@ public final class LocalAnalyticsDialogTest {
     @Test public void refreshingChartsCancelsPendingAnalysisWithoutSendingAgain() {
         source.data = fixture();
         drain();
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         FakeAnalysisService.FakeRequest request = analysis.requests.get(0);
-        find("analytics.refresh").performClick();
+        chooseMore(page, "刷新数据");
         assertTrue(request.cancelled);
         drain();
         finishAnalysis();
@@ -908,17 +1064,35 @@ public final class LocalAnalyticsDialogTest {
         source.data = fixture();
         analysis.fail = true;
         drain();
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
         assertNotNull(find("analytics.analysis.error"));
         assertFalse(text("analytics.analysis.error").contains("secret-test"));
         assertFalse(String.join("\n", diagnostics).contains("secret-test"));
         assertNull(find("analytics.analysis.share"));
         analysis.fail = false;
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
         assertEquals(2, analysis.requests.size());
         assertNotNull(find("analytics.analysis.result"));
+    }
+
+    @Test public void dismissingTheRetryPreviewKeepsThePartialReport() {
+        source.data = fixture();
+        analysis.response = "{\"localSections\":{\"portraitTitle\":\"本期发现\",\"portrait\":\"已有解读\"},"
+                + "\"aiSections\":[\"portrait\"],\"explanations\":{},\"partial\":true,\"summary\":true}";
+        drain();
+        startAnalysis();
+        finishAnalysis();
+        String previous = text("analytics.analysis.result");
+        find("analytics.analysis.retry").performClick();
+        AlertDialog preview = (AlertDialog) ShadowDialog.getLatestDialog();
+        preview.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals(previous, text("analytics.analysis.result"));
+        assertTrue(analysisWorker.tasks.isEmpty());
+        assertTrue(analysis.requests.get(1).cancelled);
+        assertEquals(0, analysis.requests.get(1).runs);
     }
 
     @Test public void typedFormatAndTimeoutFailuresKeepTheirSafeMessagesAndDiagnosticKinds() {
@@ -927,7 +1101,7 @@ public final class LocalAnalyticsDialogTest {
                 AnalyticsAiAnalysis.AnalysisFailure.Kind.FORMAT, AnalyticsAiAnalysis.AnalysisFailure.Kind.TIMEOUT)) {
             AnalyticsAiAnalysis.AnalysisFailure failure = new AnalyticsAiAnalysis.AnalysisFailure(kind);
             analysis.requestFailure = failure;
-            find("analytics.analysis.request").performClick(); finishAnalysis();
+            startAnalysis(); finishAnalysis();
             assertEquals(failure.safeMessage(), text("analytics.analysis.error"));
             assertNull(find("analytics.analysis.share"));
             assertNotNull(find("analytics.analysis.request"));
@@ -939,7 +1113,7 @@ public final class LocalAnalyticsDialogTest {
         source.data = fixture();
         String sensitive = "secret-ui-key https://private.invalid/v1 Bearer authorization 测试作者 私密话题 request-body";
         analysis.requestFailure = new IllegalStateException(sensitive);
-        drain(); find("analytics.analysis.request").performClick(); finishAnalysis();
+        drain(); startAnalysis(); finishAnalysis();
         assertEquals("本次分析未完成，请稍后重试。", text("analytics.analysis.error"));
         String logged = String.join("\n", diagnostics);
         for (String fragment : sensitive.split(" ")) {
@@ -965,9 +1139,9 @@ public final class LocalAnalyticsDialogTest {
     @Test public void staleTypedFailureCannotRepopulateAChangedRangeOrItsUiFailureLog() {
         source.data = fixture(); drain();
         analysis.requestFailure = new AnalyticsAiAnalysis.AnalysisFailure(AnalyticsAiAnalysis.AnalysisFailure.Kind.TIMEOUT);
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         analysisWorker.runNext(); // The failure callback is posted but has not reached the UI.
-        find("analytics.range.30").performClick(); drain();
+        selectRange(30); drain();
         assertNull(find("analytics.analysis.error"));
         assertNull(find("analytics.analysis.result"));
         assertFalse(diagnostics.stream().anyMatch(value -> value.contains("stage=ui_failed kind=TIMEOUT")));
@@ -997,7 +1171,7 @@ public final class LocalAnalyticsDialogTest {
         source.data = fixture();
         analysis.response = "{\"overview\":\"只有总览\"}";
         drain();
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
         assertNotNull(find("analytics.analysis.error"));
         assertEquals(new AnalyticsAiAnalysis.AnalysisFailure(AnalyticsAiAnalysis.AnalysisFailure.Kind.FORMAT).safeMessage(),
@@ -1011,7 +1185,7 @@ public final class LocalAnalyticsDialogTest {
     @Test public void aiCompletionPreservesExistingChartsSelectionAndScroll() {
         source.data = fixture();
         drain();
-        expandSection("trend");
+        tab("changes");
         View root = find("analytics.root");
         root.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY));
@@ -1021,7 +1195,7 @@ public final class LocalAnalyticsDialogTest {
         ScrollView scroll = find("analytics.scroll");
         scroll.scrollTo(0, 200);
         int position = scroll.getScrollY();
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
         assertSame(chart, find("analytics.trend.chart"));
         assertEquals("10/12 · 250 次", text("analytics.trend.selection"));
@@ -1031,14 +1205,14 @@ public final class LocalAnalyticsDialogTest {
     @Test public void aiRangeAndCloseCancelRequestsAndIgnoreLateResponses() {
         source.data = fixture();
         drain();
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         FakeAnalysisService.FakeRequest first = analysis.requests.get(0);
         analysisWorker.runNext(); // Response is waiting on main; switching ranges invalidates it.
-        find("analytics.range.30").performClick();
+        selectRange(30);
         assertTrue(first.cancelled);
         drain();
         assertNull(find("analytics.analysis.result"));
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         FakeAnalysisService.FakeRequest second = analysis.requests.get(1);
         page.dialog().dismiss();
         page.close();
@@ -1052,22 +1226,22 @@ public final class LocalAnalyticsDialogTest {
 
     @Test public void aiEmptyAndUnconfiguredReportsDoNotSendRequests() {
         drain();
-        assertFalse(find("analytics.analysis.request").isEnabled());
-        find("analytics.analysis.request").performClick();
+        assertNull(find("analytics.analysis.request"));
+        assertTrue(find("analytics.empty.enable").isShown());
         assertTrue(analysis.requests.isEmpty());
         source.data = fixture();
         analysis.configured = false;
-        find("analytics.refresh").performClick();
+        chooseMore(page, "刷新数据");
         drain();
-        assertFalse(find("analytics.analysis.request").isEnabled());
-        find("analytics.analysis.request").performClick();
+        assertNull(find("analytics.analysis.request"));
+        assertTrue(moreOptions(page).contains("导出与分享"));
         assertTrue(analysis.requests.isEmpty());
     }
 
     @Test public void aiResultsUnderEachChartRenderLightAndDarkWithoutClipping() throws Exception {
         source.data = fixture();
         drain();
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
         render(find("analytics.body"), 360, "analytics-360-ai-success-light.png");
         View card = find("analytics.analysis.card");
@@ -1100,16 +1274,20 @@ public final class LocalAnalyticsDialogTest {
         source.data = portraitFixture();
         drain();
         render(find("analytics.body"), 360, "portrait-360-light.png");
-        for (String key : List.of("calendar", "types", "topics", "authors", "rhythm", "comparison")) {
+        assertNotNull(find("analytics.interest.types.bars"));
+        for (String key : List.of("calendar", "journal.topics", "journal.authors", "rhythm")) {
+            tab(key.startsWith("journal") ? "interest" : "rhythm");
+            renderArtifact(find("analytics.page." + (key.startsWith("journal") ? "interest" : "rhythm")),
+                    360, "portrait-selection-" + key + ".png", false);
             View chart = find("analytics.portrait." + key + ".chart");
             assertNotNull(chart);
             assertTrue(chart.getContentDescription().length() > 30);
             assertTrue(chart.performClick());
         }
-        assertTrue(text("analytics.portrait.calendar.selection").contains("2026-10-12"));
-        assertTrue(text("analytics.portrait.calendar.selection").contains("250"));
-        assertTrue(text("analytics.portrait.rhythm.selection").contains("周一 0 时"));
-        assertTrue(text("analytics.portrait.comparison.selection").contains("覆盖不完整"));
+        assertTrue(paperText(find("analytics.calendar.selected")).contains("2026-10-12"));
+        assertTrue(paperText(find("analytics.calendar.selected")).contains("250"));
+        assertTrue(paperText(find("analytics.rhythm.selected")).contains("时"));
+        assertTrue(text("analytics.section.summary.changes").contains("覆盖尚不完整"));
         View evidence = find("analytics.portrait.evidence.sources.text");
         assertEquals(View.GONE, evidence.getVisibility());
         find("analytics.portrait.evidence.sources").performClick();
@@ -1136,14 +1314,17 @@ public final class LocalAnalyticsDialogTest {
         analysis.response = answer.toString();
         drain();
         assertTrue(analysis.requests.isEmpty());
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         finishAnalysis();
+        visitPages();
         assertTrue(text("analytics.analysis.text.portrait").contains("主线稳定"));
         assertTrue(text("analytics.analysis.text.changes").contains("覆盖不完整"));
         assertTrue(text("analytics.analysis.text.associations").contains("主动搜索"));
         for (String key : AI_KEYS) assertNotNull(find("analytics.analysis.text." + key));
         assertNull(find("analytics.analysis.request"));
         render(find("analytics.body"), 360, "portrait-360-ai-light.png");
+        find("analytics.analysis.full").performClick();
+        assertTrue(find("analytics.analysis.share").isShown());
         find("analytics.analysis.share").performClick();
         ShadowActivity shadowActivity = Shadow.extract(activity);
         Intent shared = shadowActivity.getNextStartedActivity().getParcelableExtra(Intent.EXTRA_INTENT);
@@ -1151,7 +1332,7 @@ public final class LocalAnalyticsDialogTest {
         assertTrue(sharedText.contains("主线稳定"));
         assertTrue(sharedText.contains("采集覆盖不完整"));
         assertTrue(sharedText.contains("主动搜索"));
-        find("analytics.refresh").performClick();
+        chooseMore(page, "刷新数据");
         drain();
         assertNull(find("analytics.analysis.text.portrait"));
     }
@@ -1160,7 +1341,7 @@ public final class LocalAnalyticsDialogTest {
         source.data = portraitFixture();
         drain();
         expandSection("settings");
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
         find("analytics.purpose").performClick();
         AlertDialog editor = (AlertDialog) ShadowDialog.getLatestDialog();
         android.widget.EditText input = findEditText(editor.getWindow().getDecorView());
@@ -1185,8 +1366,8 @@ public final class LocalAnalyticsDialogTest {
         analysis.response = answer.toString();
         drain();
         expandSection("settings");
-        expandSection("trend");
-        find("analytics.analysis.request").performClick();
+        startAnalysis();
+        tab("rhythm");
         finishAnalysis();
         View portrait = find("analytics.analysis.text.portrait");
         View chart = find("analytics.portrait.calendar.chart");
@@ -1199,7 +1380,7 @@ public final class LocalAnalyticsDialogTest {
         chart.draw(new Canvas(chartPixels));
         chartPixels.recycle();
         chart.performClick();
-        String selection = text("analytics.portrait.calendar.selection");
+        String selection = paperText(find("analytics.calendar.selected"));
         ScrollView scroll = find("analytics.scroll");
         scroll.scrollTo(0, 200);
         int scrollPosition = scroll.getScrollY();
@@ -1216,7 +1397,7 @@ public final class LocalAnalyticsDialogTest {
         assertSame(portrait, find("analytics.analysis.text.portrait"));
         assertSame(chart, find("analytics.portrait.calendar.chart"));
         assertSame(share, find("analytics.analysis.share"));
-        assertEquals(selection, text("analytics.portrait.calendar.selection"));
+        assertEquals(selection, paperText(find("analytics.calendar.selected")));
         assertEquals(scrollPosition, scroll.getScrollY());
         assertTrue(text("analytics.feedback").contains("符合"));
         assertEquals(snapshotReads, source.reads);
@@ -1227,6 +1408,7 @@ public final class LocalAnalyticsDialogTest {
     @Test public void topicMigrationShowsMatchedRanksAndMissingPeriodWithoutInventingZeroInterest() throws Exception {
         source.data = portraitFixture();
         drain();
+        tab("changes");
         assertTrue(text("analytics.portrait.comparison.topics.row.0").contains("#生活记录"));
         assertTrue(text("analytics.portrait.comparison.topics.row.0").contains("第 2 · 130 次  →  第 1 · 238 次"));
         assertTrue(text("analytics.portrait.comparison.topics.row.1").contains("未列入摘要"));
@@ -1234,7 +1416,7 @@ public final class LocalAnalyticsDialogTest {
         expandSection("changes");
         renderArtifact(find("analytics.chartcard.changes"), 280, "portrait-topic-migration-280.png", false);
         source.data = portraitFixture(false);
-        find("analytics.range.30").performClick();
+        selectRange(30);
         drain();
         assertEquals(30, source.lastDays);
         assertNull(find("analytics.portrait.comparison.topics.row.0"));
@@ -1265,7 +1447,7 @@ public final class LocalAnalyticsDialogTest {
         view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int height = view.getMeasuredHeight();
-        assertTrue(height > (fullReport ? 1600 : 100));
+        assertTrue(height > (fullReport ? 450 : 100));
         view.layout(0, 0, width, height);
         assertNoClippedText(view);
         if (fullReport) assertReportCardsDoNotOverlap(view);
@@ -1306,6 +1488,7 @@ public final class LocalAnalyticsDialogTest {
     }
 
     private static void assertNoClippedText(View root) {
+        if (root.getVisibility() != View.VISIBLE) return;
         if (root instanceof TextView) {
             TextView text = (TextView) root;
             if (text.getVisibility() == View.VISIBLE && text.getLayout() != null
@@ -1327,13 +1510,59 @@ public final class LocalAnalyticsDialogTest {
         return page.dialog().getWindow().getDecorView().findViewWithTag(tag);
     }
     private String text(String tag) { return ((TextView) find(tag)).getText().toString(); }
+
+    private static AlertDialog moreMenu(LocalAnalyticsDialog page) {
+        View more = page.dialog().getWindow().getDecorView().findViewWithTag("analytics.more");
+        assertTrue(more.isShown());
+        assertTrue(more.performClick());
+        ShadowLooper.idleMainLooper();
+        AlertDialog menu = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertNotSame(page.dialog(), menu);
+        assertNotNull(menu.getListView());
+        return menu;
+    }
+
+    static List<String> moreOptions(LocalAnalyticsDialog page) {
+        AlertDialog menu = moreMenu(page);
+        List<String> options = new ArrayList<>();
+        for (int i = 0; i < menu.getListView().getCount(); i++)
+            options.add(menu.getListView().getItemAtPosition(i).toString());
+        menu.dismiss();
+        ShadowLooper.idleMainLooper();
+        return options;
+    }
+
+    static void chooseMore(LocalAnalyticsDialog page, String label) {
+        AlertDialog menu = moreMenu(page);
+        for (int i = 0; i < menu.getListView().getCount(); i++) {
+            if (!label.contentEquals(menu.getListView().getItemAtPosition(i).toString())) continue;
+            menu.getListView().performItemClick(null, i, i);
+            ShadowLooper.idleMainLooper();
+            return;
+        }
+        fail("Missing report menu item: " + label);
+    }
+
+    private void tab(String key) {
+        assertTrue(find("analytics.tab." + key).performClick());
+        assertTrue(find("analytics.tab." + key).isSelected());
+        assertTrue(find("analytics.page." + key).isShown());
+    }
+
+    private void visitPages() {
+        for (String key : List.of("interest", "rhythm", "actions", "changes", "overview")) tab(key);
+    }
+
     private void expandSection(String key) {
+        if (key.equals("types")) tab("interest");
         View toggle = find("analytics.section.toggle." + key);
         if (toggle != null && !toggle.isSelected()) toggle.performClick();
     }
     private void expandAllSections() {
+        visitPages();
         for (String key : List.of("settings", "portrait", "trend", "types", "topics", "authors", "hours",
                 "changes", "associations", "features", "recent", "history")) expandSection(key);
+        tab("overview");
     }
     private void drain() {
         while (true) {
@@ -1342,6 +1571,13 @@ public final class LocalAnalyticsDialogTest {
             worker.runNext();
         }
     }
+    private void startAnalysis() {
+        find("analytics.analysis.request").performClick();
+        AlertDialog preview = (AlertDialog) ShadowDialog.getLatestDialog();
+        preview.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+    }
+
     private void finishAnalysis() {
         while (!analysisWorker.tasks.isEmpty()) analysisWorker.runNext();
         ShadowLooper.idleMainLooper();

@@ -34,6 +34,10 @@ final class HelpDialog {
     private int indexScroll;
 
     HelpDialog(Context baseContext, boolean miuix) {
+        this(baseContext, miuix, null);
+    }
+
+    HelpDialog(Context baseContext, boolean miuix, String topic) {
         Context context = ModuleTheme.themedContext(baseContext);
         this.context = context;
         this.miuix = miuix;
@@ -62,10 +66,16 @@ final class HelpDialog {
         scroll.addView(content);
         dialog = new MiuixDialogBuilder(context, miuix).setTitle("帮助").setView(scroll)
                 .setNegativeButton("返回", null).setOnKeyListener((owner, code, event) -> {
-                    if (code != KeyEvent.KEYCODE_BACK || current == null) return false;
+                    if (topic != null || code != KeyEvent.KEYCODE_BACK || current == null) return false;
                     if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) showIndex();
                     return true;
                 }).create();
+        if (topic != null) {
+            HelpContent.Section section = HelpContent.sections().stream()
+                    .filter(item -> item.id.equals(topic)).findFirst().orElseThrow();
+            showSection(section);
+            return;
+        }
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
                 .setOnClickListener(view -> { if (current == null) dialog.dismiss(); else showIndex(); }));
         showIndex();
@@ -113,7 +123,7 @@ final class HelpDialog {
         current = section;
         search.clearFocus();
         InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
+        if (keyboard != null && search.isAttachedToWindow()) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
         dialog.setTitle(section.title);
         content.removeAllViews();
         TextView body = text("", 15);

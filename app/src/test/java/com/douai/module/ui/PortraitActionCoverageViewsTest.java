@@ -110,7 +110,9 @@ public final class PortraitActionCoverageViewsTest {
             public LinearLayout section(String title) { return root; }
             public void analysis(LinearLayout section, String key) { }
         };
-        new PortraitStoryViews(root.getContext(), data, host, paper).actions(root);
+        PortraitStoryViews stories = new PortraitStoryViews(root.getContext(), data, host, paper);
+        stories.actions(root);
+        if (!data.familiarity.isEmpty()) stories.rhythmDetails(root);
         return root;
     }
 

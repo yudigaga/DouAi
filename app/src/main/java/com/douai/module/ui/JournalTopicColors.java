@@ -34,6 +34,13 @@ final class JournalTopicColors {
         slots.put(name, slot);
     }
     int color(String name, boolean darkSurface) {
-        return (darkSurface ? BRIGHT : INK)[slots.get(name)];
+        return (darkSurface ? BRIGHT : INK)[slot(name)];
     }
+    private int slot(String name) { return slots.getOrDefault(name, Math.floorMod(name.hashCode(), INK.length)); }
+    int shape(String name) { return slot(name) % 4; }
+    static int shapeForInk(int color) {
+        for(int index=0;index<INK.length;index++)if(INK[index]==color || BRIGHT[index]==color)return index%4;
+        return 0;
+    }
+    String marker(String name) { return switch (shape(name)) { case 0 -> "●"; case 1 -> "■"; case 2 -> "◆"; default -> "▲"; }; }
 }

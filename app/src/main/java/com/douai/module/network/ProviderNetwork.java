@@ -40,6 +40,7 @@ public final class ProviderNetwork {
     static final int HTTP = IBinder.FIRST_CALL_TRANSACTION;
     static final int SKILL = HTTP + 1;
     static final int CANCEL = HTTP + 2;
+    static final int REPORT_HTTP = HTTP + 3;
     private static final String UNAVAILABLE = "无法连接 DouAi 网络服务，请检查应用是否可运行";
     private static volatile boolean host;
     private static volatile Context application;
@@ -55,16 +56,24 @@ public final class ProviderNetwork {
     }
 
     public static HttpURLConnection open(URL url) throws IOException {
+        return open(url, HTTP);
+    }
+
+    public static HttpURLConnection openReport(URL url) throws IOException {
+        return open(url, REPORT_HTTP);
+    }
+
+    private static HttpURLConnection open(URL url, int kind) throws IOException {
         if (!url.getProtocol().equals("https") && !url.getProtocol().equals("http")) {
             throw new IOException("仅支持 HTTP 和 HTTPS");
         }
         if (!host) return (HttpURLConnection) url.openConnection();
-        return new ProviderConnection(url, new Channel());
+        return new ProviderConnection(url, new Channel(kind));
     }
 
     public static Channel openSkill(long deadlineNanos) throws IOException {
-        Channel channel = new Channel();
-        channel.bind(SKILL, deadlineNanos);
+        Channel channel = new Channel(SKILL);
+        channel.bind(deadlineNanos);
         return channel;
     }
 
@@ -102,13 +111,14 @@ public final class ProviderNetwork {
         private DataOutputStream output;
         private ScheduledFuture<?> watchdog;
 
-        private Channel() {}
+        private final int kind;
+        private Channel(int kind) { this.kind = kind; }
 
         @Override public void connect(int timeoutMs) throws IOException {
-            bind(HTTP, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
+            bind(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
         }
 
-        private void bind(int kind, long deadlineNanos) throws IOException {
+        private void bind(long deadlineNanos) throws IOException {
             if (context == null || Looper.myLooper() == Looper.getMainLooper()) throw new IOException(UNAVAILABLE);
             Intent intent = new Intent().setClassName(BuildConfig.APPLICATION_ID, ProviderNetworkService.class.getName());
             boolean success = false;
