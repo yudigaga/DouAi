@@ -26,8 +26,29 @@ public class CommentSearchLaunchTest {
         public String getCurUserId(){return "11";}
     }
     public static final class Comment {
-        public String cid="1",awemeId="22",text="needle",replyId,rootCommentId;
+        public String cid="1",awemeId="22",text="needle",replyId,replyToReplyId,rootCommentId;
+        public List<?> textExtra;
+        public DisplayUser user;
         @com.google.gson.annotations.SerializedName("comment_audio") public Speech audio;
+    }
+    public record DisplayUser(String uid, String name) {
+        public String getUid(){return uid;}
+        public String getNickname(){return name;}
+    }
+    public enum TranslationStatus { TRANSLATED_SHOW, TRANSLATED_HIDE }
+    public static final class TranslationState {
+        public String text,truncatedText;
+        public Boolean isFolded=false;
+        public TranslationStatus translateStatus=TranslationStatus.TRANSLATED_HIDE;
+        public void LJIILL(TranslationStatus status){translateStatus=status;}
+        public void LJIILIIL(String value){text=value;}
+        public void LJIIIZ(Boolean value){isFolded=value;}
+        public void LJIILLIIL(String value){truncatedText=value;}
+    }
+    public static final class KTranslation {
+        public TranslationStatus LJIIL=TranslationStatus.TRANSLATED_HIDE;
+        public String LJIILIIL;
+        public Boolean LJIILLIIL=false;
     }
     public static final class Speech {
         @com.google.gson.annotations.SerializedName("asr_text") public String text;
@@ -36,6 +57,8 @@ public class CommentSearchLaunchTest {
     }
     public static class Cell {
         final Comment comment=new Comment();
+        public final Comment a=comment;
+        public final TranslationState m=new TranslationState();
         Cell(){} Cell(int cid,String text){comment.cid=""+cid;comment.text=text;}
         public Comment getComment(){return comment;}
     }
@@ -84,7 +107,12 @@ public class CommentSearchLaunchTest {
         public String LJIIIIZZ(){return "22";} public State LJIIJ(){return state;}
         public Page getData(){return page;} public void loadMore(){loads++;}
     }
-    public static final class KCell extends Cell {public boolean u,z; KCell(int id){super(id,"row "+id);} }
+    public static final class KCell extends Cell {
+        public boolean u,z;
+        public final Comment o=comment;
+        public final KTranslation e=new KTranslation();
+        KCell(int id){super(id,"row "+id);}
+    }
     public static final class KPanel extends Fragment {
         final Activity owner; final KBridge U=new KBridge();
         KPanel(Activity owner){this.owner=owner;}
@@ -177,9 +205,10 @@ public class CommentSearchLaunchTest {
     }
     public static final class Recycler413 extends android.view.View {
         final Rows rows = new Rows();
+        int position=-1;
         public Recycler413(Activity activity) { super(activity); }
         public Adapter getAdapter() { return rows; }
-        public void scrollToPosition(int position) { }
+        public void scrollToPosition(int position) { this.position=position; }
     }
 
     public static final class Native413 extends Fragment {
@@ -207,6 +236,49 @@ public class CommentSearchLaunchTest {
         public Fragment g;
         public void LJJJJLL(List<?> data, boolean mode) { }
         public void LJJJJL(List<?> data, boolean mode) { }
+    }
+
+    static Class<?> nativeTranslationType(String name) throws ClassNotFoundException {
+        return switch(name) {
+            case "com.ss.android.ugc.aweme.comment.ui.CommentListFragment" -> Native413.class;
+            case "com.ss.android.ugc.aweme.comment.commentlist.listcontainer.commentlist.refactor.CommentListRecyclerUiModule" -> Module413.class;
+            case "androidx.recyclerview.widget.RecyclerView" -> Recycler413.class;
+            case "X.0fB9" -> Cell.class;
+            case "X.0fR3" -> Registry.class;
+            case "X.0fMT" -> TranslationState.class;
+            case "X.0fN1" -> TranslationStatus.class;
+            default -> {
+                Class<?> type=TYPES.get(name);
+                if(type==null)throw new ClassNotFoundException(name);
+                yield type;
+            }
+        };
+    }
+
+    @Test public void onlyTheSavedTimeCanRestoreTheDiscussionAfterAnInPlaceRowChange() throws Throwable {
+        Activity screen = Robolectric.buildActivity(Activity.class).setup().get();
+        Native413 fragment = new Native413(screen);
+        screen.setContentView(fragment.recycler);
+        try (LoadedCommentSearchHook hook = LoadedCommentSearchHook.install(api, CommentSearchLaunchTest::nativeTranslationType, null, true)) {
+            hook.setOptions(true, false);
+            record Span(int type, int start, int end) {}
+            Cell row = new Cell(12, "00:42");
+            row.comment.textExtra = List.of(new Span(18, 0, 5));
+            fragment.recycler.rows.data.add(row);
+            fire(fragment, Native413.class.getMethod("onShow"));
+            ShadowLooper.idleMainLooper();
+            var duration = LoadedCommentSearchHook.class.getDeclaredField("sampledDuration");
+            duration.setAccessible(true);
+            duration.setLong(hook, 90_000L);
+            var position = LoadedCommentSearchHook.class.getDeclaredField("segmentPosition");
+            position.setAccessible(true);
+            position.set(hook, new com.douai.module.ui.miuix.MiuixCommentSearch.Position(
+                    "", 0, false, false, 0, -2, 42_000L, 0, null, 0));
+            assertTrue(LoadedCommentSearchHook.canReturnToSegments());
+            row.comment.text = "00:43";
+            assertFalse(LoadedCommentSearchHook.canReturnToSegments());
+            assertNull(position.get(hook));
+        }
     }
 
     @Test public void native413UsesDisplayedRowsAndHonorsTheNativeFooterAndRequestState() throws Throwable {
@@ -516,6 +588,16 @@ public class CommentSearchLaunchTest {
             LoadedCommentSearchHook.request(activity,"22",()->true,()->{fail("already showing");return false;});
             Object search=field(hook,"search");
             assertNotNull(search);
+            Method replace=Kmp413Rows.class.getMethod("LJIIJJI",int.class,Cell.class);
+            current.e.LJIIL=TranslationStatus.TRANSLATED_SHOW;
+            current.e.LJIILIIL="已展示译文";
+            fire(viewModel.k0,replace,3,current);
+            ShadowLooper.idleMainLooper();
+            assertEquals(1,index.find("已展示译文").size());
+            current.e.LJIIL=TranslationStatus.TRANSLATED_HIDE;
+            fire(viewModel.k0,replace,3,current);
+            ShadowLooper.idleMainLooper();
+            assertTrue(index.find("已展示译文").isEmpty());
             Runnable more=(Runnable)field(search,"loadMore");
             nativeList.f.value.LJ=Phase.LOAD_MORE;
             more.run();

@@ -281,6 +281,54 @@ public final class HostDouyinSearch implements DouyinSearch {
         return new Result(query, items, nativeAwemes, Math.max(0, next), more, nextSearchId);
     }
 
+    /** Only the manual chat display projection reads native sections; model tool results stay unchanged. */
+    public static List<Segment> cardSegments(Result result, int index) {
+        Item item = result.items.get(index);
+        if (!item.segments.isEmpty()) return item.segments;
+        if (index >= result.nativeAwemes.size() || !HostAdaptation.is413Or417()) return Collections.emptyList();
+        return matchingSegments(result.query, item.awemeId, result.nativeAwemes.get(index));
+    }
+
+    static List<Segment> matchingSegments(String query, String aid, Object aweme) {
+        if (!PlaybackBookmarkStore.id(aid) || !aid.equals(HostTargets.read(aweme, "aid"))
+                || !Integer.valueOf(0).equals(HostTargets.read(aweme, "awemeType"))
+                || !(HostTargets.read(aweme, "duration") instanceof Integer duration) || duration <= 0
+                || !(HostTargets.read(HostTargets.read(aweme, "videoAbstract"), "f") instanceof List<?> sections)
+                || sections.isEmpty() || query.trim().isEmpty()
+                || !Boolean.FALSE.equals(HostTargets.invoke(aweme, "getAd"))) return Collections.emptyList();
+        String[] terms = query.trim().toLowerCase(Locale.ROOT).split("\\s+");
+        List<Segment> matches = new ArrayList<>();
+        for (int i = 0; i < Math.min(sections.size(), 128) && matches.size() < Item.MAX_SEGMENTS; i++) {
+            Object section = sections.get(i);
+            if (!(HostTargets.read(section, "f") instanceof Long start) || start < 0 || start >= duration
+                    || !(HostTargets.read(section, "g") instanceof Long end)
+                    || (end != -1 && (end <= start || end > duration))) continue;
+            String heading = text(HostTargets.read(section, "b"), 256).trim();
+            String content = text(HostTargets.read(section, "d"), 4096).trim();
+            String lowerTitle = heading.toLowerCase(Locale.ROOT);
+            String lowerContent = content.toLowerCase(Locale.ROOT);
+            boolean matchesAll = true;
+            int hit = -1;
+            for (String term : terms) {
+                if (lowerTitle.contains(term)) continue;
+                int at = lowerContent.indexOf(term);
+                if (at < 0) { matchesAll = false; break; }
+                if (hit < 0) hit = at;
+            }
+            if (!matchesAll) continue;
+            String excerpt = "";
+            if (hit >= 0) {
+                int from = Math.min(content.length(), Math.max(0, hit - 24));
+                int to = Math.min(content.length(), from + 120);
+                if (from > 0 && Character.isHighSurrogate(content.charAt(from - 1))) from--;
+                if (to < content.length() && Character.isLowSurrogate(content.charAt(to))) to++;
+                excerpt = (from > 0 ? "…" : "") + content.substring(from, to) + (to < content.length() ? "…" : "");
+            }
+            matches.add(new Segment(heading, excerpt, start, end));
+        }
+        return matches;
+    }
+
     static List<String> covers(Object aweme) {
         Object video = DownloadActionHook.jsonValue(aweme, "video");
         List<List<String>> variants = new ArrayList<>();

@@ -81,6 +81,12 @@ public final class AutomationRateLimiterTest {
         String matched = AutomationRulePreview.evaluate(options, limiter, 100, privateChat, "201", "对方",
                 "Hello World", "", "", false, AutomationRulePreview.Relationship.FOLLOWING);
         assertTrue(matched.contains("首条回复规则「hello」"));
+        AutomationRulePreview.Channel danmaku = AutomationRulePreview.Channel.DANMAKU_REPLY;
+        assertTrue(AutomationRulePreview.evaluate(options, limiter, 100, danmaku, "201", "对方",
+                "Hello World", "", "", false, AutomationRulePreview.Relationship.UNKNOWN).contains("弹幕回复已关闭"));
+        values.put(LocalOptions.DANMAKU_REPLY_ENABLED, true);
+        assertTrue(AutomationRulePreview.evaluate(new LocalOptions(values), limiter, 100, danmaku, "201", "对方",
+                "Hello World", "", "", false, AutomationRulePreview.Relationship.UNKNOWN).contains("首条回复规则「hello」"));
         assertEquals("first", ReplyPolicy.reply("Hello World", options, new java.util.Random(1)));
         assertTrue(preferences.getAll().isEmpty());
         assertNotNull(limiter.tryReserve("comment_reply", 100, "201", options));

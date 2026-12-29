@@ -42,6 +42,9 @@ final class AutomationHistoryNavigation {
         boolean reply = AutomationHistoryStore.COMMENT_REPLY.equals(entry.kind);
         String cid = numeric(where.commentId) ? where.commentId : numeric(where.rootCommentId) ? where.rootCommentId : "";
         Uri.Builder route = new Uri.Builder().scheme("aweme").authority("aweme").appendPath("detail").appendPath(aid);
+        if (AutomationHistoryStore.DANMAKU_REPLY.equals(entry.kind)) {
+            return new Target("查看作品", "打开这条弹幕所在的作品", route.build());
+        }
         if (!cid.isEmpty()) {
             route.appendQueryParameter("cid", cid);
             boolean sentLocation = "sent".equals(entry.status) && numeric(where.commentId) && cid.equals(where.commentId)

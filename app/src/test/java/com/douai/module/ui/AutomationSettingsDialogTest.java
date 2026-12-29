@@ -72,7 +72,7 @@ public final class AutomationSettingsDialogTest {
     @Test public void stopClearsAllAutomationAndClosedPageCannotWriteAgain() {
         store.settings = fixture(true, true, true, true, true);
         for (String key : new String[]{"native_auto_reply", "native_auto_comment", "streak_enabled",
-                LocalOptions.COMMENT_REPLY_ENABLED}) {
+                LocalOptions.COMMENT_REPLY_ENABLED, LocalOptions.DANMAKU_REPLY_ENABLED}) {
             store.putBoolean(key, true);
         }
         open();
@@ -84,7 +84,7 @@ public final class AutomationSettingsDialogTest {
         assertFalse(store.settings.autoMessageEnabled);
         assertTrue(store.settings.downloadEnabled);
         for (String key : new String[]{"native_auto_reply", "native_auto_comment", "streak_enabled",
-                LocalOptions.COMMENT_REPLY_ENABLED}) {
+                LocalOptions.COMMENT_REPLY_ENABLED, LocalOptions.DANMAKU_REPLY_ENABLED}) {
             assertFalse(store.getBoolean(key, true));
         }
         assertFalse(toggle("自动化总开关").isChecked());

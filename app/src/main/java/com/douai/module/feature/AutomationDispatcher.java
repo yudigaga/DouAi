@@ -108,7 +108,8 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         });
     }
 
-    public record Overview(int comments, int privateReplies, int groupReplies, int commentReplies, int awaitingResult) { }
+    public record Overview(int comments, int privateReplies, int groupReplies, int commentReplies,
+                           int danmakuReplies, int awaitingResult) { }
 
     public static Overview overview(Context context, String account) {
         AutomationDispatcher dispatcher = active.get();
@@ -118,6 +119,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         int privateReplies = 0;
         int groupReplies = 0;
         int commentReplies = 0;
+        int danmakuReplies = 0;
         int awaitingResult = 0;
         for (Pending item : dispatcher.pending.values()) {
             if (!account.equals(item.entry.location.accountId)) continue;
@@ -126,6 +128,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
             else if (state != FINISHED) {
                 if (AutomationHistoryStore.COMMENT.equals(item.kind)) comments++;
                 else if (AutomationHistoryStore.COMMENT_REPLY.equals(item.kind)) commentReplies++;
+                else if (AutomationHistoryStore.DANMAKU_REPLY.equals(item.kind)) danmakuReplies++;
                 else if (item.entry.location.conversationType == 1) groupReplies++;
                 else privateReplies++;
             }
@@ -134,7 +137,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         if (head != null && account.equals(head.entry.location.accountId) && dispatcher.commentQueueCount >= 0) {
             comments = Math.max(comments, dispatcher.commentQueueCount - (head.state.get() >= SENDING ? 1 : 0));
         }
-        return new Overview(comments, privateReplies, groupReplies, commentReplies, awaitingResult);
+        return new Overview(comments, privateReplies, groupReplies, commentReplies, danmakuReplies, awaitingResult);
     }
 
     public boolean isForeground(Activity activity) { return !closed && activity != null && resumed.get() == activity; }
@@ -257,7 +260,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         if (stillValid == null || action == null || outcome == null) throw new IllegalArgumentException("Validity, action and outcome are required");
         long now = System.currentTimeMillis();
         Entry entry = new Entry(id, kind, targetId, targetName, input, output, modelName, "pending", now, now,
-                AutomationHistoryStore.COMMENT_REPLY.equals(kind) ? AutomationHistoryStore.DELIVERY_TEXT : AutomationHistoryStore.DELIVERY_UNKNOWN);
+                AutomationHistoryStore.isNoticeReply(kind) ? AutomationHistoryStore.DELIVERY_TEXT : AutomationHistoryStore.DELIVERY_UNKNOWN);
         onMain(() -> prepareEntry(entry, stillValid, action, outcome, false));
     }
 
@@ -278,7 +281,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
                     existing.entry = entry.withDiagnostics(Reason.QUEUE_FULL, Stage.QUEUE, entry.queueMillis,
                             entry.mediaMillis, entry.generationMillis, entry.sendMillis);
                     safeLog("Automatic action cancelled because the preview queue is full");
-                    cancel(existing, AutomationHistoryStore.COMMENT_REPLY.equals(kind) ? "deferred" : "cancelled");
+                    cancel(existing, AutomationHistoryStore.isNoticeReply(kind) ? "deferred" : "cancelled");
                     return;
                 }
                 existing.ready = true;
@@ -305,7 +308,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
                 record(withStatus(entry.withDiagnostics(Reason.QUEUE_FULL, Stage.QUEUE, entry.queueMillis,
                         entry.mediaMillis, entry.generationMillis, entry.sendMillis), "cancelled"));
                 safeLog("Automatic action cancelled because the preview queue is full");
-                outcome.accept(AutomationHistoryStore.COMMENT_REPLY.equals(kind) ? "deferred" : "cancelled");
+                outcome.accept(AutomationHistoryStore.isNoticeReply(kind) ? "deferred" : "cancelled");
                 return;
             }
             Pending item = new Pending(entry, stillValid, action, outcome);
@@ -403,8 +406,7 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
     }
 
     public void cancelKind(String kind) {
-        if (!AutomationHistoryStore.REPLY.equals(kind) && !AutomationHistoryStore.COMMENT.equals(kind)
-                && !AutomationHistoryStore.COMMENT_REPLY.equals(kind)) {
+        if (!isReply(kind) && !AutomationHistoryStore.COMMENT.equals(kind)) {
             throw new IllegalArgumentException("Unknown automation kind");
         }
         onMain(() -> {
@@ -421,6 +423,9 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
 
     private boolean enabled(String kind) {
         LocalOptions current = options;
+        if (AutomationHistoryStore.DANMAKU_REPLY.equals(kind)) {
+            return current.enabled(LocalOptions.DANMAKU_REPLY_ENABLED) && current.enabled("native_auto_reply");
+        }
         if (AutomationHistoryStore.COMMENT_REPLY.equals(kind)) {
             return current.enabled(LocalOptions.COMMENT_REPLY_ENABLED) && current.enabled("native_auto_reply");
         }
@@ -616,10 +621,10 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         return options.enabled(settingsKind(kind) + "_save_history");
     }
 
-    private static String settingsKind(String kind) { return AutomationHistoryStore.COMMENT_REPLY.equals(kind) ? "reply" : kind; }
+    private static String settingsKind(String kind) { return AutomationHistoryStore.isNoticeReply(kind) ? "reply" : kind; }
 
     private static boolean isReply(String kind) {
-        return AutomationHistoryStore.REPLY.equals(kind) || AutomationHistoryStore.COMMENT_REPLY.equals(kind);
+        return AutomationHistoryStore.REPLY.equals(kind) || AutomationHistoryStore.isNoticeReply(kind);
     }
 
     private void retainSubmittedReply(Pending item) {
@@ -860,7 +865,8 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         item.detailStatus = text(activity, phaseName(item) + "\n" + AutomationDiagnostics.details(item.entry), 13,
                 isReply(item.kind) ? Color.rgb(53, 122, 204) : Color.rgb(0, 121, 107));
         body.addView(item.detailStatus);
-        TextView inputTitle = text(activity, AutomationHistoryStore.COMMENT_REPLY.equals(item.kind) ? "收到的评论回复"
+        TextView inputTitle = text(activity, AutomationHistoryStore.DANMAKU_REPLY.equals(item.kind) ? "收到的弹幕回复"
+                : AutomationHistoryStore.COMMENT_REPLY.equals(item.kind) ? "收到的评论回复"
                 : AutomationHistoryStore.REPLY.equals(item.kind) ? "收到的消息" : "视频内容", 13, Color.rgb(105, 115, 122));
         inputTitle.setPadding(0, dp(activity, 16), 0, dp(activity, 4));
         body.addView(inputTitle);
@@ -945,7 +951,8 @@ public final class AutomationDispatcher implements Application.ActivityLifecycle
         return entry.targetName.isEmpty() ? entry.targetId : entry.targetName;
     }
 
-    private static String verb(String kind) { return AutomationHistoryStore.COMMENT_REPLY.equals(kind) ? "评论回复"
+    private static String verb(String kind) { return AutomationHistoryStore.DANMAKU_REPLY.equals(kind) ? "弹幕回复"
+            : AutomationHistoryStore.COMMENT_REPLY.equals(kind) ? "评论回复"
             : AutomationHistoryStore.REPLY.equals(kind) ? "回复" : "评论"; }
     private static String kindName(String kind) { return "自动" + verb(kind); }
 

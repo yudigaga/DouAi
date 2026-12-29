@@ -5,6 +5,7 @@ import com.douai.module.config.LocalOptions;
 import com.douai.module.diagnostics.DouAiLog;
 import org.json.JSONObject;
 import com.douai.module.scan.HostCandidate;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
 
@@ -173,16 +174,24 @@ public final class FeedAdFilterHook implements AutoCloseable {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+        updateRecovery();
     }
 
     public void setSettings(FeatureSettings settings) {
         FeatureSettings current = settings == null ? FeatureSettings.defaults() : settings;
         this.settings = current;
         this.enabled = current.feedFilterEnabled;
+        updateRecovery();
     }
 
     public void setOptions(LocalOptions options) {
         this.options = options == null ? new LocalOptions(Collections.emptyMap()) : options;
+        updateRecovery();
+    }
+
+    private void updateRecovery() {
+        FilteredWorks.configure(enabled && settings.feedFilterEnabled
+                && options.enabled(LocalOptions.FILTER_RECOVERY) && HostAdaptation.is413Or417());
     }
 
     public int getFilteredPages() {
@@ -220,8 +229,10 @@ public final class FeedAdFilterHook implements AutoCloseable {
         ArrayList<ListChange> changes = new ArrayList<>();
         int removed = 0;
         FilterEvidence counts = new FilterEvidence();
+        FilteredWorks.Batch recovery = options.enabled(LocalOptions.FILTER_RECOVERY) ? FilteredWorks.begin() : null;
         long previewAccountEpoch = FollowListSnapshot.current().accountEpoch;
         FilterEvidence primaryList = null;
+        ListChange mainChange = null;
         try {
             for (Field field : responseLists) {
                 Object value = field.get(body);
@@ -237,7 +248,11 @@ public final class FeedAdFilterHook implements AutoCloseable {
                             try {
                                 FeedFilterPolicy.Reason reason = hideReason(item, current, options);
                                 listCounts.classified++;
-                                if (reason.hides()) { listCounts.matched++; listCounts.rules.merge(reason, 1, Integer::sum); }
+                                if (reason.hides()) {
+                                    listCounts.matched++;
+                                    listCounts.rules.merge(reason, 1, Integer::sum);
+                                    if (recovery != null && field == itemsField) recovery.match(item, reason);
+                                }
                                 return reason.hides();
                             } catch (Exception unavailable) {
                                 listCounts.classificationFailures++;
@@ -252,7 +267,9 @@ public final class FeedAdFilterHook implements AutoCloseable {
                 if (field == itemsField) primaryList = listCounts;
                 counts.add(listCounts);
                 if (source != filtered) {
-                    changes.add(new ListChange(field, source, filtered));
+                    ListChange change = new ListChange(field, source, filtered);
+                    changes.add(change);
+                    if (field == itemsField) mainChange = change;
                     removed += listCounts.removed;
                 }
             }
@@ -282,7 +299,9 @@ public final class FeedAdFilterHook implements AutoCloseable {
         try {
             Object result = chain.proceed();
             boolean readback = readbackChanges(body, changes);
-            recordPreview(previewAccountEpoch, primaryList, readback);
+            // The host may replace a preload list while accepting the main list unchanged.
+            boolean mainDelivered = mainChange != null && (readback || readbackChanges(body, Collections.singletonList(mainChange)));
+            recordPreview(previewAccountEpoch, primaryList, readback || mainDelivered);
             operation.finish(readback ? DouAiLog.Outcome.SUCCESS : DouAiLog.Outcome.UNCONFIRMED,
                     readback ? "response_list_readback" : "response_changed_after_forwarding",
                     "lists_changed=" + changes.size() + ";readback=" + readback + ";" + counts.summary(readback)
@@ -293,6 +312,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
             if (page <= 5) {
                 safeLog("Removed " + removed + " entries from feed and preload response lists");
             }
+            if (mainDelivered && recovery != null) recovery.delivered(mainChange.filtered);
             return result;
         } catch (Throwable failure) {
             operation.error("forward_response", failure);
@@ -344,15 +364,22 @@ public final class FeedAdFilterHook implements AutoCloseable {
             }
         }
         long likeCount = -1;
+        long createdSeconds = 0, nowSeconds = 0;
         if (current.minimumLikesEnabled) {
             Object statistics = statisticsField.get(item);
             if (statistics != null) likeCount = diggCountField.getLong(statistics);
+            if (likeCount >= 0 && likeCount < current.minimumLikeCount && options.minimumLikesGraceHours() > 0
+                    && HostAdaptation.is413Or417()
+                    && HostTargets.read(item, "createTime") instanceof Long created) {
+                createdSeconds = created;
+                nowSeconds = System.currentTimeMillis() / 1000L;
+            }
         }
         FeedItem attributes = new FeedItem(ad, live, image,
                 recommendationCard, desc, durationMillis, likeCount);
         boolean game = options.enabled("hide_mini_games") && isMiniGame(anchorInfoField.get(item));
         return FeedFilterPolicy.reason(attributes, current,
-                recommendationCard, recommendationMerchant, game, type, options);
+                recommendationCard, recommendationMerchant, game, type, options, createdSeconds, nowSeconds);
     }
 
     static String searchableText(Object aweme, String description) {
@@ -442,6 +469,7 @@ public final class FeedAdFilterHook implements AutoCloseable {
 
     @Override
     public void close() {
+        FilteredWorks.configure(false);
         FeedFilterPreview.clear();
         Throwable failure = null;
         for (int index = handles.size() - 1; index >= 0; index--) {

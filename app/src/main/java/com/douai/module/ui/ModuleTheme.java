@@ -283,7 +283,8 @@ public final class ModuleTheme {
             GradientDrawable shape = (GradientDrawable) original;
             ColorStateList fill = shape.getColor();
             if (fill != null && darkColor(fill.getDefaultColor()) != fill.getDefaultColor()) {
-                GradientDrawable copy = (GradientDrawable) original.getConstantState().newDrawable(resources).mutate();
+                // The shape already uses display pixels. Passing Resources rescales its geometry again.
+                GradientDrawable copy = (GradientDrawable) original.getConstantState().newDrawable().mutate();
                 copy.setColor(darkColor(fill.getDefaultColor()));
                 // Module cards/inputs use a thin outline. Avoid the original near-white edge at night.
                 copy.setStroke(Math.max(1, Math.round(resources.getDisplayMetrics().density)), 0xFF41474C);

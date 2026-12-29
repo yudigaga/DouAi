@@ -47,10 +47,18 @@ public final class FeedFilterPolicy {
     public static Reason reason(FeedItem item, FeatureSettings settings,
                                 boolean recommendationCard, boolean recommendationMerchant,
                                 boolean game, int hostType, LocalOptions options) {
+        return reason(item, settings, recommendationCard, recommendationMerchant, game, hostType, options, 0, 0);
+    }
+
+    static Reason reason(FeedItem item, FeatureSettings settings,
+                         boolean recommendationCard, boolean recommendationMerchant,
+                         boolean game, int hostType, LocalOptions options, long createdSeconds, long nowSeconds) {
         if (item == null || settings == null || !settings.feedFilterEnabled) return Reason.NONE;
         Reason base = reason(item, settings, recommendationCard, recommendationMerchant);
-        if (base.hides()) return base;
-        if (options == null) return Reason.NONE;
+        if (options == null) return base;
+        boolean grace = base == Reason.MINIMUM_LIKES && createdSeconds > 0 && createdSeconds <= nowSeconds
+                && nowSeconds - createdSeconds < options.minimumLikesGraceHours() * 3600L;
+        if (base.hides() && !grace) return base;
         if (options.enabled("hide_product_cards") && (hostType == 112 || hostType == 9001)) return Reason.PRODUCT_CARD;
         if (options.enabled("hide_hotspot_rank_cards") && hostType == 104) return Reason.HOTSPOT_RANK_CARD;
         if (options.enabled("hide_mini_games") && game) return Reason.MINI_GAME;

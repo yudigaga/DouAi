@@ -1462,6 +1462,8 @@ public final class NativeCommentReplyInboxTest {
     public static final class RuntimeResponse extends Response { }
     public static class Notice {
         public String nid;
+        public String awemeId;
+        public Object diggNotice;
         @SerializedName("create_time") public long createTime;
         @SerializedName("notice_disable") public boolean noticeDisable;
         @SerializedName("item_disable") public boolean itemDisable;
@@ -1469,6 +1471,10 @@ public final class NativeCommentReplyInboxTest {
         @SerializedName("interactive_notice") public NestedNotice interactiveGeneralNoticeStruct;
     }
     public static final class NestedNotice {
+        public int B;
+        public List<User> g;
+        public DanmakuInfo G;
+        public String r, s, t;
         @SerializedName("comment") public CommentNotice comment;
         @SerializedName("aweme") public Work aweme;
         @SerializedName("additional_info") public AdditionalInfo additionalInfo;
@@ -1544,7 +1550,11 @@ public final class NativeCommentReplyInboxTest {
         ImageAddress(String url) { urlList = Collections.singletonList(url); }
     }
     public static final class RuntimeComment extends Comment { }
-    public static class Work { @SerializedName("aweme_id") public String aid = "work"; }
+    public static class DanmakuInfo { public String a; public int d; }
+    public static class Work {
+        @SerializedName("aweme_id") public String aid = "work";
+        public String getAuthorUid() { return "300"; }
+    }
     public static class User { public String uid, nickname = "sender"; User(String id) { uid = id; } }
     public static final class AccountFactory { static Account service; public static Account userService() { return service; } }
     public static class Account { User user; public User getCurUser() { return user; } }

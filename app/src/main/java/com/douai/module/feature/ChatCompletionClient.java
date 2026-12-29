@@ -1093,6 +1093,7 @@ public final class ChatCompletionClient {
         if (conversation.startsWith("comment_ai_recommendations:")) return "comment_ai_recommendations";
         if (conversation.startsWith("comment_ai:")) return "comment_ai";
         if (conversation.startsWith("comment_reply:")) return "comment_reply";
+        if (conversation.startsWith("danmaku_reply:")) return "danmaku_reply";
         if (conversation.startsWith("reply:")) return "auto_reply";
         switch (conversation) {
             case "subtitle-question": return "subtitle";

@@ -38,7 +38,11 @@ final class CommentReplyLedger {
     interface Committer { boolean commit(SharedPreferences.Editor editor); }
 
     CommentReplyLedger(Context context) {
-        this(context.getSharedPreferences(FILE, Context.MODE_PRIVATE), Clock.systemUTC(),
+        this(context, false);
+    }
+
+    CommentReplyLedger(Context context, boolean danmaku) {
+        this(context.getSharedPreferences(danmaku ? "douai_danmaku_reply_ledger" : FILE, Context.MODE_PRIVATE), Clock.systemUTC(),
                 SharedPreferences.Editor::commit);
     }
 

@@ -11,6 +11,12 @@ import static com.douai.module.config.ConfigurationCatalog.Feature.*;
 import static org.junit.Assert.*;
 
 public final class ConfigurationCatalogTest {
+    @Test public void shareRemindersAreLocalAndIndependentOfMessagingAndAnalytics() {
+        assertFalse(new LocalOptions(Map.of()).enabled(LocalOptions.SHARE_REMINDER));
+        assertFalse(ConfigurationCatalog.settings().get(LocalOptions.SHARE_REMINDER).transferable());
+        assertConsumers(LocalOptions.SHARE_REMINDER, EnumSet.of(SHARE_REMINDER));
+    }
+
     @Test public void nativeDoubleTapSwitchOnlyRefreshesItsGate() {
         String key = "disable_double_tap_like";
         assertConsumers(key, EnumSet.of(HOST_BEHAVIOR));
@@ -28,6 +34,22 @@ public final class ConfigurationCatalogTest {
             assertTrue(ConfigurationChanges.between(Map.of(mode, "off"), Map.of(mode, "12.5"))
                     .affects(HOST_BEHAVIOR));
             assertThrows(IllegalArgumentException.class, () -> ConfigKeys.validate(mode, "20"));
+        }
+    }
+
+    @Test public void minimumLikesGraceDefaultsOffAndOnlyRefreshesFeedFiltering() {
+        String key = LocalOptions.MINIMUM_LIKES_GRACE_HOURS;
+        assertEquals("string", ConfigKeys.TYPES.get(key));
+        assertEquals("0", ConfigurationCatalog.settings().get(key).defaultValue);
+        assertConsumers(key, EnumSet.of(FEED_FILTER));
+        assertEquals(0, new LocalOptions(Map.of()).minimumLikesGraceHours());
+        for (String hours : new String[]{"0", "6", "24"}) {
+            ConfigKeys.validate(key, hours);
+            assertEquals(Integer.parseInt(hours), new LocalOptions(Map.of(key, hours)).minimumLikesGraceHours());
+        }
+        for (Object invalid : new Object[]{6, true, "06", "-1", "12", "24 "}) {
+            assertThrows(IllegalArgumentException.class, () -> ConfigKeys.validate(key, invalid));
+            assertEquals(0, new LocalOptions(Map.of(key, invalid)).minimumLikesGraceHours());
         }
     }
 
@@ -147,6 +169,8 @@ public final class ConfigurationCatalogTest {
 
     @Test public void transferSchemaKeepsLegacySettingsButExcludesCommandsAndRuntimeData() {
         assertEquals("boolean", ConfigKeys.TYPES.get(LocalOptions.COMMENT_REPLY_ENABLED));
+        assertEquals("boolean", ConfigKeys.TYPES.get(LocalOptions.DANMAKU_REPLY_ENABLED));
+        assertEquals(false, ConfigurationCatalog.settings().get(LocalOptions.DANMAKU_REPLY_ENABLED).defaultValue);
         assertEquals("string", ConfigKeys.TYPES.get("comment_reply_prompt"));
         assertEquals("string", ConfigKeys.TYPES.get("long_press_left"));
         assertEquals("string", ConfigKeys.TYPES.get("long_press_top_left"));
@@ -169,6 +193,7 @@ public final class ConfigurationCatalogTest {
         assertConsumers("tts_future_option", EnumSet.of(REPLY, COMMENT_AUTOMATION, COMMENT_REPLY,
                 AUTOMATION_DISPATCH, DIRECT_MESSAGE_SPEECH, NATIVE_COMMENT_SPEECH));
         assertConsumers(LocalOptions.COMMENT_REPLY_ENABLED, EnumSet.of(COMMENT_REPLY, AUTOMATION_DISPATCH));
+        assertConsumers(LocalOptions.DANMAKU_REPLY_ENABLED, EnumSet.of(COMMENT_REPLY, AUTOMATION_DISPATCH));
         assertConsumers("comment_prompt", EnumSet.of(COMMENT_AUTOMATION, AUTOMATION_DISPATCH));
         assertConsumers("reply_prompt", EnumSet.of(REPLY, COMMENT_REPLY, AUTOMATION_DISPATCH));
     }

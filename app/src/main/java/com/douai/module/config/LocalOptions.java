@@ -12,6 +12,10 @@ public final class LocalOptions {
     public static final String INTERCEPT_NATIVE_LONG_PRESS = "intercept_native_long_press";
     public static final String MODULE_ONLY_SPEED = "module_only_speed";
     public static final String LOCK_HIGHEST_VIDEO_QUALITY = "lock_highest_video_quality";
+    public static final String MINIMUM_LIKES_GRACE_HOURS = "minimum_likes_grace_hours";
+    public static final String RECENT_FEED = "recent_feed_enabled";
+    public static final String FILTER_RECOVERY = "filter_recovery_enabled";
+    public static final String SHARE_REMINDER = "share_reminder_enabled";
     public static final String DOWNLOAD_SAVE_TREE = "download_directory_uri";
     public static final String OFFICIAL_DOWNLOAD_DIRECT = "download_official_direct";
     public static final String REPLY_VOICE = "reply_voice";
@@ -21,11 +25,20 @@ public final class LocalOptions {
     public static final String DEFAULT_COMMENT_PROMPT = "根据当前作品自然地写一条评论。";
     public static final String DEBUG_LOGGING = "debug_logging";
     public static final String HASH_LONG_PRESS_VOICE = "hash_long_press_voice";
-    /** Receives comment replies as a channel of native_auto_reply, like private/group chat reception. */
+    /** Reception channels share the native_auto_reply master switch. */
     public static final String COMMENT_REPLY_ENABLED = "native_comment_reply";
+    public static final String DANMAKU_REPLY_ENABLED = "native_danmaku_reply";
 
     public String downloadSaveTree() { return text(DOWNLOAD_SAVE_TREE, "").trim(); }
     public boolean officialDownloadDirect() { return enabled(OFFICIAL_DOWNLOAD_DIRECT); }
+
+    public int minimumLikesGraceHours() {
+        return switch (text(MINIMUM_LIKES_GRACE_HOURS, "0")) {
+            case "6" -> 6;
+            case "24" -> 24;
+            default -> 0;
+        };
+    }
 
     public static String defaultReplyPrompt(boolean voice) {
         return voice ? "自然地回复对方，只输出回复正文。" : "自然简洁地回复对方，只输出回复正文。";

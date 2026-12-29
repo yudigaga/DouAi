@@ -113,11 +113,13 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
 
     private void buildAutoReplyControls(LinearLayout panel) {
         ToggleControl[] commentReplies = new ToggleControl[1];
+        ToggleControl[] danmakuReplies = new ToggleControl[1];
         OptionRow[] media = new OptionRow[1];
         addSwitch(panel, "开启自动回复", "",
                 repository.getBoolean("native_auto_reply", false), true, value -> {
                     repository.setEnabled("reply", value);
-                    if (commentReplies[0] != null) commentReplies[0].setSummary(commentReplySummary());
+                    if (commentReplies[0] != null) commentReplies[0].setSummary(receptionStatus(LocalOptions.COMMENT_REPLY_ENABLED));
+                    if (danmakuReplies[0] != null) danmakuReplies[0].setSummary(receptionStatus(LocalOptions.DANMAKU_REPLY_ENABLED));
                 });
         addChoiceOption(panel, "回复模式", "reply_mode", new String[]{"固定内容", "AI 模型", "关键词规则", "随机内容"},
                 new String[]{"fixed", "ai", "keyword", "random"}, "fixed", () -> {
@@ -147,18 +149,27 @@ final class AutomationMessageSettingsPage implements AutoCloseable {
                 });
         groupRange[0] = addOption(panel, "群聊范围", "", groupReplyPreview(), true, () -> showGroupReplySettings(groupRange[0]));
         groupRange[0].view.setVisibility(repository.getBoolean("reply_group_chats", false) ? View.VISIBLE : View.GONE);
-        commentReplies[0] = addSwitch(panel, "接收评论回复", commentReplySummary(),
+        commentReplies[0] = addSwitch(panel, "接收评论回复", receptionStatus(LocalOptions.COMMENT_REPLY_ENABLED),
                 repository.getBoolean(LocalOptions.COMMENT_REPLY_ENABLED, false), true, value -> {
                     repository.setEnabled("comment_reply", value);
-                    commentReplies[0].setSummary(commentReplySummary());
+                    commentReplies[0].setSummary(receptionStatus(LocalOptions.COMMENT_REPLY_ENABLED));
                 });
+        if (AutomationMessageSettings.canConfigureDanmakuReplies()) {
+            danmakuReplies[0] = addSwitch(panel, "接收弹幕回复", receptionStatus(LocalOptions.DANMAKU_REPLY_ENABLED),
+                    repository.getBoolean(LocalOptions.DANMAKU_REPLY_ENABLED, false), true, value -> {
+                        repository.setEnabled("danmaku_reply", value);
+                        danmakuReplies[0].setSummary(receptionStatus(LocalOptions.DANMAKU_REPLY_ENABLED));
+                    });
+        } else {
+            addSwitch(panel, "接收弹幕回复", "当前版本未适配", false, false, value -> { });
+        }
         addAutomationLimitOption(panel, "每日最大回复数", "", "reply_daily_limit");
         addAutomationLimitOption(panel, "同一用户回复间隔（分钟）", "", "reply_user_cooldown_minutes");
         addOption(panel, "发送与记录", "", null, true, this::showReplyDeliverySettings);
     }
 
-    private String commentReplySummary() {
-        return repository.getBoolean(LocalOptions.COMMENT_REPLY_ENABLED, false) && !repository.getBoolean("native_auto_reply", false)
+    private String receptionStatus(String key) {
+        return repository.getBoolean(key, false) && !repository.getBoolean("native_auto_reply", false)
                 ? "已暂停：自动回复未开启" : "";
     }
 

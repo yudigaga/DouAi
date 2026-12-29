@@ -231,6 +231,7 @@ final class AutomationHistoryDialog {
                 + status(entry.status) + "\n模型：" + entry.modelName + "\n时间："
                 + DateFormat.getDateTimeInstance().format(new Date(entry.createdAt))
                 + (AutomationHistoryStore.COMMENT_REPLY.equals(entry.kind) ? "\n来源：评论回复" : "")
+                + (AutomationHistoryStore.DANMAKU_REPLY.equals(entry.kind) ? "\n来源：弹幕回复\n发送方式：文本" : "")
                 + (isComment(entry.kind)
                 ? "\n发送方式：" + deliveryMode(entry) + "\n" + imageRequest(entry) : "")
                 + "\n" + AutomationDiagnostics.details(entry)
@@ -260,7 +261,8 @@ final class AutomationHistoryDialog {
     }
 
     private static String rowTitle(Entry entry) {
-        return (AutomationHistoryStore.COMMENT_REPLY.equals(entry.kind) ? "评论回复 · " : "")
+        return (AutomationHistoryStore.DANMAKU_REPLY.equals(entry.kind) ? "弹幕回复 · "
+                : AutomationHistoryStore.COMMENT_REPLY.equals(entry.kind) ? "评论回复 · " : "")
                 + entry.targetName + " · " + status(entry.status)
                 + (isComment(entry.kind) ? " · " + deliveryMode(entry) : "");
     }

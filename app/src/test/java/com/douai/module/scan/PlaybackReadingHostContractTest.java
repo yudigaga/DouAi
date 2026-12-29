@@ -83,7 +83,10 @@ public class PlaybackReadingHostContractTest {
         assumeTrue(HostAdaptation.is413Or417(profile));
         boolean host417 = profile == HostAdaptation.PROFILE_417;
         String eligibility = host417 ? "LX/10fr;" : "LX/0ufE;";
-        Set<String> wanted = new HashSet<>(List.of(INFO, MAN, PANEL, SIM, VH, eligibility, WORK, CH, CL, SUB));
+        String point = U + "ChapterPoint;", data = U + "ChapterData;", video = PREFIX + "feed/model/Video;";
+        String markers = host417 ? "LX/0I8n;" : "LX/0ued;", auto = host417 ? "LX/114b;" : "LX/0gm0;";
+        Set<String> wanted = new HashSet<>(List.of(INFO, MAN, PANEL, SIM, VH, eligibility, WORK, CH, point,
+                CL, SUB, data, video, markers, auto));
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile zip = new ZipFile(apk)) {
             for (String dex : host417 ? List.of("classes10.dex", "classes24.dex", "classes33.dex", "classes35.dex")
@@ -116,6 +119,32 @@ public class PlaybackReadingHostContractTest {
         encoded(field(types, CH, "timestamp", "I"), "timestamp");
         encoded(field(types, CH, "desc", STR), "desc");
         encoded(field(types, CH, "keyWord", STR), "key_word");
+        field(types, WORK, "duration", "Ljava/lang/Integer;");
+        method(types, WORK, "getVideo", video);
+        encoded(field(types, video, "x", "I"), "duration");
+        encoded(field(types, WORK, "chapterData", data), "chapter_data");
+        encoded(field(types, data, "adChapterIndexList", LIST), "ad_chapter_index_list");
+        encoded(field(types, data, "adChapterAutoSkipIndexList", LIST), "ad_chapter_auto_skip_index_list");
+        field(types, CH, "addByClient", "Z");
+        assertTrue(references(method(types, CH, "LIZ", "Z")).contains(CH + "->addByClient:Z"));
+        Set<String> mapping = references(method(types, markers, "LIZ", host417 ? "LX/0I8o;" : "LX/0uee;", WORK));
+        assertTrue(mapping.contains(data + "->adChapterIndexList:" + LIST));
+        assertTrue(mapping.contains(WORK + "->getMoreChapterList()" + LIST));
+        assertTrue(mapping.contains(CH + "->LIZ()Z"));
+        assertTrue(mapping.contains(CH + "->timestamp:I"));
+        assertTrue(mapping.contains(video + "->x:I"));
+        assertTrue(references(method(types, auto, "LIZIZ", host417 ? "LX/114g;" : "LX/0gm1;", "I", WORK))
+                .contains(data + "->adChapterAutoSkipIndexList:" + LIST));
+        encoded(field(types, CH, "detail", STR), "detail");
+        Field points = field(types, CH, "points", LIST);
+        encoded(points, "points");
+        boolean hasPoint = false;
+        for (var annotation : points.getAnnotations()) for (var element : annotation.getElements())
+            if (element.getValue() instanceof ArrayEncodedValue values) for (var value : values.getValue())
+                if (value instanceof StringEncodedValue text && point.equals(text.getValue())) hasPoint = true;
+        assertTrue("ChapterInfo.points must hold ChapterPoint", hasPoint);
+        encoded(field(types, point, "desc", STR), "desc");
+        encoded(field(types, point, "detail", STR), "detail");
 
         boolean hundred = false;
         List<String> ops = new ArrayList<>();
@@ -130,6 +159,13 @@ public class PlaybackReadingHostContractTest {
         int divide = ops.indexOf("DIV_FLOAT_2ADDR");
         int seek = ops.indexOf(MAN + "->seek");
         assertTrue(hundred && multiply >= 0 && duration > multiply && divide > duration && seek > divide);
+    }
+
+    private static Set<String> references(Method method) {
+        Set<String> values = new HashSet<>();
+        for (var instruction : method.getImplementation().getInstructions())
+            if (instruction instanceof ReferenceInstruction ref) values.add(ref.getReference().toString());
+        return values;
     }
 
     static Method method(Map<String,ClassDef> types,String owner,String name,String result,String... args){

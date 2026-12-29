@@ -57,6 +57,7 @@ public final class HomeUiCustomization implements AutoCloseable {
     private final Consumer<String> log;
     private final Map<String,Asset> assets = new HashMap<>();
     private final Map<ImageView,ImageState> images = new IdentityHashMap<>();
+    private final Map<ImageView,Boolean> nativeCollection = new java.util.WeakHashMap<>();
     private final Map<TextView,LabelState> labels = new IdentityHashMap<>();
     private final Map<View,NavigationState> navigation = new IdentityHashMap<>();
     private final Map<ViewGroup,NavigationGroup> navigationGroups = new IdentityHashMap<>();
@@ -371,7 +372,7 @@ public final class HomeUiCustomization implements AutoCloseable {
         for(NavigationGroup group:navigationGroups.values())group.close();navigationGroups.clear();
         for(NavigationState state:navigation.values())state.close();navigation.clear();
         for(NavigationItemVisibility hidden:hiddenItems.values())hidden.close();hiddenItems.clear();
-        images.clear(); labels.clear(); foundLabels = Collections.emptyMap();
+        images.clear(); nativeCollection.clear(); labels.clear(); foundLabels = Collections.emptyMap();
         for (Asset asset : assets.values()) asset.close();
         assets.clear();
     }
@@ -602,10 +603,49 @@ public final class HomeUiCustomization implements AutoCloseable {
         }
         return false;
     }
-    private Asset cached(ImageState state,IconState role) {
-        if(role==null || !"feed_collect".equals(state.key))return cached(state.owner,state.selectionView,state.key);
-        Map<IconState,String> states=icons.get(state.key);
-        return states==null?null:assets.get(states.get(role));
+    /** The single Lottie layer changes frames without setting the image's selected flag. */
+    void nativeCollectState(View owner, ImageView image, Boolean value) {
+        if (closed || HostAdaptation.currentProfile() != HostAdaptation.PROFILE_417
+                || HomeUiHostContract.originalId(owner) != 0x7f0a204e
+                || HomeUiHostContract.originalId(image) != 0x7f0a2010
+                || !within(owner, root) || !within(image, owner)) return;
+        if (value == null) nativeCollection.remove(image);
+        else nativeCollection.put(image, value);
+        if (configured("feed_collect")) image.invalidate();
+    }
+    private Asset cached(ImageState state, IconState role) {
+        if (state.owner != null) return cached(state.owner, state.selectionView, state.key);
+        Map<IconState,String> states = icons.get(state.key);
+        if (states == null) return null;
+        if (role == null && "feed_collect".equals(state.key)) {
+            Boolean value = nativeCollection.get(state.image);
+            if (value != null) role = IconState.of(false, value);
+        }
+        if (role == null) {
+            boolean active = selected(state.image) || pressedAction(state.image, state.key);
+            role = IconState.of(false, active);
+        }
+        return assets.get(states.get(role));
+    }
+    private boolean pressedAction(ImageView image, String key) {
+        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_417) return false;
+        int action = switch (key) {
+            case "feed_comment" -> 0x7f0a258e;
+            case "feed_share" -> 0x7f0aa884;
+            case "feed_follow" -> 0x7f0a4512;
+            default -> 0;
+        };
+        if (action == 0) return false;
+        boolean pressed = false, found = false;
+        for (View node = image; node != null && node != root; ) {
+            if (HomeUiHostContract.originalId(node) == 0x7f0a4000) return found && pressed;
+            if (!found) {
+                pressed |= node.isPressed();
+                found = node.getId() == action;
+            }
+            node = node.getParent() instanceof View ? (View) node.getParent() : null;
+        }
+        return false;
     }
     private Asset cached(View owner,View content,String key) {
         Map<IconState,String> states=icons.get(key);

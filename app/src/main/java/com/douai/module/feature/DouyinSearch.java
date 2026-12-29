@@ -52,7 +52,11 @@ public interface DouyinSearch {
         }
     }
 
+    /** Matched host section for a manual result card. An absent end never defines a playback range. */
+    record Segment(String title, String excerpt, long startMs, long endMs) {}
+
     final class Item {
+        public static final int MAX_SEGMENTS = 12;
         public final String awemeId;
         public final String title;
         public final String authorName;
@@ -61,6 +65,7 @@ public interface DouyinSearch {
         /** Display-only source; the model tool projection continues to contain only its original five fields. */
         public final String coverUrl;
         public final List<String> coverUrls;
+        public final transient List<Segment> segments;
 
         public Item(String awemeId, String title, String authorName, String shareUrl, String summary) {
             this(awemeId, title, authorName, shareUrl, summary, "");
@@ -73,6 +78,11 @@ public interface DouyinSearch {
 
         public Item(String awemeId, String title, String authorName, String shareUrl, String summary,
                     String coverUrl, List<String> coverUrls) {
+            this(awemeId, title, authorName, shareUrl, summary, coverUrl, coverUrls, Collections.emptyList());
+        }
+
+        public Item(String awemeId, String title, String authorName, String shareUrl, String summary,
+                    String coverUrl, List<String> coverUrls, List<Segment> segments) {
             this.awemeId = value(awemeId);
             this.title = value(title);
             this.authorName = value(authorName);
@@ -86,6 +96,8 @@ public interface DouyinSearch {
             }
             if (candidates.isEmpty() && !this.coverUrl.isEmpty()) candidates.add(this.coverUrl);
             this.coverUrls = Collections.unmodifiableList(candidates);
+            this.segments = segments.isEmpty() ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(segments));
         }
 
         private static String value(String text) { return text == null ? "" : text; }

@@ -63,6 +63,198 @@ final class PlaybackBookmarkStore {
             for(Entry e:rows){out.writeUTF(e.id);out.writeUTF(e.aid);out.writeLong(e.millis);out.writeUTF(e.note);out.writeLong(e.created);}
         });
     }
+
+    // A chapter can have no timestamp. A subtitle clip always has two verified cue boundaries.
+    record Reading(String key, String aid, long start, long end, String title, String excerpt, String note) {
+        boolean clip() { return end >= 0; }
+        String position() {
+            if (start < 0) return "无时间码";
+            if (!clip()) return time(start);
+            return clock(start) + " – " + clock(end);
+        }
+        private static String clock(long millis) {
+            String label = PlaybackSubtitleDocument.clock(millis);
+            return label.startsWith("00:") ? label.substring(3) : label;
+        }
+    }
+
+    private static final int READING_VERSION = 0x44524d31;
+    static final int MAX_EXCERPT = 4000;
+    private static final int MAX_READINGS = 500;
+
+    private File readingFile(String uid) {
+        if (!id(uid)) throw new IllegalArgumentException("account");
+        return new File(directory, uid + ".reading-bookmarks");
+    }
+
+    private static void validateReading(Reading entry) throws IOException {
+        if (entry.key.length() != 36 || !id(entry.aid) || entry.start < -1 || entry.end < -1
+                || entry.clip() && (entry.start < 0 || entry.end - entry.start < 1000)
+                || entry.title.isEmpty() || entry.title.length() > MAX_DESCRIPTION
+                || entry.excerpt.trim().isEmpty() || entry.excerpt.length() > MAX_EXCERPT
+                || entry.note.length() > MAX_NOTE) throw new IOException("invalid reading bookmark");
+    }
+
+    List<Reading> readings(String uid) throws IOException {
+        File file = readingFile(uid);
+        List<Reading> rows = new ArrayList<>();
+        if (!file.exists()) return rows;
+        if (file.length() > 8 * 1024 * 1024) throw new IOException("reading bookmarks too large");
+        try (var in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+            int version = in.readInt(), count = in.readInt();
+            if (version != READING_VERSION || count < 0 || count > MAX_READINGS)
+                throw new IOException("invalid reading bookmarks");
+            Set<String> keys = new HashSet<>();
+            for (int i = 0; i < count; i++) {
+                Reading item = new Reading(in.readUTF(), in.readUTF(), in.readLong(), in.readLong(),
+                        in.readUTF(), in.readUTF(), in.readUTF());
+                validateReading(item);
+                if (!keys.add(item.key)) throw new IOException("duplicate reading bookmark");
+                rows.add(item);
+            }
+            if (in.read() != -1) throw new IOException("invalid reading bookmark tail");
+        }
+        return rows;
+    }
+
+    private void writeReadings(String uid, List<Reading> rows) throws IOException {
+        if (rows.size() > MAX_READINGS) throw new IOException("reading bookmark limit");
+        atomic(readingFile(uid), out -> {
+            out.writeInt(READING_VERSION);
+            out.writeInt(rows.size());
+            for (Reading row : rows) {
+                validateReading(row);
+                out.writeUTF(row.key);
+                out.writeUTF(row.aid);
+                out.writeLong(row.start);
+                out.writeLong(row.end);
+                out.writeUTF(row.title);
+                out.writeUTF(row.excerpt);
+                out.writeUTF(row.note);
+            }
+        });
+    }
+
+    Reading addReading(String uid, String aid, long start, long end, String title, String excerpt, String memo)
+            throws IOException {
+        List<Reading> rows = readings(uid);
+        Reading entry = new Reading(UUID.randomUUID().toString(), aid, start, end, clip(title, MAX_DESCRIPTION),
+                excerpt, note(memo));
+        rows.add(0, entry);
+        writeReadings(uid, rows);
+        return entry;
+    }
+
+    boolean editReading(String uid, String key, String memo) throws IOException {
+        List<Reading> rows = readings(uid);
+        for (int i = 0; i < rows.size(); i++) {
+            Reading row = rows.get(i);
+            if (!row.key.equals(key)) continue;
+            rows.set(i, new Reading(row.key, row.aid, row.start, row.end, row.title, row.excerpt, note(memo)));
+            writeReadings(uid, rows);
+            return true;
+        }
+        return false;
+    }
+
+    boolean removeReading(String uid, String key) throws IOException {
+        List<Reading> rows = readings(uid);
+        if (!rows.removeIf(item -> item.key.equals(key))) return false;
+        writeReadings(uid, rows);
+        return true;
+    }
+
+    record Photo(String key, String aid, PhotoPageAccess.Page page, String note, String author, String description) {
+        String label() { return "第 " + (page.index() + 1) + " / " + page.count() + " 张"; }
+    }
+
+    private static final int PHOTO_VERSION = 0x44504831;
+
+    private File photoFile(String uid) {
+        if (!id(uid)) throw new IllegalArgumentException("account");
+        return new File(directory, uid + ".photo-bookmarks");
+    }
+
+    private static void validatePhoto(Photo row) throws IOException {
+        var page = row.page;
+        if (!id(row.aid) || row.key.length() != 36 || page.count() < 1 || page.index() < 0
+                || page.index() >= page.count() || row.note.length() > MAX_NOTE
+                || row.author.length() > MAX_AUTHOR || row.description.length() > MAX_DESCRIPTION
+                || !(page.identity().isEmpty() || page.identity().matches("[0-9a-f]{64}")))
+            throw new IOException("invalid photo bookmark");
+    }
+
+    List<Photo> photos(String uid) throws IOException {
+        File file = photoFile(uid);
+        List<Photo> rows = new ArrayList<>();
+        if (!file.exists()) return rows;
+        if (file.length() > 5_000_000) throw new IOException("oversize photo bookmarks");
+        try (var in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+            int version = in.readInt(), count = in.readInt();
+            if (version != PHOTO_VERSION || count < 0 || count > MAX_ROWS) throw new IOException("invalid photo bookmarks");
+            for (int i = 0; i < count; i++) {
+                Photo row = new Photo(in.readUTF(), in.readUTF(),
+                        new PhotoPageAccess.Page(in.readInt(), in.readInt(), in.readUTF()),
+                        in.readUTF(), in.readUTF(), in.readUTF());
+                validatePhoto(row);
+                rows.add(row);
+            }
+            if (in.read() != -1) throw new IOException("invalid photo bookmark tail");
+        }
+        return rows;
+    }
+
+    private void writePhotos(String uid, List<Photo> rows) throws IOException {
+        if (rows.size() > MAX_ROWS) throw new IOException("photo bookmark limit");
+        atomic(photoFile(uid), out -> {
+            out.writeInt(PHOTO_VERSION);
+            out.writeInt(rows.size());
+            for (Photo row : rows) {
+                validatePhoto(row);
+                out.writeUTF(row.key);
+                out.writeUTF(row.aid);
+                out.writeInt(row.page.index());
+                out.writeInt(row.page.count());
+                out.writeUTF(row.page.identity());
+                out.writeUTF(row.note);
+                out.writeUTF(row.author);
+                out.writeUTF(row.description);
+            }
+        });
+    }
+
+    Photo addPhoto(String uid, String aid, PhotoPageAccess.Page page, String author, String description) throws IOException {
+        List<Photo> rows = photos(uid);
+        Photo prior = null;
+        for (Photo row : rows) {
+            if (row.aid.equals(aid) && row.page.equals(page)) { prior = row; break; }
+        }
+        if (prior != null) rows.remove(prior);
+        Photo saved = new Photo(prior == null ? UUID.randomUUID().toString() : prior.key, aid, page,
+                prior == null ? "" : prior.note, clip(author, MAX_AUTHOR), clip(description, MAX_DESCRIPTION));
+        rows.add(0, saved);
+        writePhotos(uid, rows);
+        return saved;
+    }
+
+    boolean editPhoto(String uid, String key, String memo) throws IOException {
+        List<Photo> rows = photos(uid);
+        for (int i = 0; i < rows.size(); i++) {
+            Photo p = rows.get(i);
+            if (!p.key.equals(key)) continue;
+            rows.set(i, new Photo(p.key, p.aid, p.page, note(memo), p.author, p.description));
+            writePhotos(uid, rows);
+            return true;
+        }
+        return false;
+    }
+
+    boolean removePhoto(String uid, String key) throws IOException {
+        List<Photo> rows = photos(uid);
+        if (!rows.removeIf(p -> p.key.equals(key))) return false;
+        writePhotos(uid, rows);
+        return true;
+    }
     private File detailsFile(String uid){if(!id(uid))throw new IllegalArgumentException("account");return new File(directory,uid+".bookmark-details");}
     private Map<String,String[]> readDetails(String uid)throws IOException{
         File file=detailsFile(uid); Map<String,String[]> values=new HashMap<>();

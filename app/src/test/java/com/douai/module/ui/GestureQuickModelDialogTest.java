@@ -36,7 +36,7 @@ public final class GestureQuickModelDialogTest {
             assertEquals("The first step must choose the feature, independently of profile count", 4,
                     dialog.getListView().getCount());
             assertEquals("全局默认", dialog.getListView().getAdapter().getItem(0));
-            assertEquals("自动回复（私聊、群聊、评论回复）", dialog.getListView().getAdapter().getItem(1));
+            assertEquals("自动回复（私聊、群聊、评论回复、弹幕回复）", dialog.getListView().getAdapter().getItem(1));
             assertEquals("自动评论", dialog.getListView().getAdapter().getItem(2));
             assertEquals("本地数据分析", dialog.getListView().getAdapter().getItem(3));
             assertEquals(first.id, AiModelSettings.read(store).activeId);

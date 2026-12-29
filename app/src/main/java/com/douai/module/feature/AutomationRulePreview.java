@@ -16,7 +16,7 @@ public final class AutomationRulePreview {
     private AutomationRulePreview() { }
 
     public enum Channel {
-        PRIVATE("私聊"), GROUP("群聊"), COMMENT_REPLY("评论回复"), VIDEO("作品评论");
+        PRIVATE("私聊"), GROUP("群聊"), COMMENT_REPLY("评论回复"), DANMAKU_REPLY("弹幕回复"), VIDEO("作品评论");
         private final String label;
         Channel(String label) { this.label = label; }
         @Override public String toString() { return label; }
@@ -43,6 +43,10 @@ public final class AutomationRulePreview {
         if (channel == Channel.PRIVATE && !options.enabled("reply_private_chats", true)) return "跳过 · 私聊回复已关闭";
         if (channel == Channel.GROUP && !options.enabled("reply_group_chats", false)) return "跳过 · 群聊回复已关闭";
         if (channel == Channel.COMMENT_REPLY && !options.enabled(LocalOptions.COMMENT_REPLY_ENABLED)) return "跳过 · 评论回复已关闭";
+        if (channel == Channel.DANMAKU_REPLY) {
+            if (!AutomationMessageSettings.canConfigureDanmakuReplies()) return "跳过 · 当前版本未适配弹幕回复";
+            if (!options.enabled(LocalOptions.DANMAKU_REPLY_ENABLED)) return "跳过 · 弹幕回复已关闭";
+        }
         if (!comment && content.isEmpty()) return "跳过 · 示例消息为空";
         if (channel == Channel.GROUP) {
             long sender = numericUid(senderUid);
@@ -53,7 +57,7 @@ public final class AutomationRulePreview {
             simulated.put("ext", "{\"s:mentioned_users\":\"" + (mentioned ? account : "") + "\"}");
             if (!GroupReplyPolicy.allows(simulated, account, conversationId, sender, senderName, options))
                 return "跳过 · 群范围或成员触发条件不匹配";
-        } else if (channel != Channel.COMMENT_REPLY) {
+        } else if (channel == Channel.PRIVATE || comment) {
             AutomationScopePolicy.Decision identity = AutomationScopePolicy.check(kind,
                     ContentScopePolicy.identityOptions(kind, options), senderUid, senderName, "", "", relationship.policyValue());
             if (identity == AutomationScopePolicy.Decision.UNKNOWN_RELATION) return "待核实 · 规则需要作者或发送者关系";
@@ -80,18 +84,21 @@ public final class AutomationRulePreview {
         try {
             String mode = options.text(kind + "_mode", comment ? "ai" : "fixed");
             String result;
+            String body = null;
             switch (mode) {
                 case "ai":
                     AiModelSettings.readForAutomation(options, kind).selected();
                     result = "已选模型，试运行仅检查配置";
                     break;
                 case "fixed":
-                    if (options.text(comment ? "auto_comment_text" : "auto_message_text", "").trim().isEmpty()) return "跳过 · 固定内容为空";
+                    body = options.text(comment ? "auto_comment_text" : "auto_message_text", "").trim();
+                    if (body.isEmpty()) return "跳过 · 固定内容为空";
                     result = "固定内容";
                     break;
                 case "keyword":
                     JSONObject rule = ReplyPolicy.firstMatchingRule(content, new JSONArray(options.text("reply_keywords", "[]")));
                     if (rule == null || rule.optString("reply", "").trim().isEmpty()) return "跳过 · 无匹配且有回复内容的首条规则";
+                    body = rule.optString("reply", "");
                     result = "首条回复规则「" + rule.optString("keyword", "").trim() + "」";
                     break;
                 case "random":
@@ -100,6 +107,11 @@ public final class AutomationRulePreview {
                     break;
                 default:
                     return "跳过 · 回复或评论模式无效";
+            }
+            if (channel == Channel.DANMAKU_REPLY && body != null) {
+                String normalized = NativeDanmakuReplySender.body(body);
+                if (normalized.isEmpty()) return "跳过 · 弹幕正文为空";
+                if (normalized.length() > NativeDanmakuReplySender.MAX_LENGTH) return "跳过 · 弹幕正文超过 30 个字符";
             }
             boolean confirm = options.enabled(comment
                     ? AutomationMessageSettings.COMMENT_CONFIRM : AutomationMessageSettings.REPLY_CONFIRM);

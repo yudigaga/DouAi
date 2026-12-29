@@ -80,6 +80,7 @@ import com.douai.module.config.AiModelConfig;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.SettingsStore;
 import com.douai.module.feature.DouyinSearch;
+import com.douai.module.feature.FeedGestureToolsHook;
 import com.douai.module.feature.ChatCompletionClient;
 import com.douai.module.feature.ChatImage;
 import com.douai.module.feature.ChatImageLoader;
@@ -1370,6 +1371,13 @@ final class AiTestChatDialog extends Dialog {
         Future<?> clearBarrier = historyClear;
         RequestTurn turn = new RequestTurn(ticket, displayedPrompt, images, documents, selected, answer, skill, authoring,
                 com.douai.module.analytics.LocalAnalytics.get(getContext()).beginOperation(null, "ai"));
+        if (!turn.manualSkill()) turn.searchBridge = active.searchBridge();
+        if (turn.searchBridge != null) {
+            turn.searchQuery = AiSearchVideoCards.beginQuery((account, aid, millis, current) -> {
+                Activity owner = ownerActivity();
+                return owner != null && FeedGestureToolsHook.openSearchSegment(owner, account, aid, millis, current);
+            });
+        }
         turn.videoFacts = authoredFacts;
         turn.entry = skillEntry;
         pending = turn;
@@ -1514,7 +1522,6 @@ final class AiTestChatDialog extends Dialog {
                     turn.checkStopped();
                     try {
                         turn.searchResults = AiSearchVideoCards.snapshot(active.searchResults());
-                        turn.searchBridge = active.searchBridge();
                     } catch (RuntimeException unavailable) {
                         turn.searchResults = Collections.emptyList();
                         turn.searchBridge = null;
@@ -1844,7 +1851,7 @@ final class AiTestChatDialog extends Dialog {
                 trimVisibleHistory();
             }
             if (!turn.manualSkill() && !turn.stopRequested) {
-                answer.videos = searchVideoCards.group(turn.searchResults, turn.searchBridge, turn.analytics);
+                answer.videos = searchVideoCards.group(turn.searchResults, turn.searchBridge, turn.analytics, turn.searchQuery);
             }
             state.setText(switch (history) {
                 case UNCONFIRMED -> artifact instanceof SkillResult.Video
@@ -3736,6 +3743,7 @@ final class AiTestChatDialog extends Dialog {
         boolean reading;
         List<DouyinSearch.Result> searchResults = Collections.emptyList();
         DouyinSearch searchBridge;
+        AiSearchVideoCards.Query searchQuery;
         TestChatMemory transcriptMemory;
         long transcriptEpoch;
         boolean transcriptUnavailable;

@@ -12,6 +12,74 @@ import org.junit.rules.TemporaryFolder;
 
 public class PlaybackBookmarkStoreTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test public void readingMarksPersistTheExactClipAndKeepNotesSeparateFromTheirSource() throws Exception {
+        File dir = temporary.newFolder();
+        var store = new PlaybackBookmarkStore(dir);
+        var chapter = store.addReading("11", "123", -1, -1, "章节要点 · 蓝调", "手动测光", "周末试试");
+        var clip = store.addReading("11", "123", 78540, 81012, "字幕片段", "等灯亮起\n再调快门", "");
+        var reopened = new PlaybackBookmarkStore(dir);
+        assertEquals(java.util.List.of(clip, chapter), reopened.readings("11"));
+        assertEquals("01:18.540 – 01:21.012", clip.position());
+        assertEquals("无时间码", chapter.position());
+        assertTrue(clip.clip());assertFalse(chapter.clip());
+        assertTrue(reopened.readings("22").isEmpty());
+        assertTrue(reopened.list("11","").isEmpty());
+        assertTrue(reopened.photos("11").isEmpty());
+        assertTrue(reopened.editReading("11",chapter.key(),"修改备注"));
+        assertTrue(reopened.removeReading("11",clip.key()));
+        var saved = store.readings("11").get(0);
+        assertEquals("修改备注",saved.note());
+        assertEquals("手动测光",saved.excerpt());
+        assertEquals(-1,saved.start());
+        assertFalse(reopened.removeReading("22",saved.key()));
+    }
+
+    @Test public void invalidReadingCannotOverwriteAnEarlierNoteOrCrossTheAccountDirectory() throws Exception {
+        File dir=temporary.newFolder();
+        var store=new PlaybackBookmarkStore(dir);
+        var valid=store.addReading("11","123",5000,-1,"章节详情","画面构图","笔记");
+        assertThrows(IOException.class,()->store.addReading("11","123",5000,5999,"字幕片段","无效",""));
+        assertThrows(IOException.class,()->store.addReading("11","123",-1,8000,"字幕片段","无效",""));
+        assertThrows(IOException.class,()->store.addReading("11","123",10,-1,"章节要点","字".repeat(4001),""));
+        assertThrows(IllegalArgumentException.class,()->store.readings("../11"));
+        assertEquals(java.util.List.of(valid),store.readings("11"));
+    }
+
+    @Test public void albumPagesKeepNotesAndNeverChangeVideoPositions() throws Exception {
+        File dir = temporary.newFolder();
+        var store = new PlaybackBookmarkStore(dir);
+        store.add("1","2",12000,"片段",31);
+        File file = new File(dir,"1.bookmarks");
+        byte[] original = Files.readAllBytes(file.toPath());
+        var page = new PhotoPageAccess.Page(2,5,"a".repeat(64));
+        var saved = store.addPhoto("1","2",page,"作者","环岛");
+        assertEquals("第 3 / 5 张",saved.label());
+        assertTrue(store.editPhoto("1",saved.key(),"路线"));
+        store.addPhoto("1","2",new PhotoPageAccess.Page(0,5,page.identity()),"作者","环岛");
+        assertEquals(saved.key(),store.addPhoto("1","2",page,"作者","环岛").key());
+        var reopened = new PlaybackBookmarkStore(dir);
+        assertTrue(reopened.photos("3").isEmpty());
+        assertEquals(2,reopened.photos("1").size());
+        var row = reopened.photos("1").get(0);
+        assertEquals(page,row.page());
+        assertEquals("路线",row.note());
+        assertTrue(reopened.removePhoto("1",saved.key()));
+        assertEquals(1,reopened.photos("1").size());
+        assertEquals(0,reopened.photos("1").get(0).page().index());
+        assertArrayEquals(original,Files.readAllBytes(file.toPath()));
+    }
+
+    @Test public void missingIdentityKeepsOnlyAPageHintAndInvalidPagesCannotReplaceIt() throws Exception {
+        File dir = temporary.newFolder();
+        var store = new PlaybackBookmarkStore(dir);
+        var hint = store.addPhoto("12","34",new PhotoPageAccess.Page(1,3,""),"","攻略");
+        assertThrows(IOException.class, () -> store.addPhoto("12","34",new PhotoPageAccess.Page(3,3,""),"",""));
+        assertThrows(IOException.class, () -> store.addPhoto("12","34",new PhotoPageAccess.Page(0,3,"raw-uri"),"",""));
+        assertEquals(java.util.List.of(hint),store.photos("12"));
+        assertThrows(IllegalArgumentException.class, () -> store.photos("../12"));
+        assertTrue(store.list("12","").isEmpty());
+    }
     /** Mirrors the shipped V1 reader, independent of the current storage implementation. */
     private static String oldReader(File file)throws IOException{
         try(var in=new DataInputStream(new FileInputStream(file))){

@@ -919,7 +919,8 @@ public final class LocalAnalyticsDialog implements AutoCloseable {
         value.setGravity(Gravity.CENTER);
         value.setSingleLine();
         value.setAutoSizeTextTypeUniformWithConfiguration(15, 29, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
-        cell.addView(value, new LinearLayout.LayoutParams(-1, dp(42)));
+        value.setMinHeight(dp(42));
+        cell.addView(value, matchWrap());
         TextView label = text(name, 13, MUTED, false);
         label.setGravity(Gravity.CENTER);
         label.setPadding(0, 0, 0, dp(8));
@@ -1861,7 +1862,7 @@ public final class LocalAnalyticsDialog implements AutoCloseable {
 
     private ReportSection section(LinearLayout parent, String key, String title) {
         ReportSection section = new ReportSection(title, key, "overview".equals(key) || "analysis".equals(key) || "story".equals(key));
-        decorateCard(section);
+        if (!"story".equals(key)) decorateCard(section);
         reportSections.put(key, section);
         if ("features".equals(key) && !currentSnapshot.portrait.evidence.interactions.startDate.isEmpty()) {
             section.header.setVisibility(View.GONE);
@@ -1870,7 +1871,6 @@ public final class LocalAnalyticsDialog implements AutoCloseable {
         }
         if ("story".equals(key) || ("overview".equals(key) && currentSnapshot.portrait.evidence.hasStories())) {
             section.header.setVisibility(View.GONE);
-            section.setPadding(0, 0, 0, 0);
             section.details.setPadding(0, 0, 0, 0);
         }
         parent.addView(section, cardParams());
@@ -1885,8 +1885,8 @@ public final class LocalAnalyticsDialog implements AutoCloseable {
     }
 
     private void decorateCard(LinearLayout card) {
-        card.setPadding(dp(14), dp(12), dp(14), dp(12));
         card.setBackground(rounded(Color.WHITE, 16));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
     }
 
     private LinearLayout.LayoutParams cardParams() {
@@ -2335,8 +2335,9 @@ public final class LocalAnalyticsDialog implements AutoCloseable {
                 float height = (bottom - top) * counts[hour] / max;
                 canvas.drawRoundRect(left + unit * hour + d(1), bottom - height,
                         left + unit * (hour + 1) - d(1), bottom, d(2), d(2), paint);
-                if (hour % 6 == 0 || hour == 23) label(canvas, String.valueOf(hour), left + unit * (hour + .5f),
+                if (hour % 6 == 0) label(canvas, String.valueOf(hour), left + unit * (hour + .5f),
                         getHeight() - d(7), Paint.Align.CENTER);
+                if (hour == 23) label(canvas, "23", right, getHeight() - d(7), Paint.Align.RIGHT);
             }
         }
     }

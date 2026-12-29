@@ -21,6 +21,9 @@ import android.widget.Toast;
 import com.douai.module.feature.AutomationImages;
 import com.douai.module.feature.VideoCoverLoader;
 import com.douai.module.feature.DouyinSearch;
+import com.douai.module.feature.FollowListSnapshot;
+import com.douai.module.feature.HostDouyinSearch;
+import com.douai.module.feature.NativeFollowLists;
 import com.douai.module.diagnostics.DouAiLog;
 import java.net.URI;
 import java.util.ArrayList;
@@ -28,6 +31,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -40,10 +44,27 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Ephemeral video results alongside a manual answer; pagination never calls a model or writes chat memory. */
 final class AiSearchVideoCards implements AutoCloseable {
+    @FunctionalInterface interface SegmentOpener {
+        boolean open(String account, String aid, long millis, BooleanSupplier current);
+    }
+    record Query(String account, BooleanSupplier current, SegmentOpener opener) {}
+
+    // Launching detail can dismiss the originating dialog. Only an explicit newer action supersedes the jump.
+    private static final AtomicLong navigation = new AtomicLong();
+    static Query beginQuery(SegmentOpener opener) {
+        navigation.incrementAndGet();
+        String account = NativeFollowLists.currentAccountUid();
+        long epoch = FollowListSnapshot.current().accountEpoch;
+        return new Query(account, () -> account.equals(NativeFollowLists.currentAccountUid())
+                && epoch == FollowListSnapshot.current().accountEpoch, opener);
+    }
+
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService pages, images;
@@ -78,12 +99,14 @@ final class AiSearchVideoCards implements AutoCloseable {
         for (DouyinSearch.Result result : results) {
             if (result == null) continue;
             List<DouyinSearch.Item> items = new ArrayList<>();
-            for (DouyinSearch.Item item : result.items) {
+            for (int index = 0; index < result.items.size(); index++) {
+                DouyinSearch.Item item = result.items.get(index);
                 if (item == null) continue;
                 List<String> covers = safeCovers(item);
                 String cover = covers.isEmpty() ? "" : covers.get(0);
                 items.add(new DouyinSearch.Item(bounded(item.awemeId, 80), bounded(item.title, 600),
-                        bounded(item.authorName, 100), share(item.shareUrl), "", cover, covers));
+                        bounded(item.authorName, 100), share(item.shareUrl), "", cover, covers,
+                        HostDouyinSearch.cardSegments(result, index)));
                 if (items.size() == 50) break;
             }
             copied.add(new DouyinSearch.Result(bounded(result.query, 200), items, result.nextOffset, result.hasMore,
@@ -97,8 +120,12 @@ final class AiSearchVideoCards implements AutoCloseable {
         return group(results,bridge,com.douai.module.analytics.LocalAnalytics.get(context).beginOperation(null,"ai"));
     }
     Group group(List<DouyinSearch.Result> results, DouyinSearch bridge, com.douai.module.analytics.LocalAnalytics.FlowOperation analytics) {
-        if (closed) return null;
-        Group group = new Group(snapshot(results), bridge, analytics);
+        return group(results, bridge, analytics, null);
+    }
+    Group group(List<DouyinSearch.Result> results, DouyinSearch bridge,
+                com.douai.module.analytics.LocalAnalytics.FlowOperation analytics, Query query) {
+        if (closed || query != null && !query.current.getAsBoolean()) return null;
+        Group group = new Group(snapshot(results), bridge, analytics, query);
         if (group.items.isEmpty()) return null;
         groups.add(group);
         return group;
@@ -106,15 +133,18 @@ final class AiSearchVideoCards implements AutoCloseable {
 
     void bind(LinearLayout container, Group group) {
         container.removeAllViews();
-        container.setVisibility(group == null || group.closed || group.items.isEmpty() ? View.GONE : View.VISIBLE);
-        if (group == null || group.closed) return;
+        if (group == null || !group.available() || group.items.isEmpty()) {
+            container.setVisibility(View.GONE);
+            return;
+        }
+        container.setVisibility(View.VISIBLE);
         flow(group.analytics,"dispatched");
-        for (int index = 0; index < Math.min(2, group.items.size()); index++) container.addView(card(group.items.get(index), group.analytics));
+        for (int index = 0; index < Math.min(2, group.items.size()); index++) container.addView(card(group.items.get(index), group));
         TextView more = text("更多视频", 14, 0xFF00776C);
         more.setTag("ai.chat.videos.more");
         more.setMinHeight(dp(44));
         more.setGravity(Gravity.CENTER_VERTICAL);
-        more.setOnClickListener(view -> { if(closed || group.closed)return; if(group.analytics!=null)group.analytics.click("more_click"); group.show(); });
+        more.setOnClickListener(view -> { if(!group.available())return; if(group.analytics!=null)group.analytics.click("more_click"); group.show(); });
         container.addView(more);
     }
 
@@ -122,8 +152,10 @@ final class AiSearchVideoCards implements AutoCloseable {
         private final List<DouyinSearch.Item> items = new ArrayList<>();
         private final com.douai.module.analytics.LocalAnalytics.FlowOperation analytics;
         private final List<Page> sources = new ArrayList<>();
-        private final Set<String> seen = new HashSet<>();
+        private final Map<String, Integer> positions = new LinkedHashMap<>();
+        private final Set<String> expanded = new HashSet<>();
         private final DouyinSearch bridge;
+        private final Query query;
         private Dialog dialog;
         private TextView footer;
         private BaseAdapter adapter;
@@ -132,8 +164,11 @@ final class AiSearchVideoCards implements AutoCloseable {
         private boolean loading;
         private volatile boolean closed;
         private volatile int generation;
-        Group(List<DouyinSearch.Result> results, DouyinSearch bridge, com.douai.module.analytics.LocalAnalytics.FlowOperation frozenAnalytics) {
+        private long lastJump;
+        Group(List<DouyinSearch.Result> results, DouyinSearch bridge,
+              com.douai.module.analytics.LocalAnalytics.FlowOperation frozenAnalytics, Query query) {
             this.bridge = bridge;
+            this.query = query;
             analytics = frozenAnalytics;
             // Group creation can restore cached results, so it is not generation evidence.
             for (DouyinSearch.Result result : results) {
@@ -141,11 +176,31 @@ final class AiSearchVideoCards implements AutoCloseable {
                 add(result.items);
             }
         }
+        private boolean available() {
+            if (closed || AiSearchVideoCards.this.closed) return false;
+            if (query == null || query.current.getAsBoolean()) return true;
+            close();
+            return false;
+        }
         int itemCount() { return items.size(); }
         private int add(List<DouyinSearch.Item> candidates) {
             int before = items.size();
             for (DouyinSearch.Item item : candidates) {
-                if (!item.awemeId.isEmpty() && seen.add(item.awemeId)) items.add(item);
+                if (item.awemeId.isEmpty()) continue;
+                Integer index = positions.putIfAbsent(item.awemeId, items.size());
+                if (index == null) items.add(item);
+                else if (!item.segments.isEmpty()) {
+                    // Two queries for one answer can match different sections of the same work.
+                    DouyinSearch.Item first = items.get(index);
+                    Map<Long, DouyinSearch.Segment> sections = new LinkedHashMap<>();
+                    for (var section : first.segments) sections.putIfAbsent(section.startMs(), section);
+                    for (var section : item.segments) {
+                        if (sections.size() >= DouyinSearch.Item.MAX_SEGMENTS) break;
+                        sections.putIfAbsent(section.startMs(), section);
+                    }
+                    items.set(index, new DouyinSearch.Item(first.awemeId, first.title, first.authorName, first.shareUrl,
+                            first.summary, first.coverUrl, first.coverUrls, new ArrayList<>(sections.values())));
+                }
             }
             return items.size() - before;
         }
@@ -170,19 +225,20 @@ final class AiSearchVideoCards implements AutoCloseable {
             footer = text("", 14, 0xFF69737A);
             footer.setGravity(Gravity.CENTER);
             footer.setMinHeight(dp(48));
-            footer.setOnClickListener(view -> { if(closed || AiSearchVideoCards.this.closed)return; if(analytics!=null)analytics.click("more_click"); loadMore(); });
+            footer.setOnClickListener(view -> { if(!available())return; if(analytics!=null)analytics.click("more_click"); loadMore(); });
             list.addFooterView(footer);
             adapter = new BaseAdapter() {
                 @Override public int getCount() { return items.size(); }
                 @Override public Object getItem(int position) { return items.get(position); }
                 @Override public long getItemId(int position) { return position; }
-                @Override public View getView(int position, View recycled, ViewGroup parent) { return card(items.get(position), analytics); }
+                @Override public View getView(int position, View recycled, ViewGroup parent) { return card(items.get(position), Group.this); }
             };
             list.setAdapter(adapter);
             list.setOnScrollListener(new AbsListView.OnScrollListener() {
                 private boolean canRequest;
                 @Override public void onScrollStateChanged(AbsListView view, int state) {
                     if (state == SCROLL_STATE_TOUCH_SCROLL) canRequest = true;
+                    if (state == SCROLL_STATE_IDLE) canRequest = false;
                 }
                 @Override public void onScroll(AbsListView view, int first, int visible, int total) {
                     if (canRequest && !loading && visible > 0 && first + visible >= total) {
@@ -202,7 +258,7 @@ final class AiSearchVideoCards implements AutoCloseable {
         }
         void loadMore() {
             Page page = next();
-            if (closed || AiSearchVideoCards.this.closed || loading || page == null) return;
+            if (!available() || loading || page == null) return;
             loading = true;
             updateFooter("正在加载…");
             int ticket = ++generation;
@@ -215,11 +271,14 @@ final class AiSearchVideoCards implements AutoCloseable {
                     Exception error = null;
                     DouyinSearch.Request request = null;
                     try {
-                        if (Thread.currentThread().isInterrupted() || closed || ownerEpoch != epoch) throw new CancellationException();
+                        checkPage(ticket, ownerEpoch);
                         request = bridge.preparePage(page.query, 5, offset, searchId);
                         operation.set(request);
-                        if (Thread.currentThread().isInterrupted() || closed || ticket != generation || ownerEpoch != epoch) throw new CancellationException();
-                        loaded = request.run(System.nanoTime() + TimeUnit.SECONDS.toNanos(15));
+                        checkPage(ticket, ownerEpoch);
+                        DouyinSearch.Result response = request.run(System.nanoTime() + TimeUnit.SECONDS.toNanos(15));
+                        if (response != null && page.query.equals(response.query)) {
+                            loaded = snapshot(Collections.singletonList(response)).get(0);
+                        }
                     } catch (Exception failure) { error = failure; }
                     finally {
                         if (request != null) try { request.cancel(); } catch (RuntimeException ignored) { }
@@ -228,24 +287,23 @@ final class AiSearchVideoCards implements AutoCloseable {
                     DouyinSearch.Result result = loaded;
                     Exception failure = error;
                     main.post(() -> {
-                        if (closed || AiSearchVideoCards.this.closed || ticket != generation || ownerEpoch != epoch) return;
+                        if (ticket != generation || ownerEpoch != epoch || !available()) return;
                         loading = false; pending = null;
                         if (failure != null || result == null) { updateFooter("加载失败，点此重试"); return; }
-                        DouyinSearch.Result safe = snapshot(Collections.singletonList(result)).get(0);
-                        if (!page.query.equals(safe.query)) {
-                            updateFooter("加载失败，点此重试");
-                            return;
-                        }
-                        int added = add(safe.items);
+                        int added = add(result.items);
                         page.emptyPages = added == 0 ? page.emptyPages + 1 : 0;
-                        page.more = safe.hasMore && safe.nextOffset > offset && !safe.searchId.isEmpty() && page.emptyPages < 2;
-                        page.offset = safe.nextOffset;
-                        page.searchId = safe.searchId;
+                        page.more = result.hasMore && result.nextOffset > offset && !result.searchId.isEmpty() && page.emptyPages < 2;
+                        page.offset = result.nextOffset;
+                        page.searchId = result.searchId;
                         if (adapter != null) adapter.notifyDataSetChanged();
                         updateFooter(null);
                     });
                 });
             } catch (RuntimeException busy) { loading = false; updateFooter("加载失败，点此重试"); }
+        }
+        private void checkPage(int ticket, int ownerEpoch) {
+            if (Thread.currentThread().isInterrupted() || closed || ticket != generation || ownerEpoch != epoch
+                    || query != null && !query.current.getAsBoolean()) throw new CancellationException();
         }
         private void updateFooter(String value) {
             if (footer == null) return;
@@ -262,9 +320,11 @@ final class AiSearchVideoCards implements AutoCloseable {
         }
         @Override public void close() {
             if (closed) return;
+            // Removing this answer invalidates its jump. Dismissing chat to enter detail does not.
+            if (!AiSearchVideoCards.this.closed && lastJump != 0) navigation.compareAndSet(lastJump, lastJump + 1);
             closed = true; cancel();
             if (dialog != null) dialog.dismiss();
-            items.clear(); sources.clear(); seen.clear();
+            items.clear(); sources.clear(); positions.clear(); expanded.clear();
             groups.remove(this);
         }
     }
@@ -281,7 +341,7 @@ final class AiSearchVideoCards implements AutoCloseable {
         }
     }
 
-    private View card(DouyinSearch.Item item, com.douai.module.analytics.LocalAnalytics.FlowOperation analytics) {
+    private View card(DouyinSearch.Item item, Group group) {
         LinearLayout row = new LinearLayout(context);
         row.setTag("ai.chat.video.card");
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -306,11 +366,80 @@ final class AiSearchVideoCards implements AutoCloseable {
         params.setMarginStart(dp(10));
         row.addView(detail, params);
         if (numericId(item.awemeId) || !share(item.shareUrl).isEmpty()) {
-            row.setOnClickListener(view -> { if(closed)return; open(item,analytics==null?null:analytics.click("video_click")); });
+            row.setOnClickListener(view -> {
+                if (!group.available()) return;
+                navigation.incrementAndGet();
+                open(item, group.analytics == null ? null : group.analytics.click("video_click"));
+            });
             row.setFocusable(true);
             row.setContentDescription((item.title.isEmpty() ? "视频" : item.title) + "，点击播放");
         }
-        return row;
+        if (group.query == null || group.query.account.isEmpty() || item.segments.isEmpty()
+                || !item.awemeId.matches("[1-9][0-9]{0,23}")) return row;
+        return segmentCard(row, item, group);
+    }
+
+    private View segmentCard(View header, DouyinSearch.Item item, Group group) {
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.addView(header);
+        TextView toggle = text("", 14, 0xFF00776C);
+        toggle.setTag("ai.chat.segments.toggle");
+        toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setMinHeight(dp(44));
+        card.addView(toggle);
+        LinearLayout rows = new LinearLayout(context);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        card.addView(rows);
+        Runnable render = () -> {
+            boolean expanded = group.expanded.contains(item.awemeId);
+            toggle.setText(expanded ? "收起匹配片段" : "展开 " + item.segments.size() + " 个匹配片段");
+            rows.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            if (!expanded || rows.getChildCount() != 0) return;
+            for (DouyinSearch.Segment section : item.segments) {
+                LinearLayout line = new LinearLayout(context);
+                line.setGravity(Gravity.CENTER_VERTICAL);
+                long seconds = section.startMs() / 1000;
+                String time = String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
+                TextView jump = text(time, 14, 0xFF00776C);
+                jump.setContentDescription("定位到 " + time);
+                jump.setTag("ai.chat.segment." + section.startMs());
+                jump.setMinHeight(dp(48));
+                jump.setMinWidth(dp(58));
+                jump.setPadding(0, 0, dp(8), 0);
+                jump.setGravity(Gravity.CENTER_VERTICAL);
+                jump.setOnClickListener(view -> openSegment(group, item, section));
+                line.addView(jump);
+                String label = section.title();
+                if (!section.excerpt().isEmpty()) label += (label.isEmpty() ? "" : "\n") + section.excerpt();
+                TextView description = text(label, 13, 0xFF1F272D);
+                description.setPadding(0, dp(6), 0, dp(6));
+                line.addView(description, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                rows.addView(line);
+            }
+        };
+        toggle.setOnClickListener(view -> {
+            if (!group.available()) return;
+            if (rows.getVisibility() == View.VISIBLE) group.expanded.remove(item.awemeId);
+            else group.expanded.add(item.awemeId);
+            render.run();
+        });
+        render.run();
+        return card;
+    }
+
+    private void openSegment(Group group, DouyinSearch.Item item, DouyinSearch.Segment section) {
+        if (!group.available()) return;
+        long ticket = navigation.incrementAndGet();
+        group.lastJump = ticket;
+        BooleanSupplier accountCurrent = group.query.current;
+        BooleanSupplier current = () -> navigation.get() == ticket && accountCurrent.getAsBoolean();
+        var click = group.analytics == null ? null : group.analytics.click("video_click");
+        if (group.query.opener.open(group.query.account, item.awemeId, section.startMs(), current)) {
+            if (click != null) click.dispatched();
+        } else {
+            Toast.makeText(context, "暂时无法定位片段，可点标题打开作品", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private static void flow(com.douai.module.analytics.LocalAnalytics.FlowOperation operation,String stage) { if(operation!=null)operation.stage(stage); }

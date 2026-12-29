@@ -125,6 +125,8 @@ public class InteractionViewsTest {
                 View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
         root.layout(0,0,260,root.getMeasuredHeight());
         assertTrue(view("cell.0.0").getHeight()>=48);
+        assertTrue(view("cell.0.0").getPaddingLeft() >= 8);
+        assertTrue(view("cell.0.0").getPaddingRight() >= 8);
         assertTrue(text("cell.0.0").contains("1/3 段"));
         assertTrue(view("cell.0.0").getContentDescription().toString().contains("摄影"));
         assertTrue(view("tab.2").isSelected());

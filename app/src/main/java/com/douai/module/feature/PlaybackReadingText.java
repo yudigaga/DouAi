@@ -12,9 +12,10 @@ final class PlaybackReadingText {
     static final int MAX_LINES = 5000;
     private static final Pattern TIME = Pattern.compile("(?:(\\d{2,6}):)?(\\d{2}):(\\d{2})\\.(\\d{3})");
     static final class Line {
-        final long millis;
+        final long millis, endMs;
         final String text;
-        Line(long millis, String text) { this.millis = millis; this.text = text; }
+        Line(long millis, String text) { this(millis, -1, text); }
+        Line(long millis, long endMs, String text) { this.millis = millis; this.endMs = endMs; this.text = text; }
     }
     private PlaybackReadingText() { }
     static List<Line> webvtt(String body) {
@@ -29,11 +30,12 @@ final class PlaybackReadingText {
                     || lines[0].equals("STYLE") || lines[0].equals("REGION")) continue;
             int at = lines[0].contains("-->") ? 0 : 1;
             if (at >= lines.length) continue;
-            String[] range = lines[at].trim().split("[ \\t]+-->[ \\t]+", 2);
+            String[] range = lines[at].trim().split("[ \\t]+-->[ \\t]*", 2);
             if (range.length != 2) continue;
             long begin = timestamp(range[0]);
             long end = timestamp(range[1].split("[ \\t]+", 2)[0]);
-            if (begin < 0 || end <= begin) begin = -1;
+            // A missing end still permits seeking to the start. A contradictory range is unusable.
+            if (begin < 0 || end >= 0 && end <= begin) { begin = -1; end = -1; }
             StringBuilder text = new StringBuilder();
             for (int i = at + 1; i < lines.length; i++) {
                 if (text.length() > 0) text.append('\n');
@@ -45,7 +47,7 @@ final class PlaybackReadingText {
             if (plain.length() > 4000) plain = plain.substring(0, 4000) + " [原句截断]";
             if (!plain.isEmpty()) {
                 if (result.size() >= MAX_LINES) throw new IllegalArgumentException("字幕超过 5000 句");
-                result.add(new Line(begin, plain));
+                result.add(new Line(begin, end, plain));
             }
         }
         return Collections.unmodifiableList(result);

@@ -15,6 +15,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +61,141 @@ public final class AnalyticsImShareHookTest {
         hook.result(callback, new Message(session, 21, 1), false, true);
         hook.result(callback, new Message(session, 22, 1), false, true);
         assertCounts("manual", 1, 1);
+    }
+
+    public static final class User {
+        String uid;
+        User(String uid) { this.uid = uid; }
+        public String getUidS() { return uid; }
+        public static String conversation(String uid) { return "chat-" + uid; }
+    }
+
+    static final class Reminders implements AutoCloseable {
+        private final java.lang.reflect.Field active = HostTargets.field(NativeFollowLists.class, "active");
+        private final Object previous = active.get(null);
+        String account = "42";
+        LocalDate day = LocalDate.of(2026, 12, 29);
+        private final NativeFollowLists service = new NativeFollowLists(() -> new NativeFollowLists.Account(account, "sec"),
+                (kind, query) -> { throw new IllegalStateException(); }, null);
+        final ShareReminder reminder = new ShareReminder(User.class, User.class.getMethod("conversation", String.class), () -> day);
+
+        Reminders() throws Exception {
+            active.set(null, service);
+            reminder.setEnabled(true);
+        }
+
+        @Override public void close() throws Exception {
+            reminder.setEnabled(false);
+            service.close();
+            active.set(null, previous);
+        }
+    }
+
+    private Session sendTo(Reminders fixture, List<Object> contacts) throws Exception {
+        hook = new AnalyticsImShareHook(store, ShareContent.class, Message.class.getMethod("session", Message.class), fixture.reminder);
+        Session current = new Session(pkg, contacts);
+        hook.confirm(widget, contacts);
+        hook.begin(pkg, current, new Send(widget, contacts));
+        return current;
+    }
+
+    @Test public void remindersWorkWithAnalyticsOffAndMarkOnlyAcceptedManualWorkPerUser() throws Exception {
+        store.setEnabled(false);
+        try (Reminders test = new Reminders()) {
+            User first = new User("51"), second = new User("52");
+            Session current = sendTo(test, List.of(first, second, group));
+            Ordinary callback = new Ordinary(pkg, first);
+            Message text = new Message(current, 1, 1);
+            text.contentObj = new Object();
+            hook.result(callback, text, false, true);
+            assertFalse(test.reminder.sentToday("101", first));
+            Message accepted = new Message(current, 2, 1);
+            accepted.conversationId = User.conversation("51");
+            hook.result(callback, accepted, false, true);
+            Message failed = new Message(current, 3, 1);
+            failed.conversationId = User.conversation("52");
+            hook.result(new Mixed(current, second), failed, true, false);
+            hook.result(new Ordinary(pkg, group), new Message(current, 4, 2), false, true);
+            assertTrue(test.reminder.sentToday("101", new User("51")));
+            assertFalse(test.reminder.sentToday("202", first));
+            assertFalse(test.reminder.sentToday("101", second));
+            assertFalse(test.reminder.sentToday("101", group));
+            assertTrue(rows().isEmpty());
+            assertFalse(store.isEnabled());
+        }
+    }
+
+    @Test public void reminderChecksSenderRecipientResponseAndTheManualSelection() throws Exception {
+        store.setEnabled(false);
+        try (Reminders test = new Reminders()) {
+            User user = new User("51");
+            for (String change : List.of("sender", "recipient", "group", "selfOnly", "reused", "direct", "otherWork")) {
+                user.uid = "51";
+                Session current = sendTo(test, List.of(user));
+                if (change.equals("direct")) {
+                    current = new Session(pkg, List.of(user));
+                    hook.begin(pkg, current, null);
+                }
+                Message result = new Message(current, 7, change.equals("group") ? 2 : 1);
+                result.conversationId = User.conversation(change.equals("recipient") ? "52" : "51");
+                if (change.equals("sender")) result.sender = 99L;
+                if (change.equals("selfOnly")) result.localExt = Map.of("s:send_response_extra_code", "4");
+                if (change.equals("otherWork")) result.contentObj = new ShareContent("202");
+                if (change.equals("reused")) {
+                    user.uid = "52";
+                    result.conversationId = User.conversation("52");
+                }
+                hook.result(new Ordinary(pkg, user), result, false, true);
+                assertFalse(change, test.reminder.sentToday("101", new User("51")));
+                assertFalse(change, test.reminder.sentToday("101", new User("52")));
+            }
+        }
+    }
+
+    @Test public void dayAccountAndOffOnInvalidateBothReceiptsAndOutstandingRequests() throws Exception {
+        try (Reminders test = new Reminders()) {
+            User first = new User("51"), second = new User("52");
+            for (String boundary : List.of("day", "account", "disable")) {
+                Session current = sendTo(test, List.of(first, second));
+                Message result = new Message(current, 400, 1);
+                result.conversationId = User.conversation("51");
+                hook.result(new Mixed(current, first), result, true, true);
+                assertTrue(test.reminder.sentToday("101", first));
+                switch (boundary) {
+                    case "day" -> test.day = test.day.plusDays(1);
+                    case "account" -> {
+                        test.account = "43";
+                        assertFalse(test.reminder.sentToday("101", first));
+                        test.account = "42";
+                    }
+                    case "disable" -> {
+                        test.reminder.setEnabled(false);
+                        test.reminder.setEnabled(true);
+                    }
+                }
+                Message late = new Message(current, 401, 1);
+                late.conversationId = User.conversation("52");
+                hook.result(new Mixed(current, second), late, true, true);
+                assertFalse(test.reminder.sentToday("101", first));
+                assertFalse(test.reminder.sentToday("101", second));
+            }
+        }
+    }
+
+    @Test public void reminderAndAnalyticsFinishIndependentlyForTheSameReceipt() throws Exception {
+        try (Reminders test = new Reminders()) {
+            User user = new User("51");
+            Session current = sendTo(test, List.of(user));
+            Message accepted = new Message(current, 428, 1);
+            accepted.conversationId = User.conversation("51");
+            hook.result(new Ordinary(pkg, user), accepted, false, true);
+            assertTrue(test.reminder.sentToday("101", user));
+            assertCounts("manual", 1, 1);
+            Session retry = sendTo(test, List.of(user));
+            hook.result(new Ordinary(pkg, user), new Message(retry, 429, 1), false, false);
+            assertTrue(test.reminder.sentToday("101", user));
+            assertCounts("manual", 1, 1);
+        }
     }
 
     @Test public void multipleTargetsAndAppendedTextUseOneSessionAndOnlyActualWorkReceipts() throws Exception {
@@ -269,6 +405,7 @@ public final class AnalyticsImShareHookTest {
         ShareContent(String aid) { itemId = aid; }
     }
     public static final class Message {
+        long sender = 42L;
         String conversationId;
         String uuid = UUID.randomUUID().toString();
         final long msgId;

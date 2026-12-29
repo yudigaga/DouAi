@@ -19,7 +19,7 @@ public final class GestureQuickModelDialog {
 
     private enum Target {
         GLOBAL("全局默认", null),
-        REPLY("自动回复（私聊、群聊、评论回复）", AiModelSettings.REPLY_MODEL_ID),
+        REPLY("自动回复（私聊、群聊、评论回复、弹幕回复）", AiModelSettings.REPLY_MODEL_ID),
         COMMENT("自动评论", AiModelSettings.COMMENT_MODEL_ID),
         ANALYSIS("本地数据分析", AnalyticsAiSettings.MODEL_ID);
 

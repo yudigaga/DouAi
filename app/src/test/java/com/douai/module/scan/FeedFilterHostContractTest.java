@@ -9,6 +9,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstructio
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
 import com.android.tools.smali.dexlib2.iface.reference.StringReference;
+import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue;
 
 import org.junit.Assume;
 import org.junit.Test;
@@ -25,6 +26,41 @@ import static org.junit.Assert.assertTrue;
 /** Keeps new feed-card classification assumptions tied to the selected original host APK. */
 public final class FeedFilterHostContractTest {
     private static final String AWEME = "Lcom/ss/android/ugc/aweme/feed/model/Aweme;";
+
+    @Test public void likesGraceReadsPublicationSecondsFromTheOriginalWork() throws Exception {
+        String path = System.getenv("DOUAI_TEST_APK");
+        Assume.assumeNotNull(path);
+        HostAdaptation.Profile profile = HostApkTestProfile.profile(new File(path));
+        Assume.assumeTrue(HostAdaptation.is413Or417(profile));
+        String dexName = profile == HostAdaptation.PROFILE_417 ? "classes24.dex" : "classes19.dex";
+        try (ZipFile zip = new ZipFile(path);
+             var input = new BufferedInputStream(zip.getInputStream(zip.getEntry(dexName)))) {
+            for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
+                if (!AWEME.equals(type.getType())) continue;
+                boolean published = false;
+                for (var field : type.getFields()) {
+                    if (!field.getName().equals("createTime") || !field.getType().equals("J")) continue;
+                    for (var annotation : field.getAnnotations()) {
+                        if (!annotation.getType().equals("Lcom/google/gson/annotations/SerializedName;")) continue;
+                        for (var element : annotation.getElements()) {
+                            if (element.getName().equals("value") && element.getValue() instanceof StringEncodedValue key
+                                    && key.getValue().equals("create_time")) published = true;
+                        }
+                    }
+                }
+                assertTrue("Missing Aweme.createTime:J bound to create_time", published);
+                Method millis = method(type, "getCreatedTimeInMillSec");
+                assertTrue("J".equals(millis.getReturnType()));
+                assertTrue(fieldNames(millis).contains("createTime"));
+                assertTrue(literals(millis).contains(1000L));
+                for (Instruction instruction : millis.getImplementation().getInstructions()) {
+                    if (instruction.getOpcode() == com.android.tools.smali.dexlib2.Opcode.MUL_LONG_2ADDR) return;
+                }
+                throw new AssertionError("Expected conversion from seconds to milliseconds");
+            }
+        }
+        throw new AssertionError("Missing Aweme model");
+    }
 
     @Test public void productShoppingHotspotAndLifeSpuPredicatesMatchTheOriginalHost() throws Exception {
         String configured = System.getenv("DOUAI_TEST_APK");

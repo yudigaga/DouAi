@@ -55,6 +55,7 @@ public final class HostDouyinSearchContractTest {
     private static final String USER = "Lcom/ss/android/ugc/aweme/profile/model/User;";
     private static final String SHARE = "Lcom/ss/android/ugc/aweme/base/share/ShareInfo;";
     private static final String SUMMARY = "Lcom/ss/android/ugc/aweme/feed/model/search/VideoAbstract;";
+    private static final String SECTION = "Lcom/ss/android/ugc/aweme/feed/model/search/VideoAbstractSections;";
     private static final String BASE_RESPONSE = "Lcom/ss/android/ugc/aweme/base/api/BaseResponse;";
     private static final String LOG_PB = "Lcom/ss/android/ugc/aweme/feed/model/LogPbBean;";
     private static final String RX_ASYNC = "Lcom/bytedance/retrofit2/rxjava2/adapter/CallEnqueueObservable$CallCallback;";
@@ -90,6 +91,7 @@ public final class HostDouyinSearchContractTest {
         Set<String> required = new HashSet<>(Arrays.asList(REQUEST, BASE_REQUEST, API, response,
                 OBSERVABLE, OBSERVER, DISPOSABLE, AWEME, USER, SHARE, SUMMARY, BASE_RESPONSE, RX_ASYNC, RX_SYNC,
                 UI_MODEL, responseBase, LOG_PB, tokenBase, token, assembler, assemblerOptions, apiFactory, apiHolder, operation));
+        if (HostAdaptation.is413Or417(profile)) required.add(SECTION);
         try (ZipFile archive = new ZipFile(apk)) {
             for (ZipEntry entry : HostApkTestProfile.dexEntries(archive)) {
                 if (required.isEmpty()) break;
@@ -196,6 +198,24 @@ public final class HostDouyinSearchContractTest {
         instanceField(SHARE, "shareUrl", STRING);
         instanceField(AWEME, "videoAbstract", SUMMARY);
         assertTrue(readsField(callable(SUMMARY, "LIZ", STRING, false), SUMMARY, "d", STRING));
+    }
+
+    @Test public void manualVideoSectionsUseTheReviewedTimeAndTextFields() {
+        Assume.assumeTrue(HostAdaptation.is413Or417(profile));
+        callable(AWEME, "getAd", "Z", false);
+        serialized(AWEME, "awemeType", "I", "aweme_type");
+        serialized(AWEME, "duration", "Ljava/lang/Integer;", "duration");
+        serialized(SUMMARY, "f", LIST, "sections");
+        serialized(SECTION, "b", STRING, "title");
+        serialized(SECTION, "d", STRING, "content_text");
+        serialized(SECTION, "f", "J", "jump_time");
+        serialized(SECTION, "g", "J", "end_time");
+    }
+
+    private static void serialized(String owner, String name, String type, String wireName) {
+        instanceField(owner, name, type);
+        assertEquals(wireName, annotationString(field(owner, name, type).getAnnotations(),
+                "Lcom/google/gson/annotations/SerializedName;", "value"));
     }
 
     @Test public void hostObserverSubscriptionAndBothDisposableAdaptersCancelTheActualCall() {

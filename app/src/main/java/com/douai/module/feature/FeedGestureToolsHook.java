@@ -62,20 +62,21 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     public static final String[] ACTION_IDS = { "none", "menu", "copy_text", "save_media",
             "open_comments", "toggle_components", "speed", "view_finder", "seek_back_10", "seek_forward_10",
             "bookmark_add", "reading_search", "comment_search", "bookmark_list", "like", "loop_a", "loop_b", "loop_cancel", "resume_settings", "stop_budget", "author_speed", "author_speed_rules",
-            "comment_bookmarks", "subtitle_export", "subtitle_ask", "filter_author_temp", "filter_music_temp", "temporary_feed_rules" };
+            "comment_bookmarks", "subtitle_export", "subtitle_ask", "filter_author_temp", "filter_music_temp", "temporary_feed_rules",
+            "previous_feed", "mix_list", "saved_places" };
     public static final String[] ACTION_LABELS = { "无", "快捷菜单", "复制文案", "保存媒体",
             "打开评论", "隐藏/显示组件", "倍速", "视图查找", "后退 10 秒", "快进 10 秒",
             "记下这一刻", "搜章节和字幕", "查找评论", "我的书签", "点赞", "设置循环 A", "设置循环 B", "取消 A-B", "断点续播", "观看暂停", "设置作者倍速", "作者倍速规则",
-            "评论收藏", "导出字幕", "用字幕提问", "临时过滤作者", "临时过滤配乐", "临时过滤规则" };
+            "评论收藏", "导出字幕", "用字幕提问", "临时过滤作者", "临时过滤配乐", "临时过滤规则", "上一条", "在看的合集", "想去清单" };
     private static final String[] QUICK_MENU_ACTIONS = { "copy_text", "save_media", "open_comments",
             "toggle_components", "speed", "view_finder", "select_model", "module_settings", "quick_features",
             "bookmark_add", "bookmark_list", "reading_search", "comment_search", "loop_a", "loop_b", "loop_cancel",
             "resume_settings", "stop_budget", "comment_bookmarks", "subtitle_export", "subtitle_ask",
-            "filter_author_temp", "filter_music_temp", "temporary_feed_rules", "author_speed", "author_speed_rules" };
+            "filter_author_temp", "filter_music_temp", "temporary_feed_rules", "author_speed", "author_speed_rules", "mix_list", "saved_places" };
     private static final String[] QUICK_MENU_LABELS = { "复制文案", "保存媒体", "打开评论",
             "隐藏/显示组件", "倍速", "视图查找", "切换模型", "模块设置", "功能快捷", "记下这一刻", "我的书签", "搜章节和字幕", "查找评论",
             "设置循环 A", "设置循环 B", "取消 A-B", "断点续播", "观看暂停", "评论收藏", "导出字幕", "用字幕提问",
-            "临时过滤作者", "临时过滤配乐", "临时过滤规则", "设置作者倍速", "作者倍速规则" };
+            "临时过滤作者", "临时过滤配乐", "临时过滤规则", "设置作者倍速", "作者倍速规则", "在看的合集", "想去清单" };
     public static final String[] REGION_IDS = { "top_left", "top_center", "top_right",
             "middle_left", "middle_center", "middle_right", "bottom_left", "bottom_center", "bottom_right" };
     public static final String[] REGION_LABELS = { "左上", "上中", "右上", "左中", "中央", "右中",
@@ -106,6 +107,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     public void setPlaybackStopListener(Runnable listener){playbackStopListener=listener==null?()->{}:listener;}
     private final PlaybackBookmarks.Navigator bookmarkNavigation = this::openBookmark;
     private final BookmarkJump bookmarkJump = new BookmarkJump();
+    private DetailJump detailJump;
     private long jumpToken, jumpAccountEpoch;
     private String jumpAccount, jumpAid;
     private WeakReference<Activity> jumpOrigin = new WeakReference<>(null), jumpDetail = new WeakReference<>(null);
@@ -130,6 +132,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private Field finderDiscardCurrentEvent;
     private final ThreadLocal<Boolean> replayingFinderTouch = new ThreadLocal<>();
     private volatile LocalOptions options;
+    private volatile RecentFeed recentFeed;
     private volatile Consumer<Activity> moduleSettingsLauncher;
     private volatile java.util.function.BiConsumer<Activity, String> manualLike;
     private final SidebarPausedPlayback sidebarPause = new SidebarPausedPlayback();
@@ -148,6 +151,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private volatile boolean closed;
     private WeakReference<Object> selectedHolder = new WeakReference<>(null);
     private long commentSelectionEpoch;
+    private long commentSeekSequence;
     private String lastSelectedAid;
     private WeakReference<Activity> lastSelectedOwner = new WeakReference<>(null);
     private WeakReference<Object> pausedHolder = new WeakReference<>(null);
@@ -322,7 +326,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
     private boolean needsPlaybackGuard() {
         return expansion != null && (!HostAdaptation.is413Or417()
-                || expansion.loop.configured());
+                || expansion.loop.configured() || expansion.mixes.tracking());
     }
     private void installPlaybackExpansion(XposedInterface framework,HostScanReport report,ClassLoader loader) {
         if(positions==null)return;
@@ -339,7 +343,14 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 public Activity owner(){return activeOwner(activeRoot());}
                 public void stopped(){playbackStopListener.run();}
                 public String mode(){return resumeMode();}
+                public MixEpisode mixEpisode(String aid) {
+                    if (!HostAdaptation.is413Or417()) return null;
+                    return MixEpisode.from(HostTargets.invoke(selectedHolder.get(), "getAweme"), aid);
+                }
                 public boolean pendingBookmark(Activity owner,String account,String aid){
+                    if (detailJump != null && detailJump.photo == null && isDetail(owner)
+                            && aid.equals(detailJump.aid) && detailJump.current(account, FollowListSnapshot.current().accountEpoch))
+                        return true;
                     return jumpToken!=0 && (isDetail(owner)||owner==jumpDetail.get())
                             && aid.equals(jumpAid) && jumpAccountEpoch==FollowListSnapshot.current().accountEpoch
                             && bookmarkJump.pending(jumpToken,account,android.os.SystemClock.elapsedRealtime());
@@ -364,9 +375,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 long token=expansionEpoch;String id=(String)chain.getArg(0);Object dispatcher=chain.getThisObject();Object result=chain.proceed();
                 PlaybackExpansionRuntime installed = expansion;
                 if (needsExplicitSeek && "off".equals(resumeMode())
-                        && (installed == null || !installed.loop.configured())) return result;
+                        && (installed == null || !installed.loop.configured() && !installed.mixes.tracking())) return result;
                 onMain(()->{if(expansion==null||closed||token!=expansionEpoch)return;
-                    if(needsExplicitSeek&&"off".equals(resumeMode())&&!expansion.loop.configured())return;
+                    if(needsExplicitSeek&&"off".equals(resumeMode())&&!expansion.loop.configured()&&!expansion.mixes.tracking())return;
                     try{Object panel=panel(selectedHolder.get());
                         if(id!=null&&id.equals(lastSelectedAid)&&HostTargets.read(HostTargets.read(panel,"V"),"m")==dispatcher)expansion.progress();
                     }catch(Exception ignored){}
@@ -395,6 +406,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
 
     public static boolean supportsFeedAction(HostAdaptation.Profile profile, String action) {
         switch (action) {
+            case "mix_list": case "saved_places": return HostAdaptation.is413Or417(profile);
+            case "recent_feed": case "previous_feed":
             case "bookmark_add": case "bookmark_list":
                 return PlaybackBookmarks.supports(profile);
             case "reading_search": case "subtitle_export": case "subtitle_ask":
@@ -430,9 +443,12 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         try {
             group.add(framework,target,chain->{
                 if(!internalPositionSeek.get()){Object player=chain.getThisObject();Object value=chain.getArg(0);long token=expansionEpoch;String uid=PlaybackBookmarks.account();
-                    onMain(()->{PlaybackPositionAccess.Snapshot s=playbackSnapshot(selectedHolder.get(),activeRoot());
+                    onMain(()->{commentSeekSequence++;
+                        PlaybackPositionAccess.Snapshot s=playbackSnapshot(selectedHolder.get(),activeRoot());
+                        if (detailJump != null && detailJump.photo == null && s != null && s.player == player
+                                && detailJump.aid.equals(s.aid)) cancelJump();
                         if(expansion!=null&&token==expansionEpoch&&java.util.Objects.equals(uid,PlaybackBookmarks.account())&&s!=null&&s.player==player&&value instanceof Number)
-                            expansion.explicit(s.aid,(long)(((Number)value).doubleValue()*s.duration/100));
+                            expansion.explicit(s.aid,PlaybackPositionAccess.fromPercent(((Number)value).floatValue(),s.duration));
                     });}
                 return chain.proceed();
             });
@@ -667,6 +683,16 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 toast(owner, "当前抖音版本暂不支持此动作");
                 return;
             }
+            if ("mix_list".equals(action)) {
+                showMixList(owner);
+                return;
+            }
+            if ("saved_places".equals(action)) { SavedPlaces.show(owner); return; }
+            if ("recent_feed".equals(action)) {
+                if (recentFeed != null) recentFeed.show(owner);
+                else toast(owner, "当前推荐列表尚未就绪");
+                return;
+            }
             if ("bookmark_list".equals(action)) { PlaybackBookmarks.show(owner); return; }
             if ("comment_bookmarks".equals(action)) { CommentBookmarks.show(owner); return; }
             if ("temporary_feed_rules".equals(action)) { TemporaryFeedRules.show(owner); return; }
@@ -686,10 +712,17 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
 
     public void configurationReplaced(){onMain(()->{cancelJump();if(expansion!=null)expansion.configurationReplaced();PlaybackReadingDialog.dismiss();playbackStopListener.run();});}
 
+    public void setRecentFeedSource(LocalAnalyticsHook source) {
+        if (closed || !supportsFeedAction(HostAdaptation.currentProfile(), "recent_feed")) return;
+        recentFeed = source.recentFeed;
+        if (recentFeed != null) recentFeed.setEnabled(options != null && options.enabled(LocalOptions.RECENT_FEED));
+    }
+
     public void setOptions(LocalOptions options) {
         if (closed) return;
         boolean reconcileAuthorSpeed=authorSpeedEnabled() || (options!=null && options.enabled("author_speed_enabled"));
         this.options = options;
+        if (recentFeed != null) recentFeed.setEnabled(options != null && options.enabled(LocalOptions.RECENT_FEED));
         if(expansion!=null)onMain(expansion::optionsChanged);
         safeLog("Feed gesture configuration changed: " + configuredRegions());
         onMain(() -> {
@@ -789,6 +822,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     private String assignedAction(LocalOptions current,String prefix,int region) {
         String action=regionAction(current,prefix,region);
         if (!supportsGestureAction(HostAdaptation.currentProfile(), prefix, action)) return "none";
+        if ("previous_feed".equals(action) && !current.enabled(LocalOptions.RECENT_FEED)) return "none";
         if (positions == null && ("seek_back_10".equals(action) || "seek_forward_10".equals(action))) return "none";
         return action;
     }
@@ -1513,6 +1547,71 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
             return java.util.Objects.equals(aid,readAid(awemeAccessor.invoke(selected==null?holder:selected)));
         } catch(ReflectiveOperationException | RuntimeException unavailable) { return false; }
     }
+    record CommentPlayback(long duration, PlaybackPositionAccess.Snapshot snapshot) {
+        long availableDuration() { return snapshot == null ? 0 : snapshot.duration; }
+    }
+
+    static CommentPlayback commentPlayback(Activity owner, String account, String aid) {
+        FeedGestureToolsHook tools = currentTools.get();
+        if (tools == null || !HostAdaptation.is413Or417() || owner == null || tools.closed
+                || !account.equals(PlaybackBookmarks.account())) return null;
+        // The comment sheet can pause the holder. Only the panel's still-selected card is eligible.
+        Object holder = tools.selectedHolder.get();
+        if (holder == null) holder = tools.pausedHolder.get();
+        if (holder == null || !tools.currentForCommentRequest(owner, holder, aid, tools.commentSelectionEpoch)) return null;
+        try {
+            Object panel = tools.panel(holder);
+            if (panel == null || HostTargets.invoke(panel, "getCurrentViewHolderP") != holder
+                    || !(tools.rootField.get(holder) instanceof View root) || !root.isAttachedToWindow()
+                    || activity(root.getContext()) != owner) return null;
+            Object work = tools.awemeAccessor.invoke(holder);
+            if (!aid.equals(tools.readAid(work)) || !Integer.valueOf(0).equals(HostTargets.invoke(work, "getAwemeType"))
+                    || !Boolean.FALSE.equals(HostTargets.invoke(work, "getAd"))
+                    || !Boolean.FALSE.equals(HostTargets.invoke(work, "isLive"))) return null;
+            long duration = HostTargets.read(work, "duration") instanceof Number n ? n.longValue() : 0;
+            PlaybackPositionAccess.Snapshot snapshot = tools.positions == null ? null
+                    : tools.positions.snapshot(panel, holder, work, aid);
+            return new CommentPlayback(snapshot == null ? duration : snapshot.duration, snapshot);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    static boolean seekComment(Activity owner, String account, String aid, long millis,
+                               java.util.function.BooleanSupplier current) {
+        FeedGestureToolsHook tools = currentTools.get();
+        CommentPlayback playback = commentPlayback(owner, account, aid);
+        if (tools == null || playback == null || millis <= 0 || millis >= playback.availableDuration()
+                || !current.getAsBoolean()) return false;
+        PlaybackPositionAccess.Snapshot before = playback.snapshot();
+        // A manual drag after the jump supersedes the delayed verification, even with resume turned off.
+        tools.ensureExplicitSeekObserver(before.player, tools.positions.seek);
+        long selection = tools.commentSelectionEpoch;
+        long user = FollowListSnapshot.current().accountEpoch;
+        long request = ++tools.commentSeekSequence;
+        tools.cancelJump();
+        if (tools.expansion != null) tools.expansion.explicit(aid, millis);
+        CommentPlayback checked = commentPlayback(owner, account, aid);
+        if (checked == null || millis >= checked.availableDuration() || tools.commentSelectionEpoch != selection
+                || FollowListSnapshot.current().accountEpoch != user || !current.getAsBoolean()) return false;
+        try {
+            tools.internalPositionSeek.set(true);
+            if (!PlaybackPositionAccess.seek(before, checked.snapshot(), millis, tools.positions.seek)) return false;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return false;
+        } finally {
+            tools.internalPositionSeek.remove();
+        }
+        tools.main.postDelayed(() -> {
+            if (request != tools.commentSeekSequence || selection != tools.commentSelectionEpoch
+                    || tools.closed || !current.getAsBoolean() || user != FollowListSnapshot.current().accountEpoch) return;
+            CommentPlayback after = commentPlayback(owner, account, aid);
+            if (!PlaybackPositionAccess.confirmed(before, after == null ? null : after.snapshot(), millis))
+                toast(owner, "未确认定位");
+        }, 550);
+        return true;
+    }
+
     private PlaybackPositionAccess.Snapshot playbackSnapshot(Object holder,View root) {
         return playbackSnapshot(holder,root,false);
     }
@@ -1529,6 +1628,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         } catch(ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return null; }
     }
     private boolean seekCaptured(Object holder,View root,PlaybackPositionAccess.Snapshot expected,long millis) {
+        commentSeekSequence++;
         if (expansion!=null && expected!=null) expansion.explicit(expected.aid,millis);
         return seekAutomatic(holder,root,expected,millis);
     }
@@ -1538,10 +1638,201 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         catch(ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return false; }
         finally { internalPositionSeek.remove(); }
     }
-    private static boolean isDetail(Activity owner) {
+    static boolean isDetail(Activity owner) {
         for(Class<?> type=owner==null?null:owner.getClass();type!=null;type=type.getSuperclass())
             if("com.ss.android.ugc.aweme.detail.ui.DetailActivity".equals(type.getName()))return true;
         return false;
+    }
+
+    static boolean loopSubtitle(Activity owner, String account, String aid, long startMs, long endMs) {
+        FeedGestureToolsHook tools = currentTools.get();
+        if (tools == null || tools.closed || !HostAdaptation.is413Or417() || tools.expansion == null
+                || owner != tools.resumed.get() || !tools.expansion.repeatSubtitle(owner, account, aid, startMs, endMs))
+            return false;
+        tools.cancelJump();
+        return true;
+    }
+
+    static boolean hasSubtitleLoop(Activity owner, String account, String aid) {
+        FeedGestureToolsHook tools = currentTools.get();
+        return tools != null && !tools.closed && tools.expansion != null
+                && tools.expansion.hasSubtitleLoop(owner, account, aid);
+    }
+
+    static boolean cancelSubtitleLoop(Activity owner, String account, String aid) {
+        FeedGestureToolsHook tools = currentTools.get();
+        if (tools == null || tools.closed || tools.expansion == null
+                || !tools.expansion.hasSubtitleLoop(owner, account, aid)) return false;
+        tools.expansion.loop.cancel();
+        return true;
+    }
+
+    static boolean openKnownEpisode(Activity owner, String account, String aid, long millis) {
+        FeedGestureToolsHook tools = currentTools.get();
+        if (tools == null) return false;
+        return tools.openDetail(owner, account, aid, millis, -1, null, () -> true);
+    }
+
+    static boolean openReadingMark(Activity owner, String account, String aid, long startMs, long endMs) {
+        FeedGestureToolsHook tools = currentTools.get();
+        if (tools == null || !HostAdaptation.is413Or417() || startMs < 0 || !PlaybackBookmarkStore.id(account)
+                || !account.equals(PlaybackBookmarks.account()) || !PlaybackBookmarkStore.id(aid)) return false;
+        View root = tools.activeRoot();
+        Object holder = tools.selectedHolder.get();
+        if (owner == tools.resumed.get() && root != null && holder != null && aid.equals(tools.currentAid())) {
+            if (endMs >= 0) return loopSubtitle(owner, account, aid, startMs, endMs);
+            var at = tools.playbackSnapshot(holder, root);
+            if (at != null && startMs < at.duration) {
+                tools.cancelJump();
+                boolean located = tools.seekCaptured(holder, root, at, startMs);
+                if (located && tools.expansion != null && tools.expansion.loop.isSubtitleFor(account, aid, at.player))
+                    tools.expansion.loop.cancel();
+                return located;
+            }
+        }
+        return tools.openDetail(owner, account, aid, startMs, endMs, null, () -> true);
+    }
+
+    public static boolean openSearchSegment(Activity owner, String account, String aid, long millis,
+                                            java.util.function.BooleanSupplier current) {
+        FeedGestureToolsHook tools = currentTools.get();
+        if (tools == null || tools.positions == null || millis < 0 || current == null) return false;
+        return tools.openDetail(owner, account, aid, millis, -1, null, current);
+    }
+
+    static boolean openPhotoBookmark(Activity owner, String account, PlaybackBookmarkStore.Photo row) {
+        FeedGestureToolsHook tools = currentTools.get();
+        return tools != null && tools.openDetail(owner, account, row.aid(), -1, -1, row.page(), () -> true);
+    }
+
+    private boolean watchDetailTouch() {
+        String key = "detail_position_touch";
+        if (groups.containsKey(key)) return supports(key);
+        BehaviorHookGroup group = newGroup(key);
+        try {
+            Class<?> detail = Class.forName("com.ss.android.ugc.aweme.detail.ui.DetailActivity", false,
+                    awemeAccessor.getDeclaringClass().getClassLoader());
+            Method dispatch = detail.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class);
+            if (dispatch.getReturnType() != boolean.class) throw new NoSuchMethodException("detail touch");
+            group.add(framework, dispatch, chain -> {
+                if (detailJump != null && chain.getThisObject() == resumed.get()
+                        && chain.getArg(0) instanceof MotionEvent event
+                        && event.getActionMasked() == MotionEvent.ACTION_DOWN) cancelJump();
+                return chain.proceed();
+            });
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            group.fail(unavailable);
+            return false;
+        }
+    }
+
+    private boolean openDetail(Activity owner, String account, String aid, long millis, long loopEnd, PhotoPageAccess.Page photo,
+                               java.util.function.BooleanSupplier current) {
+        if (Looper.myLooper() != main.getLooper() || !HostAdaptation.is413Or417() || closed
+                || owner == null || owner != resumed.get() || owner.isFinishing() || owner.isDestroyed()
+                || !PlaybackBookmarkStore.id(aid) || !PlaybackBookmarkStore.id(account)
+                || !account.equals(PlaybackBookmarks.account()) || !current.getAsBoolean()) return false;
+        long epoch = FollowListSnapshot.current().accountEpoch;
+        long now = android.os.SystemClock.elapsedRealtime();
+        // A second timestamp can be chosen before the first detail finishes opening.
+        boolean reuse = detailJump != null && !jumpLeftOrigin && jumpOrigin.get() == owner
+                && detailJump.sameRoute(account, epoch, aid, now);
+        cancelJump();
+        try {
+            if (photo == null && millis < 0) {
+                PlaybackBookmarks.route(owner, aid);
+                return true;
+            }
+            if (photo != null && photo.identity().isEmpty() || !watchDetailTouch()) {
+                PlaybackBookmarks.route(owner, aid);
+                toast(owner, photo == null ? "已请求打开作品，暂时无法定位片段" : photoHint(photo));
+                return true;
+            }
+            DetailJump request = new DetailJump(account, epoch, aid, millis, loopEnd, photo, current, now);
+            detailJump = request;
+            jumpOrigin = new WeakReference<>(owner);
+            jumpPoll = () -> pollDetail(request);
+            if (!reuse) PlaybackBookmarks.route(owner, aid);
+            if (request == detailJump) main.postDelayed(jumpPoll, 120);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            cancelJump();
+            return false;
+        }
+    }
+
+    private static String photoHint(PhotoPageAccess.Page page) {
+        return "原来保存的是第 " + (page.index() + 1) + " / " + page.count() + " 张，请手动查看";
+    }
+
+    private void pollDetail(DetailJump request) {
+        if (closed || detailJump != request) return;
+        String uid = PlaybackBookmarks.account();
+        if (!request.current(uid, FollowListSnapshot.current().accountEpoch)) { cancelJump(); return; }
+        long now = android.os.SystemClock.elapsedRealtime();
+        Activity owner = resumed.get();
+        DetailJump.Step step = DetailJump.Step.WAIT;
+        if (request.expired(now)) {
+            if (jumpDetail.get() != owner || !request.aid.equals(currentAid())) { cancelJump(); return; }
+            step = DetailJump.Step.UNCONFIRMED;
+        }
+        else if (isDetail(owner) && owner != jumpOrigin.get()) {
+            if (jumpDetail.get() != null && jumpDetail.get() != owner) { cancelJump(); return; }
+            View root = activeRoot();
+            Object holder = selectedHolder.get();
+            if (root != null && holder != null && activity(root.getContext()) == owner && currentAid() != null) {
+                if (!request.aid.equals(currentAid())) {
+                    if (jumpDetail.get() == owner) cancelJump();
+                    else main.postDelayed(jumpPoll, 150);
+                    return;
+                }
+                if (jumpDetail.get() == null) jumpDetail = new WeakReference<>(owner);
+                try {
+                    Object work = awemeAccessor.invoke(holder);
+                    if (HostTargets.invoke(panel(holder), "getCurrentViewHolderP") == holder) {
+                        if (request.photo != null) {
+                            step = request.picture(holder, PhotoPageAccess.read(holder, work), now);
+                            if (step == DetailJump.Step.MOVE && !PhotoPageAccess.select(holder, work, request.photo))
+                                step = DetailJump.Step.UNCONFIRMED;
+                        } else {
+                            PlaybackPositionAccess.Snapshot at = playbackSnapshot(holder, root, true);
+                            step = request.video(at, now);
+                            if (step == DetailJump.Step.MOVE && request.loopEnd >= 0) {
+                                if (loopSubtitle(owner, request.account, request.aid, request.millis, request.loopEnd))
+                                    return;
+                                step = DetailJump.Step.UNCONFIRMED;
+                            } else if (step == DetailJump.Step.MOVE) {
+                                if (expansion != null) expansion.explicit(request.aid, request.millis);
+                                PlaybackPositionAccess.Snapshot checked = playbackSnapshot(holder, root);
+                                if (detailJump != request || checked == null || request.millis >= checked.duration
+                                        || !request.current(PlaybackBookmarks.account(), FollowListSnapshot.current().accountEpoch)) {
+                                    cancelJump();
+                                    return;
+                                }
+                                try {
+                                    internalPositionSeek.set(true);
+                                    if (!PlaybackPositionAccess.seek(at, checked, request.millis, positions.seek))
+                                        step = DetailJump.Step.UNCONFIRMED;
+                                } finally { internalPositionSeek.remove(); }
+                            }
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                    step = DetailJump.Step.UNCONFIRMED;
+                }
+            }
+        }
+        if (detailJump != request) return;
+        if (step == DetailJump.Step.WAIT || step == DetailJump.Step.MOVE) {
+            main.postDelayed(jumpPoll, 150);
+            return;
+        }
+        cancelJump();
+        if (owner == null || owner.isFinishing() || owner.isDestroyed()) return;
+        if (step == DetailJump.Step.UNCONFIRMED)
+            toast(owner, request.photo == null ? "未确认片段定位" : photoHint(request.photo));
+        else if (request.photo != null) toast(owner, "已定位到第 " + (request.photo.index() + 1) + " 张");
     }
     private boolean openBookmark(Activity owner,String account,PlaybackBookmarkStore.Entry entry) {
         if (closed || positions==null || !PlaybackBookmarks.enabled() || !account.equals(PlaybackBookmarks.account()))return false;
@@ -1594,6 +1885,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         main.postDelayed(jumpPoll,200);
     }
     private void cancelJump(){
+        detailJump = null;
         bookmarkJump.cancel(jumpToken);jumpToken=0;
         if(jumpPoll!=null)main.removeCallbacks(jumpPoll);
         jumpPoll=null;jumpOrigin.clear();jumpDetail.clear();jumpLeftOrigin=false;jumpAid=null;jumpAccount=null;
@@ -1625,6 +1917,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 Activity activity = activity(root.getContext());
                 if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
                 String selectedAid = readAid(awemeAccessor.invoke(holder));
+                if (detailJump != null && activity == jumpDetail.get() && selectedAid != null
+                        && !detailJump.aid.equals(selectedAid)) cancelJump();
                 SettingsPause hold = settingsPause;
                 if (hold != null && (holder != hold.holder || root != hold.root || !hold.aid.equals(selectedAid)))
                     finishSettingsPause(hold, false);
@@ -1747,6 +2041,12 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                     return;
                 }
                 switch (action) {
+                    case "mix_list": showMixList(activeOwner(root)); break;
+                    case "saved_places": SavedPlaces.show(activeOwner(root)); break;
+                    case "previous_feed":
+                        if (recentFeed == null) toast(root.getContext(), "当前推荐列表尚未就绪");
+                        else recentFeed.previous(activeOwner(root), holder, panel(holder), aweme, root);
+                        break;
                     case "menu": showMenu(root, holder, aweme); break;
                     case "copy_text": copyText(root.getContext(), aweme, menuVisit); break;
                     case "save_media": saveMedia(root, holder, aweme, menuVisit); break;
@@ -1785,6 +2085,12 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                     case "bookmark_add":
                         if (PlaybackBookmarks.enabled()) {
                             String id=readAid(aweme);
+                            if (photoAlbum(aweme)) {
+                                if (HostTargets.invoke(panel(holder), "getCurrentViewHolderP") == holder)
+                                    PlaybackBookmarks.addPhoto(activeOwner(root), aweme, id, PhotoPageAccess.read(holder, aweme));
+                                else toast(root.getContext(), "图集已切换，请重试");
+                                break;
+                            }
                             PlaybackPositionAccess.Snapshot captured = playbackSnapshot(holder, root);
                             PlaybackBookmarks.add(activeOwner(root), captured, aweme, () -> {
                                 PlaybackPositionAccess.Snapshot current = playbackSnapshot(holder, root);
@@ -1818,7 +2124,9 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                             final String readAccount=PlaybackBookmarks.account();
                             java.util.function.BooleanSupplier foreground=()->sameWork(holder,root,id);
                             java.util.function.BooleanSupplier stable=()->stableReadingWork(readAccount,holder,root,id);
-                            java.util.function.LongPredicate seek=ms->java.util.Objects.equals(readAccount,PlaybackBookmarks.account())&&sameWork(holder,root,id)&&seekCaptured(holder,root,at,ms);
+                            java.util.function.LongPredicate seek=ms->java.util.Objects.equals(readAccount,PlaybackBookmarks.account())
+                                    &&sameWork(holder,root,id)&&PlaybackPositionAccess.readingTarget(at,playbackSnapshot(holder,root),ms)
+                                    &&seekCaptured(holder,root,at,ms);
                             if("subtitle_export".equals(action))PlaybackReadingDialog.showExport(activeOwner(root),aweme,foreground,stable,seek);
                             else if("subtitle_ask".equals(action))PlaybackReadingDialog.showAsk(activeOwner(root),aweme,foreground,stable,seek);
                             else PlaybackReadingDialog.show(activeOwner(root),aweme,foreground,stable,seek);
@@ -1839,6 +2147,18 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         }));
     }
 
+    private static boolean photoAlbum(Object aweme) {
+        return HostAdaptation.is413Or417() && HostTargets.read(aweme, "images") instanceof List<?> images
+                && images.size() > 1 && Boolean.FALSE.equals(HostTargets.invoke(aweme, "getAd"))
+                && Boolean.FALSE.equals(HostTargets.invoke(aweme, "isLive"));
+    }
+
+    private void showMixList(Activity owner) {
+        if (owner == null) return;
+        if (expansion != null) expansion.mixes.show(owner);
+        else toast(owner, "合集续看暂未接入当前抖音进程");
+    }
+
     private void showMenu(View root, Object holder, Object aweme) {
         dismissDialog();
         Activity owner = activity(root.getContext());
@@ -1848,21 +2168,78 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         }
         java.util.List<String> actions = new java.util.ArrayList<>();
         java.util.List<String> availableLabels = new java.util.ArrayList<>();
+        String aid = readAid(aweme);
+        boolean modern = HostAdaptation.is413Or417();
+        SavedPlaces.Place place = modern ? SavedPlaces.from(aweme, aid) : null;
+        WorkSource source = modern ? WorkSource.selected(holder, aweme, aid) : null;
+        boolean album = photoAlbum(aweme);
+        MixEpisode mix = expansion != null && modern && !album ? MixEpisode.from(aweme, aid) : null;
+        String account = place != null || source != null || album || mix != null ? PlaybackBookmarks.account() : "";
+        long accountEpoch = FollowListSnapshot.current().accountEpoch;
+        if (place != null) {
+            actions.add("save_place");
+            availableLabels.add("加入想去清单");
+        }
+        if (source != null) {
+            actions.add("source_work");
+            availableLabels.add(source.label());
+        }
+        PhotoPageAccess.Page page = album ? PhotoPageAccess.read(holder, aweme) : null;
         for (int i = 0; i < QUICK_MENU_ACTIONS.length; i++) {
             String action = QUICK_MENU_ACTIONS[i];
             if (supportsFeedAction(HostAdaptation.currentProfile(), action)) {
                 actions.add(action);
-                availableLabels.add(QUICK_MENU_LABELS[i]);
+                availableLabels.add(album && "bookmark_add".equals(action) ? "记住这张" : QUICK_MENU_LABELS[i]);
             }
         }
+        if (mix != null) {
+            actions.add("mix_manage");
+            availableLabels.add("合集续看");
+        }
         String[] labels = availableLabels.toArray(new String[0]);
-        String aid = readAid(aweme);
         long selection = commentSelectionEpoch;
+        java.util.function.BooleanSupplier current = () -> selection == commentSelectionEpoch
+                && owner == resumed.get() && sameWork(holder, root, aid)
+                && account.equals(PlaybackBookmarks.account())
+                && accountEpoch == FollowListSnapshot.current().accountEpoch;
         AnalyticsActionCapture visit = AnalyticsActionCapture.capture(owner, aid == null ? null : aweme);
         AlertDialog menu = new MiuixDialogBuilder(owner, true).setTitle("快捷菜单")
                 .setItems(labels, (dialog, index) -> {
                     if (index >= 0 && index < labels.length) {
                         String action = actions.get(index);
+                        if ("save_place".equals(action) || "source_work".equals(action) || "mix_manage".equals(action)
+                                || album && "bookmark_add".equals(action)) {
+                            if (dialog != actionDialog || !actionDialog.isShowing() || !current.getAsBoolean()) {
+                                toast(owner, "作品或账号已切换，请重新打开菜单");
+                                return;
+                            }
+                            Object selected = HostTargets.invoke(holder, "getAweme");
+                            if ("bookmark_add".equals(action)) {
+                                if (page == null || !page.equals(PhotoPageAccess.read(holder, selected))) {
+                                    toast(owner, "图片位置已变化或尚未确认，请重新选择");
+                                    return;
+                                }
+                                dispatch(action, holder, root);
+                            } else if ("mix_manage".equals(action)) {
+                                if (expansion != null && mix != null && mix.equals(MixEpisode.from(selected, aid)))
+                                    expansion.mixes.manage(owner, mix);
+                                else toast(owner, "合集已变化，请重新打开菜单");
+                            } else if (place != null && "save_place".equals(action)) {
+                                if (!place.equals(SavedPlaces.from(selected, aid))) {
+                                    toast(owner, "地点已变化，请重新打开菜单");
+                                    return;
+                                }
+                                SavedPlaces.confirm(owner, place, () -> current.getAsBoolean()
+                                        && place.equals(SavedPlaces.from(HostTargets.invoke(holder, "getAweme"), aid)));
+                            } else if (source != null && source.equals(WorkSource.selected(holder, selected, aid))) {
+                                cancelJump();
+                                try { PlaybackBookmarks.route(owner, source.aid()); }
+                                catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                                    toast(owner, "暂时无法打开来源作品");
+                                }
+                            } else toast(owner, "来源已变化，请重新打开菜单");
+                            return;
+                        }
                         if ("save_media".equals(action) || "copy_text".equals(action)) {
                             if (dialog != actionDialog || !actionDialog.isShowing() || selection != commentSelectionEpoch
                                     || !matchesMenuWork(holder, aweme, aid)) return;
@@ -2693,8 +3070,8 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     @Override public void onActivityResumed(Activity activity) {
         onMain(() -> {
             if (!closed) {
-                if(jumpToken!=0 && jumpLeftOrigin && activity==jumpOrigin.get())cancelJump();
-                else if(jumpToken!=0 && jumpLeftOrigin && !isDetail(activity))cancelJump();
+                if ((jumpToken != 0 || detailJump != null) && jumpLeftOrigin
+                        && (activity == jumpOrigin.get() || !isDetail(activity))) cancelJump();
                 if (pausedActivity.get() == activity) pausedActivity.clear();
                 resumed = new WeakReference<>(activity);
                 checkSettingsPause();
@@ -2705,7 +3082,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
     }
     @Override public void onActivityPaused(Activity activity) {
         onMain(() -> {
-            if(jumpToken!=0) {
+            if(jumpToken!=0 || detailJump != null) {
                 // An older route can briefly resume a different detail before the newest one arrives.
                 if(activity==jumpDetail.get()) cancelJump();
                 else if(activity==jumpOrigin.get())jumpLeftOrigin=true;
@@ -2746,6 +3123,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         if (closed) return;
         if(expansion!=null){expansion.close();expansion=null;}
         closed = true;
+        if (recentFeed != null) recentFeed.setEnabled(false);
         PlaybackBookmarks.detach(bookmarkNavigation);
         application.unregisterActivityLifecycleCallbacks(this);
         for (BehaviorHookGroup group : groups.values()) group.close();

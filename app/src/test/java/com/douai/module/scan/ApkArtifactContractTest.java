@@ -169,7 +169,7 @@ public final class ApkArtifactContractTest {
         assertMethod(release, "Lcom/douai/module/config/AiModelSettings;",
                 "sameAutomationSelection(Lcom/douai/module/config/LocalOptions;Lcom/douai/module/config/LocalOptions;Ljava/lang/String;)Z",
                 0, true);
-        for (String marker : new String[]{"跟随全局默认", "自动回复（私聊、群聊、评论回复）", "请先选择模型配置"}) {
+        for (String marker : new String[]{"跟随全局默认", "自动回复（私聊、群聊、评论回复、弹幕回复）", "请先选择模型配置"}) {
             assertTrue("Missing per-feature model selection marker: " + marker, release.strings.contains(marker));
         }
         assertFalse("Model management must not include activation controls", release.strings.contains("ai.activate."));

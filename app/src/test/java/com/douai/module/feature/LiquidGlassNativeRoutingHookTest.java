@@ -2,7 +2,10 @@ package com.douai.module.feature;
 
 import android.app.Dialog;
 import android.graphics.Rect;
+import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.View;
+import android.widget.FrameLayout;
 import com.ss.android.ugc.aweme.o.seekbar.views.touch.ProTouchDelegateFrameLayout;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Method;
@@ -20,6 +23,65 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest=Config.NONE,sdk=35)
 public class LiquidGlassNativeRoutingHookTest {
+    @Test public void expandedActionParentsLeaveTheVideoTappableAndKeepTheirChildren() throws Throwable {
+        try (LiquidGlassClearanceControllerTest.Scene scene = new LiquidGlassClearanceControllerTest.Scene(false, false)) {
+            scene.controller = new LiquidGlassController(scene.activity,
+                    LiquidGlassClearanceControllerTest.Scene.options(true, false), ignored -> {});
+            XposedInterface.Hooker hook = LiquidGlassWindowHooks.rightActionExpansion(scene.controller, ignored -> {});
+            FrameLayout root = new FrameLayout(scene.activity);
+            View video = new View(scene.activity);
+            root.addView(video, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout parent = new FrameLayout(scene.activity);
+            root.addView(parent, new FrameLayout.LayoutParams(530, 240, Gravity.RIGHT));
+            int[] taps = new int[3];
+            video.setOnClickListener(v -> taps[0]++);
+            for (int i = 0; i < 2; i++) {
+                View child = new View(scene.activity);
+                int index = i + 1;
+                child.setOnClickListener(v -> taps[index]++);
+                parent.addView(child, new FrameLayout.LayoutParams(229, 120,
+                        Gravity.RIGHT | (i == 0 ? Gravity.TOP : Gravity.BOTTOM)));
+            }
+            scene.activity.setContentView(root);
+            for (int id : new int[]{0x7f0a3039, 0x7f0a258e, 0x7f0a204e, 0x7f0aa884}) {
+                parent.setId(id);
+                parent.setOnClickListener(v -> fail("Expanded parent received the tap"));
+                if (!expansion(hook, true)) {
+                    parent.setOnClickListener(null);
+                    parent.setClickable(false);
+                }
+                tap(root, 1080, 60);
+                tap(root, 1328, 60);
+                tap(root, 1328, 180);
+            }
+            assertArrayEquals(new int[]{4, 4, 4}, taps);
+            scene.controller.setOptions(LiquidGlassClearanceControllerTest.Scene.options(false, false));
+            assertTrue(expansion(hook, true));
+            assertFalse(expansion(hook, false));
+        }
+    }
+
+    private boolean expansion(XposedInterface.Hooker hook, boolean original) throws Throwable {
+        XposedInterface.Chain chain = (XposedInterface.Chain) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{XposedInterface.Chain.class}, (proxy, method, args) -> {
+                    assertEquals("proceed", method.getName());
+                    return original;
+                });
+        return (boolean) hook.intercept(chain);
+    }
+
+    private static void tap(View root, int x, int y) {
+        root.measure(View.MeasureSpec.makeMeasureSpec(1440, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 1440, 240);
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(1, 2, action, x, y, 0);
+            try { assertTrue(root.dispatchTouchEvent(event)); }
+            finally { event.recycle(); }
+        }
+        org.robolectric.shadows.ShadowLooper.shadowMainLooper().idle();
+    }
+
     @Test public void bothExactNativeHooksAreInstalledBeforeCompactRoutingIsEnabled() throws Exception {
         try(LiquidGlassClearanceControllerTest.Scene scene=new LiquidGlassClearanceControllerTest.Scene(false,false)) {
             scene.controller=new LiquidGlassController(scene.activity,

@@ -50,6 +50,7 @@ public final class ManualAiSearchClientTest {
             assertTrue(protocol, followup.contains("call-1") || AiModelConfig.GEMINI.equals(protocol));
             assertTrue(protocol, followup.contains("source title"));
             assertTrue(protocol, followup.contains("source summary"));
+            assertFalse(protocol, followup.contains("LOCAL_SECTION"));
             assertTrue(protocol, followup.contains("REPLAY_ONLY"));
             assertFalse(protocol, String.join("", partials).contains("PRIVATE_QUERY"));
             assertFalse(protocol, String.join("", partials).contains("REPLAY_ONLY"));
@@ -69,6 +70,7 @@ public final class ManualAiSearchClientTest {
             String followup = server.takeRequest().getBody().readUtf8();
             assertTrue(protocol, followup.contains("REPLAY_ONLY"));
             assertTrue(protocol, followup.contains("source summary"));
+            assertFalse(protocol, followup.contains("LOCAL_SECTION"));
             assertTrue(protocol, partials.contains("verified"));
             assertEquals(protocol, "verified answer", partials.get(partials.size() - 1));
             assertFalse(protocol, String.join("", partials).contains("PRIVATE_QUERY"));
@@ -345,7 +347,8 @@ public final class ManualAiSearchClientTest {
 
     private static DouyinSearch.Result result(String query) {
         return new DouyinSearch.Result(query, Collections.singletonList(new DouyinSearch.Item(
-                "123", "source title", "source author", "https://www.douyin.com/video/123", "source summary")));
+                "123", "source title", "source author", "https://www.douyin.com/video/123", "source summary",
+                "", List.of(), List.of(new DouyinSearch.Segment("LOCAL_SECTION_TITLE", "LOCAL_SECTION_BODY", 4010, 5000)))));
     }
 
     private static AiModelSettings settings(MockWebServer server, String protocol, boolean streaming) throws Exception {

@@ -7,9 +7,12 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 import com.douai.module.config.*;
 import com.douai.module.ui.HostConfigFilePicker;
+import com.douai.module.ui.ModuleTheme;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.ui.miuix.MiuixPlaybackReading;
 import com.douai.module.scan.HostAdaptation;
@@ -51,10 +54,12 @@ public final class PlaybackReadingDialog {
         Track(String name,String format,String url,int index){this.name=name;this.format=format;this.url=url;this.key=(index+1)+"_"+name;}
     }
     private record Reference(PlaybackSubtitleDocument.Cue cue, String title, String summary) { }
-    private static final class Session implements MiuixPlaybackReading.Actions {
+    private static final class Session implements MiuixPlaybackReading.Actions, MiuixPlaybackReading.ClipActions {
         final Activity owner;final BooleanSupplier current,stableOwner;final LongPredicate seek;
         final String account,aid;final long accountEpoch;final HostSettingsStore settings;
         final Handler main=new Handler(Looper.getMainLooper());
+        final List<PlaybackChapters.Entry> chapterEntries;
+        final java.lang.ref.WeakReference<Object> chapterWork;
         final List<PlaybackReadingText.Line> chapters=new ArrayList<>();final List<Track> tracks=new ArrayList<>();
         List<PlaybackReadingText.Line> rows;PlaybackSubtitleDocument document;PlaybackSubtitleAiSource sent;
         List<Reference> verified=new ArrayList<>();
@@ -76,12 +81,9 @@ public final class PlaybackReadingDialog {
             accountEpoch=FollowListSnapshot.current().accountEpoch;
             Object id=HostTargets.invoke(aweme,"getAid");aid=id instanceof String?(String)id:"";
             settings=new HostSettingsStore(owner);readModels();
-            Object entries=HostTargets.invoke(aweme,"getMoreChapterList");
-            if(entries instanceof Iterable<?>)for(Object entry:(Iterable<?>)entries){
-                Object time=DownloadActionHook.jsonValue(entry,"timestamp");String title=text(entry,"desc"),keyword=text(entry,"key_word");
-                if(!title.isEmpty()||!keyword.isEmpty())chapters.add(new PlaybackReadingText.Line(time instanceof Number&&((Number)time).longValue()>=0?((Number)time).longValue():-1,title.isEmpty()?keyword:title+(keyword.isEmpty()?"":" · "+keyword)));
-                if(chapters.size()>=500)break;
-            }
+            chapterWork=new java.lang.ref.WeakReference<>(aweme);
+            chapterEntries=PlaybackChapters.read(aweme,HostAdaptation.is413Or417());
+            for(PlaybackChapters.Entry entry:chapterEntries)chapters.add(entry.line());
             Object raw=DownloadActionHook.jsonValue(DownloadActionHook.jsonValue(aweme,"cla_info"),"list");
             if(raw instanceof Iterable<?>)for(Object entry:(Iterable<?>)raw){
                 String url=text(entry,"url"),format=text(entry,"format").toLowerCase(Locale.ROOT),name=text(entry,"language");
@@ -90,6 +92,7 @@ public final class PlaybackReadingDialog {
         }
         void show(){
             body=new MiuixPlaybackReading(owner,this);
+            if (HostAdaptation.is413Or417()) body.setClipControls(this, FeedGestureToolsHook.hasSubtitleLoop(owner, account, aid));
             dialog=new MiuixDialogBuilder(owner,true).setTitle("章节与字幕").setView(body.getView()).setNegativeButton("关闭",null).create();
             dialog.setOnDismissListener(d->close());dialog.show();render();main.post(watch);
         }
@@ -101,7 +104,11 @@ public final class PlaybackReadingDialog {
         String modelCaption(){if(models!=null)for(AiModelConfig config:models.configs)if(config.id.equals(selectedModel))return "模型："+config.name+" · "+config.modelName;return "选择已配置模型";}
         void render(){if(closed||body==null)return;
             List<MiuixPlaybackReading.Row> display=new ArrayList<>();int at=0;
-            for(PlaybackReadingText.Line line:rows)display.add(new MiuixPlaybackReading.Row((++at)+" · "+PlaybackSubtitleDocument.clock(line.millis),line.text));
+            for(PlaybackReadingText.Line line:rows){
+                if(rows==chapters)display.add(chapterRow(chapterEntries.get(at)));
+                else display.add(new MiuixPlaybackReading.Row((at+1)+" · "+PlaybackSubtitleDocument.clock(line.millis),line.text));
+                at++;
+            }
             List<MiuixPlaybackReading.Row> refs=new ArrayList<>();
             for(Reference ref:verified){
                 String time=PlaybackSubtitleDocument.clock(ref.cue().startMs);
@@ -111,7 +118,7 @@ public final class PlaybackReadingDialog {
             }
             body.render(status.isEmpty()?"共 "+rows.size()+" 条；选择字幕后才能导出和提问":status,display,document!=null,busy,modelCaption(),coverage,answer,refs,generation,document);
         }
-        public void chapters(){cancel();generation++;document=null;rows=chapters;status="章节；不会作为字幕证据发送";render();}
+        public void chapters(){cancel();generation++;document=null;rows=chapters;status="章节内容不会作为字幕证据发送";render();}
         public void track(){selectTrack("");}
         void selectTrack(String action){
             if(!valid()){close();return;}if(tracks.isEmpty()){toast("当前作品未提供字幕轨；画面内文字不在读取范围内");return;}
@@ -123,26 +130,100 @@ public final class PlaybackReadingDialog {
             if(!"webvtt".equals(track.format)&&!"vtt".equals(track.format)){status="暂不支持此字幕格式："+track.format;render();return;}
             if(!AutomationImages.isMediaUrl(track.url)){status="字幕地址暂不支持";render();return;}
             final int token=epoch;final int revision=generation;MediaReadCancellation reading=new MediaReadCancellation();cancellation=reading;
+            long duration = HostAdaptation.is413Or417() ? PlaybackChapters.duration(chapterWork.get()) : 0;
             busy=true;status="正在读取「"+track.name+"」…";render();
             submit(()->{try{
                 List<PlaybackReadingText.Line> loaded=PlaybackReadingText.webvtt(fetch(track.url,reading));
-                PlaybackSubtitleDocument snapshot=new PlaybackSubtitleDocument(account,aid,track.key,revision,loaded);
+                PlaybackSubtitleDocument snapshot=new PlaybackSubtitleDocument(account,aid,track.key,revision,loaded,duration);
                 main.post(()->{if(valid()&&epoch==token){rows=loaded;document=snapshot;busy=false;status="已读取「"+track.name+"」共 "+loaded.size()+" 句（2 MiB / 5000句上限）";render();if("export".equals(action))export();}});
             }catch(Exception failure){failed(token,failure,"字幕读取失败，请重新选择轨道重试");}});
         }
+        private MiuixPlaybackReading.Row chapterRow(PlaybackChapters.Entry entry) {
+            PlaybackReadingText.Line line = entry.line();
+            String title = "第 " + entry.number() + " 章" + (entry.point() ? "要点" : "")
+                    + " · " + PlaybackSubtitleDocument.clock(line.millis);
+            PlaybackChapters.Promotion range = entry.promotion();
+            if (range == null) return new MiuixPlaybackReading.Row(title, line.text);
+            String label = chapterClock(range.startMs()) + "–" + chapterClock(range.endMs());
+            int revision = generation;
+            return new MiuixPlaybackReading.Row(title, line.text, label, range.hasNext() ? () -> {
+                if (revision != generation || rows != chapters || closed) return;
+                Object work = chapterWork.get();
+                if (!valid() || !foreground() || !aid.equals(HostTargets.invoke(work, "getAid"))
+                        || !PlaybackChapters.canNavigate(work, entry)) {
+                    toast("章节已变化，请重新打开");
+                    return;
+                }
+                if (seek.test(range.endMs())) close();
+                else toast("当前播放器不匹配，无法定位");
+            } : null);
+        }
+        private static String chapterClock(long ms) {
+            return ms % 1000 == 0 ? PlaybackBookmarkStore.time(ms) : PlaybackSubtitleDocument.clock(ms);
+        }
+        private void chapter(PlaybackChapters.Entry entry) {
+            int revision = generation;
+            BooleanSupplier currentChapter = () -> revision == generation && rows == chapters && valid() && foreground();
+            PlaybackReadingText.Line line = entry.line();
+            Context context = ModuleTheme.themedContext(owner);
+            TextView full = new TextView(context);
+            full.setText(entry.point() && !entry.heading().isEmpty() ? entry.heading() + "\n\n" + line.text : line.text);
+            full.setTextIsSelectable(true);
+            int inset = Math.round(16 * context.getResources().getDisplayMetrics().density);
+            full.setPadding(inset, inset / 2, inset, inset / 2);
+            ScrollView scroll = new ScrollView(context);
+            scroll.addView(full);
+            ModuleTheme.bind(scroll);
+            AlertDialog.Builder actions = new MiuixDialogBuilder(owner, true).compactActions()
+                    .setTitle(entry.source() + " · " + PlaybackSubtitleDocument.clock(line.millis))
+                    .setView(scroll)
+                    .setNegativeButton("复制原文", (d, which) -> {
+                        if (!currentChapter.getAsBoolean()) return;
+                        ClipboardManager clipboard = (ClipboardManager) owner.getSystemService(Activity.CLIPBOARD_SERVICE);
+                        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(entry.source(), line.text));
+                    });
+            if (line.millis >= 0) actions.setNeutralButton("跳到本章", (d, which) -> {
+                if (!currentChapter.getAsBoolean()) return;
+                if (HostAdaptation.is413Or417() && !PlaybackChapters.sameStart(chapterWork.get(), entry)) {
+                    toast("章节已变化，请重新打开");
+                } else if (!seek.test(line.millis)) toast("当前播放器不匹配，无法定位");
+            });
+            if (!entry.excerpt().isEmpty()) actions.setPositiveButton("存为笔记", (d, which) -> {
+                if (currentChapter.getAsBoolean()) PlaybackBookmarks.saveChapter(owner, account, aid, line.millis,
+                        entry.noteTitle(), entry.excerpt(), currentChapter);
+            });
+            child = actions.show();
+        }
         public void row(int index){
             if(!valid()||!foreground()||index<0||index>=rows.size())return;
+            if(rows==chapters){chapter(chapterEntries.get(index));return;}
             PlaybackReadingText.Line row=rows.get(index);
             PlaybackSubtitleDocument track=document;
+            int selection = body.clipEpoch();
             List<String> actions=new ArrayList<>();
             if(row.millis>=0)actions.add("跳到这一段");
+            if (HostAdaptation.is413Or417() && track != null && !busy && row.millis >= 0 && row.endMs > row.millis
+                    && track.fits(row.endMs)) {
+                if (row.endMs - row.millis >= 1000) {
+                    actions.add("复听这一句");
+                    actions.add("保存这一句为片段");
+                }
+                if (body.canExtendClip(index)) actions.add("选到这句");
+                actions.add("从这句选择片段");
+            }
             actions.add("复制原文");
             if(track!=null&&!busy)actions.add("围绕这句提问");
-            child=new MiuixDialogBuilder(owner,true).setTitle("字幕 / 章节原句").setMessage(row.text)
+            String preview = row.text.replace('\n', ' ');
+            if (preview.length() > 72) preview = PlaybackBookmarkStore.clip(preview, 72) + "…";
+            child=new MiuixDialogBuilder(owner,true).setTitle("字幕原句").setMessage(preview)
                 .setItems(actions.toArray(new String[0]),(d,which)->{
                     if(!valid()||!foreground()){close();return;}
-                    if(track!=document||index>=rows.size()||rows.get(index)!=row)return;
+                    if(track!=document||index>=rows.size()||rows.get(index)!=row||body.clipEpoch()!=selection)return;
                     switch(actions.get(which)){
+                        case "复听这一句": loopClip(track.clip(index, index + 1)); break;
+                        case "保存这一句为片段": saveClip(track.clip(index, index + 1)); break;
+                        case "从这句选择片段": body.focusClip(track, index, false); break;
+                        case "选到这句": body.focusClip(track, index, true); break;
                         case "跳到这一段":
                             if(!seek.test(row.millis))toast("当前播放器不匹配，无法定位");
                             break;
@@ -156,6 +237,27 @@ public final class PlaybackReadingDialog {
                             break;
                     }
                 }).setNegativeButton("取消",null).show();
+        }
+        private boolean clipCurrent(PlaybackSubtitleDocument.Clip clip) {
+            return HostAdaptation.is413Or417() && !busy && valid() && foreground() && document == clip.document
+                    && clip.document.matches(account, aid, document.track, generation);
+        }
+        @Override public void loopClip(PlaybackSubtitleDocument.Clip clip) {
+            if (!clipCurrent(clip)) return;
+            if (FeedGestureToolsHook.loopSubtitle(owner, account, aid, clip.startMs, clip.endMs)) close();
+            else toast("当前播放器无法复听该片段");
+        }
+        @Override public void saveClip(PlaybackSubtitleDocument.Clip clip) {
+            if (!clipCurrent(clip)) return;
+            int token = epoch, selection = body.clipEpoch();
+            PlaybackBookmarks.saveClip(owner, account, aid, clip.startMs, clip.endMs, clip.excerpt(),
+                    () -> epoch == token && clipCurrent(clip) && selection == body.clipEpoch());
+        }
+        @Override public void cancelLoop() {
+            if (!HostAdaptation.is413Or417() || !valid() || !foreground()) return;
+            boolean stopped = FeedGestureToolsHook.cancelSubtitleLoop(owner, account, aid);
+            body.setClipControls(this, FeedGestureToolsHook.hasSubtitleLoop(owner, account, aid));
+            toast(stopped ? "已取消复听" : "当前没有正在复听的片段");
         }
         public void model(){
             if(!valid())return;cancel();readModels();if(models==null||models.configs.isEmpty()){toast("请先在模块设置中配置模型");return;}

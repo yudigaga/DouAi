@@ -16,6 +16,7 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import com.douai.module.config.AutomationHistoryStore;
+import com.douai.module.config.AutomationMessageSettings;
 import com.douai.module.config.FeatureSettings;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SettingsStore;
@@ -81,6 +82,7 @@ final class AutomationSettingsDialog implements AutoCloseable {
             if (closed) return;
             repository.putBoolean("native_auto_reply", false);
             repository.putBoolean(LocalOptions.COMMENT_REPLY_ENABLED, false);
+            repository.putBoolean(LocalOptions.DANMAKU_REPLY_ENABLED, false);
             repository.putBoolean("native_auto_comment", false);
             repository.putBoolean("streak_enabled", false);
             change(Field.STOP, false);
@@ -149,6 +151,10 @@ final class AutomationSettingsDialog implements AutoCloseable {
                 waiting == null ? null : waiting.groupReplies());
         appendStatus(summary, "评论回复", "comment_reply", reply && repository.getBoolean(LocalOptions.COMMENT_REPLY_ENABLED, false),
                 waiting == null ? null : waiting.commentReplies());
+        if (AutomationMessageSettings.canConfigureDanmakuReplies()) {
+            appendStatus(summary, "弹幕回复", "danmaku_reply", reply && repository.getBoolean(LocalOptions.DANMAKU_REPLY_ENABLED, false),
+                    waiting == null ? null : waiting.danmakuReplies());
+        }
         AutomationRateLimiter.Usage usage = accountId <= 0 ? null : new AutomationRateLimiter(context).today(accountId);
         if (usage == null) summary.append("\n今日用量待确认");
         else {

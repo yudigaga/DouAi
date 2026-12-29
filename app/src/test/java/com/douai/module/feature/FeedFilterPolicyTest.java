@@ -64,6 +64,52 @@ public class FeedFilterPolicyTest {
         assertFalse(FeedFilterPolicy.shouldHide(item(false, false, false, false, "", -1, -1), limits));
     }
 
+    @Test public void graceUsesHalfOpenPublicationWindowsAndRejectsUnusableTimestamps() {
+        FeatureSettings limits = settings(true, false, false, false, false, false, "", false, 0, true, 100);
+        FeedItem fresh = item(false, false, false, false, "", 60, 99);
+        long now = 1_800_000_000L;
+        for (int hours : new int[]{6, 24}) {
+            var options = new com.douai.module.config.LocalOptions(java.util.Map.of(
+                    com.douai.module.config.LocalOptions.MINIMUM_LIKES_GRACE_HOURS, String.valueOf(hours)));
+            long boundary = now - hours * 3600L;
+            for (long published : new long[]{now, boundary + 1}) {
+                assertEquals(FeedFilterPolicy.Reason.NONE,
+                        FeedFilterPolicy.reason(fresh, limits, false, false, false, 0, options, published, now));
+            }
+            for (long published : new long[]{boundary, boundary - 1, 0, -1, now + 1, now * 1000L, Long.MAX_VALUE}) {
+                assertEquals(FeedFilterPolicy.Reason.MINIMUM_LIKES,
+                        FeedFilterPolicy.reason(fresh, limits, false, false, false, 0, options, published, now));
+            }
+        }
+        assertEquals(FeedFilterPolicy.Reason.MINIMUM_LIKES, FeedFilterPolicy.reason(fresh, limits,
+                false, false, false, 0, new com.douai.module.config.LocalOptions(java.util.Map.of()), now, now));
+    }
+
+    @Test public void onlyLowLikesYieldToGraceAndOtherRulesStillApplyInOrder() {
+        FeatureSettings limits = settings(true, true, false, false, false, true, "广告", true, 15, true, 100);
+        var options = new com.douai.module.config.LocalOptions(java.util.Map.of(
+                com.douai.module.config.LocalOptions.MINIMUM_LIKES_GRACE_HOURS, "24",
+                "hide_product_cards", true, "hide_mini_games", true, "hide_long_videos", true,
+                "hide_hotspot_rank_cards", true));
+        FeedItem ordinary = item(false, false, false, false, "", 60, 10);
+        assertEquals(FeedFilterPolicy.Reason.PRODUCT_CARD,
+                FeedFilterPolicy.reason(ordinary, limits, false, false, true, 112, options, 1, 2));
+        assertEquals(FeedFilterPolicy.Reason.HOTSPOT_RANK_CARD,
+                FeedFilterPolicy.reason(ordinary, limits, false, false, false, 104, options, 1, 2));
+        assertEquals(FeedFilterPolicy.Reason.MINI_GAME,
+                FeedFilterPolicy.reason(ordinary, limits, false, false, true, 127, options, 1, 2));
+        assertEquals(FeedFilterPolicy.Reason.LONG_VIDEO,
+                FeedFilterPolicy.reason(ordinary, limits, false, false, false, 127, options, 1, 2));
+        assertEquals(FeedFilterPolicy.Reason.KEYWORD, FeedFilterPolicy.reason(
+                item(false, false, false, false, "广告", 10, 10), limits, false, false, true, 112, options, 1, 2));
+        assertEquals(FeedFilterPolicy.Reason.MINIMUM_DURATION, FeedFilterPolicy.reason(
+                item(false, false, false, false, "", 10, 10), limits, false, false, false, 0, options, 1, 2));
+        assertEquals(FeedFilterPolicy.Reason.ADVERTISEMENT, FeedFilterPolicy.reason(
+                item(true, false, false, false, "", 60, 10), limits, false, false, false, 0, options, 1, 2));
+        assertEquals(FeedFilterPolicy.Reason.MINIMUM_LIKES,
+                FeedFilterPolicy.reason(ordinary, limits, false, false, true, 112, options, 1, 90000));
+    }
+
     @Test public void minimumDurationUsesMillisecondBoundary() {
         FeatureSettings duration = settings(true, false, false, false, false, false, "",
                 true, 15, false, 0);

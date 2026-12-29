@@ -60,7 +60,10 @@ public final class SidebarSettings {
             new Entry("subtitle_export", "导出字幕"),new Entry("subtitle_ask", "用字幕提问"),
             new Entry("filter_author_temp", "临时过滤作者"),new Entry("filter_music_temp", "临时过滤配乐"),
             new Entry("temporary_feed_rules", "临时过滤规则"),
-            new Entry("author_speed", "当前作者倍速"),new Entry("author_speed_rules", "作者倍速规则")
+            new Entry("author_speed", "当前作者倍速"),new Entry("author_speed_rules", "作者倍速规则"),
+            new Entry("recent_feed", "刚刚刷过"),
+            new Entry("mix_list", "在看的合集"),
+            new Entry("saved_places", "想去清单")
     );
     public static final List<Entry> ENTRIES;
     static {
@@ -107,8 +110,7 @@ public final class SidebarSettings {
 
     public static List<Entry> availableEntries() {
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        if (profile == HostAdaptation.PROFILE_410) return ENTRIES;
-        if (!HostAdaptation.is413Or417(profile)) return SETTINGS;
+        if (profile != HostAdaptation.PROFILE_410 && !HostAdaptation.is413Or417(profile)) return SETTINGS;
         List<Entry> entries = new ArrayList<>(SETTINGS);
         for (Entry action : FEED_ACTIONS) {
             if (FeedGestureToolsHook.supportsFeedAction(profile, action.id)) entries.add(action);

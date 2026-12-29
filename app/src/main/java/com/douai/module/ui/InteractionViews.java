@@ -252,6 +252,7 @@ final class InteractionViews {
                 cell.setGravity(list?Gravity.CENTER_VERTICAL|Gravity.START:Gravity.CENTER);
                 float intensity=!valid||partial?0:ratios?g.rate.floatValue():g.numerator/(float)Math.max(1,maximum[col]);
                 cell.setBackground(background(blend(surface,accent,Math.min(.33f,.33f*intensity)),active));
+                cell.setPadding(dp(list ? 10 : 4), dp(6), dp(list ? 10 : 4), dp(6));
                 cell.setSelected(active);
                 press(cell,"cell."+index+"."+col,()->{
                     selectedRow=active?-1:r;selectedColumn=active?-1:c;
@@ -467,8 +468,8 @@ final class InteractionViews {
     }
 
     private void shade(LinearLayout box) {
-        box.setPadding(dp(10),dp(6),dp(10),dp(6));
         box.setBackground(background(surface,false));
+        box.setPadding(dp(10),dp(6),dp(10),dp(6));
     }
 
     private GradientDrawable background(int color,boolean active) {

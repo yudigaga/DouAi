@@ -358,7 +358,8 @@ public final class CommentToolsHook implements AutoCloseable {
         String transcript = transcriptEnabled ? CommentTranscript.read(comment) : null;
         if (transcript != null) actions.add(new Action("查看语音转写", transcript, null));
         if (searchEnabled && LoadedCommentSearchHook.available(comment)) {
-            actions.add(new Action("查找已加载评论", null, comment));
+            actions.add(new Action(LoadedCommentSearchHook.canReturnToSegments()
+                    ? "返回片段讨论" : "查找已加载评论", null, comment));
         }
         if (current.copySourceData) {
             actions.add(new Action("查看评论数据", comment));
@@ -406,7 +407,7 @@ public final class CommentToolsHook implements AutoCloseable {
                     }).setNegativeButton("关闭",null).show();
             return;
         }
-        if ("查找已加载评论".equals(action.title)) {
+        if ("查找已加载评论".equals(action.title) || "返回片段讨论".equals(action.title)) {
             if (searchEnabled && LoadedCommentSearchHook.available(action.source)) LoadedCommentSearchHook.show(context);
             return;
         }

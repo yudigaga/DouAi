@@ -93,10 +93,11 @@ public final class ModelUsageDialog {
             case "comment_ai" -> "评论 AI";
             case "comment_ai_recommendations" -> "评论 AI 附加推荐";
             case "comment_reply" -> "评论回复";
+            case "danmaku_reply" -> "弹幕回复";
             case "auto_reply" -> "自动回复";
             case "auto_comment" -> "自动评论";
             case "subtitle" -> "字幕";
-            case "loaded_comments" -> "评论总结";
+            case "loaded_comments" -> "评论总结与提问";
             case "local_analytics" -> "浏览分析";
             case "voice_names" -> "音色名称翻译";
             case "message_contact" -> "消息联系人";

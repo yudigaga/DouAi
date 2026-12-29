@@ -143,7 +143,7 @@ public final class ModuleSettingsReferenceTest {
                 {"AUTOPLAY", "自动滑动到下一个视频", "打开评论时,不滑动视频", "滑动智能判断上下",
                         "仅模块控制倍速", "自动倍速播放", "倍速数值", "锁定最高画质", "互动自动化"},
                 {"AUTO_REPLY", "开启自动回复", "回复模式", "回复内容", "素材识别", "语音回复", "接收私聊", "私聊范围", "接收群聊", "群聊范围",
-                        "接收评论回复", "每日最大回复数", "同一用户回复间隔（分钟）", "发送与记录"},
+                        "接收评论回复", "接收弹幕回复", "每日最大回复数", "同一用户回复间隔（分钟）", "发送与记录"},
                 {"AUTO_COMMENT", "开启自动评论", "评论模式", "评论内容", "语音评论", "作品范围", "素材识别",
                         "每日最大评论数", "同一作者评论间隔（分钟）", "发送与记录"},
                 {"COMMENT", "评论自动添加后缀", "后缀内容", "替换语音文件", "评论语音文件",
@@ -180,6 +180,7 @@ public final class ModuleSettingsReferenceTest {
                 {"自动评论", "auto-comment", "自动评论 > 评论内容与作品范围", "settings.toggle.开启自动评论"},
                 {"私信自动回复", "auto-reply", "自动回复 > 私聊与群聊", "settings.toggle.开启自动回复"},
                 {"评论回复", "comment-reply", "自动回复 > 接收评论回复", "settings.toggle.接收评论回复"},
+                {"弹幕回复", "danmaku-reply", "自动回复 > 接收弹幕回复", "settings.toggle.接收弹幕回复"},
                 {"导入配置", "backup", "扩展功能 > 配置备份", "config.backup.import"},
                 {"调试", "debug-logs", "关于 > 调试与日志", "debug.logs.enabled"},
                 {"#长按", "hash-long-press-voice", "评论相关 > #长按发送转语音（全局）", "settings.toggle.#长按发送转语音（全局）"},
@@ -2242,6 +2243,37 @@ public final class ModuleSettingsReferenceTest {
         assertTrue(toggle(reply, "开启自动回复").isChecked());
         assertFalse(store.load().automationEnabled);
         assertFalse(containsText(reply, "已暂停：自动化总开关关闭"));
+    }
+
+    @Test public void danmakuReceptionIsIndependentAndPreservesSharedVoicePreferenceAcrossProfiles() {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            store.putBoolean(LocalOptions.REPLY_VOICE, true);
+            View reply = openCategory("AUTO_REPLY");
+            Switch master = toggle(reply, "开启自动回复");
+            Switch danmaku = toggle(reply, "接收弹幕回复");
+            assertTrue(danmaku.isEnabled());
+            assertFalse(danmaku.isChecked());
+            danmaku.setChecked(true);
+            assertTrue(store.getBoolean(LocalOptions.DANMAKU_REPLY_ENABLED, false));
+            assertFalse(master.isChecked());
+            assertFalse(toggle(reply, "接收评论回复").isChecked());
+            assertFalse(store.load().automationEnabled);
+            assertTrue(containsText((View) danmaku.getParent(), "已暂停：自动回复未开启"));
+            master.setChecked(true);
+            assertFalse(containsText((View) danmaku.getParent(), "已暂停"));
+            assertTrue(toggle(reply, "语音回复").isChecked());
+            screen.dismissChildPages();
+
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+            Switch unsupported = toggle(openCategory("AUTO_REPLY"), "接收弹幕回复");
+            assertFalse(unsupported.isEnabled());
+            assertFalse(unsupported.isChecked());
+            assertTrue(store.getBoolean(LocalOptions.DANMAKU_REPLY_ENABLED, false));
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+        }
     }
 
     @Test public void commentReplyReceptionUsesTheSharedParentControlsWithoutEnablingTheMaster() {

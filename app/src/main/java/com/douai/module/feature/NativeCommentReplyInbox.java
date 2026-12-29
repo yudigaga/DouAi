@@ -85,6 +85,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
     private static final long REQUEST_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(20);
     private final Consumer<String> log;
     private final ThreadLookup threadLookup;
+    private final DanmakuReplyResolver danmaku;
     private final Method fetch, accountService, currentUser, parsePush, receivedGroupResolver;
     private final Method commentPayloadResolver, incomingResolver, replyDetailResolver, isReply, generalWork, cloneComment, effectiveCommentUser;
     private final Field api, responseStatus, responseItems, responseMore, responseMax, responseMin;
@@ -120,6 +121,11 @@ final class NativeCommentReplyInbox implements AutoCloseable {
 
     NativeCommentReplyInbox(HostScanReport report, ClassLoader loader, Consumer<String> log,
                             ThreadLookup threadLookup) throws Exception {
+        this(report, loader, log, threadLookup, null);
+    }
+
+    NativeCommentReplyInbox(HostScanReport report, ClassLoader loader, Consumer<String> log,
+                            ThreadLookup threadLookup, DanmakuReplyResolver.Lookup danmakuLookup) throws Exception {
         this.log = log;
         this.threadLookup = threadLookup;
         fetch = HostTargets.method(report, "comment_reply_notice_fetch", loader);
@@ -145,6 +151,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         commentClass = HostTargets.type(report, "comment_reply_comment_model", loader);
         userClass = HostTargets.type(report, "comment_reply_user_model", loader);
         workClass = HostTargets.type(report, "comment_reply_work_model", loader);
+        danmaku = danmakuLookup == null ? null : new DanmakuReplyResolver(noticeClass, userClass, workClass, danmakuLookup);
         effectiveCommentUser = report.getResults().containsKey("comment_reply_comment_user")
                 ? HostTargets.method(report, "comment_reply_comment_user", loader) : null;
         if (effectiveCommentUser != null && (Modifier.isStatic(effectiveCommentUser.getModifiers())
@@ -218,7 +225,15 @@ final class NativeCommentReplyInbox implements AutoCloseable {
     static NativeCommentReplyInbox install(XposedInterface framework, HostScanReport report,
                                           ClassLoader loader, Context context, Consumer<String> log,
                                           Runnable incomingSignal) throws Exception {
-        NativeCommentReplyInbox inbox = forHost(report, loader, context, log);
+        return install(framework, report, loader, context, log, incomingSignal, false);
+    }
+
+    static NativeCommentReplyInbox install(XposedInterface framework, HostScanReport report, ClassLoader loader,
+                                          Context context, Consumer<String> log, Runnable incomingSignal,
+                                          boolean danmaku) throws Exception {
+        NativeCommentReplyInbox inbox = danmaku
+                ? new NativeCommentReplyInbox(report, loader, log, null, new NativeDanmakuDetails(loader)::fetch)
+                : forHost(report, loader, context, log);
         try {
             Method receive = HostTargets.method(report, "comment_reply_push_receive", loader);
             if (receive.getParameterTypes().length != 2
@@ -226,7 +241,8 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                     || receive.getParameterTypes()[1] != boolean.class) {
                 throw new IllegalStateException("Comment reply push receiver contract changed");
             }
-            inbox.handle = framework.hook(receive).setId("DouAi.CommentReply.Incoming")
+            String hookId = danmaku ? "DouAi.DanmakuReply.Incoming" : "DouAi.CommentReply.Incoming";
+            inbox.handle = framework.hook(receive).setId(hookId)
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept(chain -> {
                         try {
                             if (!inbox.closed && inbox.isCommentPush(chain.getArg(0))) incomingSignal.run();
@@ -263,7 +279,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
 
     boolean isCommentPush(Object message) throws Exception {
         Object parsed = invoke(parsePush, null, message);
-        return parsed != null && "comment".equals(pushType.get(parsed));
+        return parsed != null && (danmaku == null ? "comment" : "danmaku").equals(pushType.get(parsed));
     }
 
     synchronized long baseline(long account, BooleanSupplier valid) throws Exception {
@@ -277,6 +293,17 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             Page page = page(account, group, max, min, valid);
             for (Object notice : page.items) {
                 if (!noticeClass.isInstance(notice)) throw new ScanFailure(FailureReason.NOTICE_MODEL);
+                if (danmaku != null) {
+                    long time = eventTime(notice, null);
+                    newest = Math.max(newest, time);
+                    String incomingId = danmaku.incomingId(notice);
+                    if (incomingId.isEmpty()) {
+                        DanmakuReplyResolver.Hint hint = danmaku.candidate(notice, id(noticeId.get(notice)), time, account);
+                        if (hint != null) incomingId = hint.incoming();
+                    }
+                    if (!incomingId.isEmpty()) ids.add(incomingId);
+                    continue;
+                }
                 NoticeModels model = readModels(notice);
                 models.observe(model, account);
                 newest = Math.max(newest, eventTime(notice, model.target));
@@ -292,6 +319,11 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             if (!page.more || seconds(page.min) > 0 && seconds(page.min) < newest) {
                 verifyAccount(account, valid);
                 baselineIds = new ArrayList<>(ids);
+                if (danmaku != null) {
+                    DouAiLog.event("danmaku_reply_inbox", "baseline_ready", "host_pages_evaluated",
+                            "pages=" + (index + 1) + ";notices=" + progress.totalItems + ";existing=" + ids.size());
+                    return newest > 0 ? newest : System.currentTimeMillis() / 1000;
+                }
                 DouAiLog.event("comment_reply_inbox", "baseline_ready", "host_pages_evaluated", "pages=" + (index + 1) + ";notices=" + progress.totalItems + ";existing_comments=" + ids.size());
                 safeLog("Comment reply inbox baseline ready: pages=" + (index + 1)
                         + "; notices=" + progress.totalItems + "; existing_comments=" + ids.size() + models.diagnostic());
@@ -323,6 +355,8 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         PaginationProgress progress = new PaginationProgress();
         ModelCounts models = new ModelCounts();
         Map<String, NativeCommentThreadLookup.Hint> hints = new LinkedHashMap<>();
+        Map<String, DanmakuReplyResolver.Hint> conversations = new LinkedHashMap<>();
+        Set<String> ambiguous = new HashSet<>();
         CommentReplyLedger.ScanIndex indexById = ledger == null ? null : ledger.scanIndex(account);
         int beforeStart = 0, noticeBeforeStart = 0;
         long max = 0, min = 0, newestNotice = 0;
@@ -330,6 +364,21 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             Page page = page(account, group, max, min, valid);
             for (Object notice : page.items) {
                 if (!noticeClass.isInstance(notice)) throw new ScanFailure(FailureReason.NOTICE_MODEL);
+                if (danmaku != null) {
+                    long time = eventTime(notice, null);
+                    newestNotice = Math.max(newestNotice, time);
+                    if (time < sinceSeconds || noticeDisabled.getBoolean(notice) || itemDisabled.getBoolean(notice)) continue;
+                    DanmakuReplyResolver.Hint hint = danmaku.candidate(notice, id(noticeId.get(notice)), time, account);
+                    if (hint == null || ambiguous.contains(hint.incoming())) continue;
+                    if (indexById != null && indexById.blockingStatus(hint.incoming()) != null) continue;
+                    DanmakuReplyResolver.Hint prior = conversations.putIfAbsent(hint.incoming(), hint);
+                    if (prior != null && (!prior.parent().equals(hint.parent()) || !prior.aid().equals(hint.aid())
+                            || !prior.sender().equals(hint.sender()))) {
+                        conversations.remove(hint.incoming());
+                        ambiguous.add(hint.incoming());
+                    }
+                    continue;
+                }
                 NoticeModels model = readModels(notice);
                 models.observe(model, account);
                 long arrival = eventTime(notice, model.target);
@@ -357,6 +406,10 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             if (complete || split) {
                 if (split) progress.requireProgress();
                 verifyAccount(account, valid);
+                if (!conversations.isEmpty()) {
+                    events.putAll(danmaku.resolve(account, conversations.values(), valid));
+                    verifyAccount(account, valid);
+                }
                 int threadRecovered = 0;
                 Set<PendingParent> pending = new HashSet<>();
                 for (NativeCommentThreadLookup.Hint hint : hints.values()) {
@@ -403,6 +456,12 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                     through = 0;
                 } else continuation = null;
                 scannedThrough = through;
+                if (danmaku != null) {
+                    DouAiLog.event("danmaku_reply_inbox", "scan_ready", "host_pages_evaluated",
+                            "pages=" + (index + 1) + ";notices=" + progress.totalItems + ";pairs=" + conversations.size()
+                                    + ";ambiguous=" + ambiguous.size() + ";replies=" + ordered.size() + ";more=" + split);
+                    return ordered;
+                }
                 DouAiLog.event("comment_reply_inbox", "scan_ready", "host_pages_evaluated", "pages=" + (index + 1) + ";notices=" + progress.totalItems + ";replies=" + ordered.size() + ";thread_recovered=" + threadRecovered + ";thread_pending=" + hints.size() + ";watermark_held=" + (through < newestNotice) + ";more=" + split + ";lookup_deferred=" + (!hints.isEmpty() && unchanged));
                 safeLog("Comment reply inbox scan complete: pages=" + (index + 1)
                         + "; notices=" + progress.totalItems + "; replies=" + ordered.size()
@@ -421,6 +480,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
 
     private int resolveReceivedGroup(long account, BooleanSupplier valid) throws Exception {
         verifyAccount(account, valid);
+        if (danmaku != null) return DanmakuReplyResolver.RECEIVED_GROUP;
         Object value;
         try { value = invoke(receivedGroupResolver, null); }
         catch (Exception failure) { throw new ScanFailure(FailureReason.ROUTE_RESOLUTION, failure); }
@@ -442,7 +502,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         if (service == null || !fetch.getDeclaringClass().isInstance(service)) {
             throw new ScanFailure(FailureReason.API_NOT_READY);
         }
-        // No subtype filter: the native comment tab combines received comments and replies.
+        // Fetch the native group without marking notifications as read.
         Object value;
         try {
             value = invoke(fetch, service, max, min, PAGE_SIZE, group, Integer.valueOf(0), 0,
@@ -853,7 +913,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             for (Object notice : page.items) {
                 String nid = id(noticeId.get(notice));
                 boolean fresh = !nid.isEmpty() && notices.add("n:" + nid);
-                Object target = resolveIncoming(notice);
+                Object target = danmaku == null ? resolveIncoming(notice) : null;
                 if (target != null) {
                     String commentId = id(cid.get(target));
                     if (!commentId.isEmpty() && notices.add("c:" + commentId)) fresh = true;

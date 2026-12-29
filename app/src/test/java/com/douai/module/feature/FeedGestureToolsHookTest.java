@@ -68,6 +68,12 @@ public final class FeedGestureToolsHookTest {
         final String aid;
         public String desc;
         public String share_url;
+        public int awemeType;
+        public String forwardItemId, duetOriginItemId;
+        public boolean getAd() { return false; }
+        public boolean isLive() { return false; }
+        public int getAwemeType() { return awemeType; }
+        public String getFromGroupId() { return awemeType == 13 ? forwardItemId : aid; }
         public String authorUid="10";
         public String getAuthorUid(){return authorUid;}
         public DownloadActionHookTest.VideoFixture video;
@@ -248,7 +254,8 @@ public final class FeedGestureToolsHookTest {
     @Test public void readingActionsKeepStableIdsAndAreIndividuallyAssignable() {
         String[] ids={"bookmark_add","reading_search","comment_search","bookmark_list","like",
                 "loop_a","loop_b","loop_cancel","resume_settings","stop_budget","author_speed","author_speed_rules",
-                "comment_bookmarks","subtitle_export","subtitle_ask","filter_author_temp","filter_music_temp","temporary_feed_rules"};
+                "comment_bookmarks","subtitle_export","subtitle_ask","filter_author_temp","filter_music_temp","temporary_feed_rules",
+                "previous_feed","mix_list","saved_places"};
         for(String id:ids) {
             assertTrue(Arrays.asList(FeedGestureToolsHook.ACTION_IDS).contains(id));
             assertEquals(id,FeedGestureToolsHook.regionAction(new LocalOptions(Map.of("double_tap_top_left",id)),"double_tap",0));
@@ -551,6 +558,61 @@ public final class FeedGestureToolsHookTest {
                 org.robolectric.shadows.ShadowDownloadManager downloads = org.robolectric.shadow.api.Shadow.extract(manager);
                 assertEquals(1, downloads.getRequestCount());
             }
+        }
+    }
+
+    @Test public void photoMenuCannotCaptureADifferentAccountOrAnUnconfirmedPage() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        var active = HostTargets.field(NativeFollowLists.class,"active");
+        Object previous = active.get(null);
+        var user = new java.util.concurrent.atomic.AtomicReference<>("42");
+        var service = new NativeFollowLists(() -> new NativeFollowLists.Account(user.get(),"sec"),
+                (kind,q) -> { throw new IllegalStateException(); }, null);
+        active.set(null,service);
+        try (Fixture f = new Fixture(Map.of("long_press_top_left","menu"))) {
+            var work = new Aweme("123");
+            work.images = List.of(new DownloadActionHookTest.ImageFixture(),new DownloadActionHookTest.ImageFixture());
+            f.holder.downloadAweme=work;
+            f.select();
+            f.longPress(0,0);
+            var menu=officialChoices();
+            var options=menu.getListView().getAdapter();
+            int at=0;
+            while(at<options.getCount()&&!"记住这张".equals(options.getItem(at)))at++;
+            assertTrue(at<options.getCount());
+            user.set("43");
+            menu.getListView().performItemClick(null,at,at);
+            ShadowLooper.idleMainLooper();
+            assertEquals("作品或账号已切换，请重新打开菜单",ShadowToast.getTextOfLatestToast());
+            f.longPress(0,0);
+            officialChoices().getListView().performItemClick(null,at,at);
+            ShadowLooper.idleMainLooper();
+            assertEquals("图片位置已变化或尚未确认，请重新选择",ShadowToast.getTextOfLatestToast());
+        } finally {
+            service.close();
+            active.set(null,previous);
+        }
+    }
+
+    @Test public void originMenuChecksTheDisplayedRelationshipAgainBeforeRouting() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Fixture f = new Fixture(Map.of("long_press_top_left", "menu"))) {
+            f.holder.downloadAweme = new Aweme("987");
+            f.holder.downloadAweme.awemeType = 13;
+            f.holder.downloadAweme.forwardItemId = "123";
+            f.select();
+            f.longPress(0,0);
+            var menu = officialChoices();
+            assertEquals("转发自", menu.getListView().getAdapter().getItem(0));
+            f.holder.downloadAweme.forwardItemId = "456";
+            menu.getListView().performItemClick(null,0,0);
+            ShadowLooper.idleMainLooper();
+            assertEquals("来源已变化，请重新打开菜单", ShadowToast.getTextOfLatestToast());
+            f.holder.downloadAweme.awemeType = 51;
+            f.holder.downloadAweme.forwardItemId = null;
+            f.holder.downloadAweme.duetOriginItemId = "765";
+            f.longPress(0,0);
+            assertEquals("合拍原作", officialChoices().getListView().getAdapter().getItem(0));
         }
     }
 

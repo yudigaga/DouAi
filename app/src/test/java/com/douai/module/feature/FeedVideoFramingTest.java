@@ -618,6 +618,131 @@ public class FeedVideoFramingTest {
         }
     }
 
+    @Test public void commentsKeepTheCurrentCropThroughNativeAnimationAndReframeOnClose() throws Throwable {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        try {
+            for(HostAdaptation.Profile profile:List.of(HostAdaptation.PROFILE_413,HostAdaptation.PROFILE_417)){
+                HostAdaptation.setCurrentProfile(profile);
+                try(FramingFixture f=new FramingFixture(true)){
+                    ViewTreeObserver tree=f.selectFramed();
+                    f.comments(true);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f,f.surface.getScaleX(),0f);
+                    var animation=new android.view.animation.ScaleAnimation(1f,.6f,1f,.6f);
+                    f.surface.setAnimation(animation);
+                    f.holder.w.setTranslationY(-60f);
+                    f.holder.w.layout(0,0,270,570);
+                    tree.dispatchOnGlobalLayout();
+                    tree.dispatchOnPreDraw();
+                    assertSame(animation,f.surface.getAnimation());
+                    assertEquals(-60f,f.holder.w.getTranslationY(),0f);
+                    assertEquals(1.25f,f.surface.getScaleY(),0f);
+                    f.comments(false);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f,f.surface.getScaleX(),0f);
+                    f.surface.clearAnimation();
+                    f.holder.w.setTranslationY(0f);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.1875f,f.surface.getScaleX(),0f);
+                    assertEquals(285f,f.surface.getY()+f.surface.getHeight()/2f,0f);
+                }
+            }
+        } finally {HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    @Test public void commentsPreserveTheVideoOnlyParentAndLeaveNativeChildMotionAlone() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            FrameLayout media=new FrameLayout(f.activity);
+            TextureView texture=new TextureView(f.activity);
+            f.holder.w.removeView(f.surface);
+            f.holder.w.addView(media,new FrameLayout.LayoutParams(270,480));
+            media.addView(texture,new FrameLayout.LayoutParams(270,480));
+            media.layout(0,120,270,600);
+            texture.layout(0,0,270,480);
+            f.holder.player=()->texture;
+            f.select();
+            ViewTreeObserver tree=f.holder.w.getViewTreeObserver();
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,media.getScaleX(),0f);
+            float offset=media.getTranslationY();
+            f.comments(true);
+            texture.setTranslationY(-20f);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,media.getScaleY(),0f);
+            assertEquals(offset,media.getTranslationY(),0f);
+            assertEquals(1f,texture.getScaleY(),0f);
+            assertEquals(-20f,texture.getTranslationY(),0f);
+            f.framing.setEnabled(false);
+            assertEquals(1f,media.getScaleX(),0f);
+            assertEquals(-20f,texture.getTranslationY(),0f);
+        }
+    }
+
+    @Test public void closingCommentsRecalculatesAnOffsetClearedByThePanel() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            f.surface.layout(0,90,270,570);
+            ViewTreeObserver tree=f.selectFramed();
+            assertEquals(-30f,f.surface.getTranslationY(),0f);
+            f.comments(true);
+            f.surface.setTranslationY(18f);
+            tree.dispatchOnPreDraw();
+            assertEquals(18f,f.surface.getTranslationY(),0f);
+            assertEquals(1.25f,f.surface.getScaleX(),0f);
+            f.surface.setTranslationY(0f);
+            f.comments(false);
+            tree.dispatchOnPreDraw();
+            assertEquals(-30f,f.surface.getTranslationY(),0f);
+            assertEquals(1.25f,f.surface.getScaleY(),0f);
+        }
+    }
+
+    @Test public void commentsKeepOnlyAnExistingCropOnTheSameWorkAndRenderer() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.comments(true);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleX(),0f);
+            f.bind(f.holder,new Work());
+            tree.dispatchOnPreDraw();
+            assertEquals(1f,f.surface.getScaleX(),0f);
+            f.comments(false);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleX(),0f);
+            f.comments(true);
+            SurfaceView other=new SurfaceView(f.activity);
+            f.holder.w.addView(other,new FrameLayout.LayoutParams(270,480));
+            other.layout(0,60,270,540);
+            f.holder.player=()->other;
+            tree.dispatchOnPreDraw();
+            assertEquals(1f,f.surface.getScaleX(),0f);
+            assertEquals(1f,other.getScaleX(),0f);
+        }
+    }
+
+    @Test public void commentsPreserveFixedCropAfterVerifiedResetAndRespectDisable() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.framing.setCropSettings(new VideoCropSettings(true,Mode.CROP_12_5,Mode.AUTO));
+            tree.dispatchOnPreDraw();
+            f.comments(true);
+            tree.dispatchOnPreDraw();
+            assertEquals(4f/3f,f.surface.getScaleX(),0f);
+            Runnable reset=f.prepareLayoutRecovery();
+            assertNotNull(reset);
+            f.surface.setScaleX(1f);
+            f.surface.setScaleY(1f);
+            f.holder.w.setScaleX(.8f);
+            f.holder.w.setScaleY(.8f);
+            reset.run();
+            tree.dispatchOnPreDraw();
+            assertEquals(4f/3f,f.surface.getScaleX(),0f);
+            assertEquals(4f/3f,f.surface.getScaleY(),0f);
+            f.framing.setEnabled(false);
+            assertEquals(1f,f.surface.getScaleX(),0f);
+            assertEquals(.8f,f.holder.w.getScaleX(),0f);
+        }
+    }
+
     @Test public void verifiedHostLayoutResetReframesNewBoundsBeforeDraw() throws Throwable {
         try (FramingFixture f=new FramingFixture(true)) {
             ViewTreeObserver tree=f.selectFramed();
@@ -1302,7 +1427,7 @@ public class FeedVideoFramingTest {
         }
         FramingFixture(boolean incoming, boolean bottomSpace) throws Exception {
             holder.w=visibleCard(activity);
-            Params params = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_413 ? holder.A2 : holder.B2;
+            Params params = params();
             params.mFeedContext.current=holder;
             holder.player=()->surface;
             holder.w.addView(surface,new FrameLayout.LayoutParams(270,480));
@@ -1357,6 +1482,14 @@ public class FeedVideoFramingTest {
             VideoPageEntryHookTest.add(results,id,owner.getMethod(name,args));
         }
 
+        private Params params(){
+            if(HostAdaptation.currentProfile()==HostAdaptation.PROFILE_417)return holder.M2;
+            return HostAdaptation.currentProfile()==HostAdaptation.PROFILE_413?holder.A2:holder.B2;
+        }
+        void comments(boolean open) throws Throwable {
+            String change=HostAdaptation.currentProfile()==HostAdaptation.PROFILE_417?"LJJIJIL":"LJJIJIIJIL";
+            harness.invoke(Dialog.class.getMethod(change,String.class,boolean.class),params().mFeedContext.L0,"comment_panel",open);
+        }
         void select() throws Throwable {harness.invoke(Holder.class.getMethod("selected"),holder);}
         ViewTreeObserver selectFramed() throws Throwable {
             select();
@@ -1390,6 +1523,7 @@ public class FeedVideoFramingTest {
         public FrameLayout w;
         public final Params B2=new Params();
         public final Params A2=new Params();
+        public final Params M2=new Params();
         private Work work=new Work();
         Runnable beforeBind;
         IFeedPlayerView player;
@@ -1426,7 +1560,8 @@ public class FeedVideoFramingTest {
     public static class Dialog {
         boolean open;
         public boolean comments(boolean unused){return open;}
-        public void LJJIJIIJIL(String name,boolean show){}
+        public void LJJIJIIJIL(String name,boolean show){open=show;}
+        public void LJJIJIL(String name,boolean show){open=show;}
     }
     public static class Work {
         private final Video video;

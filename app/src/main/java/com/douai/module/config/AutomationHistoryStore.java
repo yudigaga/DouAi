@@ -18,6 +18,7 @@ public final class AutomationHistoryStore {
     public static final String REPLY = "reply";
     public static final String COMMENT = "comment";
     public static final String COMMENT_REPLY = "comment_reply";
+    public static final String DANMAKU_REPLY = "danmaku_reply";
     public static final String DELIVERY_UNKNOWN = "unknown";
     public static final String DELIVERY_TEXT = "text";
     public static final String DELIVERY_VOICE = "voice";
@@ -63,7 +64,10 @@ public final class AutomationHistoryStore {
             persist(entries);
             long now = System.currentTimeMillis();
             SharedPreferences.Editor editor = preferences.edit().putLong("cleared_at_" + kind, now);
-            if (REPLY.equals(kind)) editor.putLong("cleared_at_" + COMMENT_REPLY, now);
+            if (REPLY.equals(kind)) {
+                editor.putLong("cleared_at_" + COMMENT_REPLY, now);
+                editor.putLong("cleared_at_" + DANMAKU_REPLY, now);
+            }
             editor.apply();
         }
     }
@@ -125,7 +129,11 @@ public final class AutomationHistoryStore {
     }
 
     private static boolean matchesKind(String requested, String stored) {
-        return requested.equals(stored) || REPLY.equals(requested) && COMMENT_REPLY.equals(stored);
+        return requested.equals(stored) || REPLY.equals(requested) && isNoticeReply(stored);
+    }
+
+    public static boolean isNoticeReply(String kind) {
+        return COMMENT_REPLY.equals(kind) || DANMAKU_REPLY.equals(kind);
     }
 
     private List<Entry> readAll() {
@@ -189,7 +197,7 @@ public final class AutomationHistoryStore {
     }
 
     private static void requireKind(String kind) {
-        if (!REPLY.equals(kind) && !COMMENT.equals(kind) && !COMMENT_REPLY.equals(kind)) {
+        if (!REPLY.equals(kind) && !COMMENT.equals(kind) && !isNoticeReply(kind)) {
             throw new IllegalArgumentException("Unknown automation kind");
         }
     }

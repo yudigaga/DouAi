@@ -15,6 +15,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.util.TypedValue;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -658,6 +659,111 @@ public class HomeUiCustomizationTest {
             custom.setOptions(options("{}",true));assertTrue(title.getTextSize()>0);assertEquals("推荐",title.getText().toString());
         } finally {custom.close();a.finish();}
     }
+    @Test public void singleLayerCollectChangesWithTheNativeStateAndResetsOnRebind() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        try {
+            FrameLayout root = new FrameLayout(activity);
+            android.widget.LinearLayout action = new android.widget.LinearLayout(activity);
+            action.setId(0x7f0a204e);
+            root.addView(action);
+            FrameLayout frame = new FrameLayout(activity);
+            frame.setId(0x7f0a236c);
+            action.addView(frame);
+            var image = new com.airbnb.lottie.LottieAnimationView(activity);
+            image.setId(0x7f0a2010);
+            frame.addView(image);
+            Drawable placeholder = new ColorDrawable(Color.GRAY);
+            image.setHostPlaceholder(placeholder);
+            String json = HomeUiCustomizationSettings.putIcons("{}", "feed_collect", fourIcons());
+            HomeUiCustomization custom = new HomeUiCustomization(root, options(json, false), null);
+            try {
+                custom.nativeCollectState(action, image, true);
+                custom.sync();
+                assertSame(placeholder, image.getDrawable());
+                Drawable nativeArtwork = new ColorDrawable(Color.RED);
+                image.completeComposition(nativeArtwork);
+                custom.sync();
+                assertEquals(Color.GREEN, drawColor(image.getDrawable()));
+                assertFalse(image.isSelected());
+                custom.nativeCollectState(action, image, false);
+                custom.sync();
+                assertEquals(Color.BLUE, drawColor(image.getDrawable()));
+                custom.nativeCollectState(action, image, true);
+                custom.sync();
+                assertEquals(Color.GREEN, drawColor(image.getDrawable()));
+                custom.nativeCollectState(action, image, null);
+                custom.sync();
+                assertEquals(Color.BLUE, drawColor(image.getDrawable()));
+                custom.nativeCollectState(new View(activity), image, true);
+                custom.sync();
+                assertEquals(Color.BLUE, drawColor(image.getDrawable()));
+                custom.close();
+                assertSame(nativeArtwork, image.getDrawable());
+            } finally { custom.close(); }
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();
+        }
+    }
+
+    @Test public void rightActionsShowThePressedVariantOnlyForTheirOwnGesture() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        try {
+            FrameLayout root = new FrameLayout(activity);
+            android.widget.RelativeLayout right = new android.widget.RelativeLayout(activity);
+            right.setId(0x7f0a3f0d);
+            root.addView(right);
+            android.widget.LinearLayout rail = new android.widget.LinearLayout(activity);
+            rail.setId(0x7f0a9c41);
+            right.addView(rail);
+            String json = "{}";
+            for (String key : List.of("feed_comment", "feed_share", "feed_follow")) {
+                json = HomeUiCustomizationSettings.putIcons(json, key, fourIcons());
+            }
+            int[] actions = {0x7f0a258e, 0x7f0aa884, 0x7f0a4512};
+            int[] icons = {0x7f0a24ae, 0x7f0aa801, 0x7f0a4503};
+            List<View> owners = new ArrayList<>();
+            List<ImageView> glyphs = new ArrayList<>();
+            for (int i = 0; i < icons.length; i++) {
+                FrameLayout action = new FrameLayout(activity);
+                action.setId(actions[i]);
+                action.setClickable(true);
+                ImageView image = new ImageView(activity);
+                image.setId(icons[i]);
+                image.setImageDrawable(new ColorDrawable(Color.RED));
+                action.addView(image);
+                rail.addView(action);
+                owners.add(action);
+                glyphs.add(image);
+            }
+            HomeUiCustomization custom = new HomeUiCustomization(root, options(json, false), null);
+            try {
+                for (int i = 0; i < owners.size(); i++) {
+                    View action = owners.get(i);
+                    action.layout(0, 0, 60, 60);
+                    MotionEvent down = MotionEvent.obtain(1, 1, MotionEvent.ACTION_DOWN, 30, 30, 0);
+                    try { assertTrue(action.dispatchTouchEvent(down)); }
+                    finally { down.recycle(); }
+                    custom.sync();
+                    for (int j = 0; j < glyphs.size(); j++)
+                        assertEquals(i == j ? Color.GREEN : Color.BLUE, drawColor(glyphs.get(j).getDrawable()));
+                    MotionEvent cancel = MotionEvent.obtain(1, 2, MotionEvent.ACTION_CANCEL, 30, 30, 0);
+                    try { assertTrue(action.dispatchTouchEvent(cancel)); }
+                    finally { cancel.recycle(); }
+                    custom.sync();
+                    assertEquals(Color.BLUE, drawColor(glyphs.get(i).getDrawable()));
+                }
+            } finally { custom.close(); }
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();
+        }
+    }
+
     @Test public void feedOverridesTargetImageChildrenAndSwitchOptionalSelectedImages() {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();FrameLayout root=new FrameLayout(a);
         ImageView slot=new ImageView(a);slot.setId(0x7f0a30de);Drawable slotOriginal=new ColorDrawable(Color.GRAY);slot.setImageDrawable(slotOriginal);root.addView(slot);

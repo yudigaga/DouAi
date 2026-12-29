@@ -39,7 +39,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     private final Map<View,Monitor> windows=new IdentityHashMap<>();
     private final Map<View,WeakReference<Activity>> known=new WeakHashMap<>();
     private final Set<Activity> resumed=Collections.newSetFromMap(new IdentityHashMap<>());
-    private LiquidGlassSettings settings;
+    private volatile LiquidGlassSettings settings;
     private LocalOptions options;
     private volatile boolean closed;
     private boolean interacting;
@@ -119,6 +119,15 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         return monitor==null?requestedPx:monitor.customization.nativeTopTitleSize(title,requestedPx);
     }
 
+    boolean compactRightActions() {
+        return !closed && settings.enabled;
+    }
+
+    void nativeCollectState(View owner, ImageView image, Boolean value) {
+        if (closed || Looper.myLooper() != main.getLooper()) return;
+        Monitor monitor = windows.get(image.getRootView());
+        if (monitor != null) monitor.customization.nativeCollectState(owner, image, value);
+    }
     public void onTouch(MotionEvent event) {
         onTouch(event,null);
     }

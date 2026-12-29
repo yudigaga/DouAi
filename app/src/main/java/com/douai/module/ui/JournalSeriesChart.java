@@ -69,7 +69,9 @@ final class JournalSeriesChart extends View {
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
         paint.setTextSize(font);
-        float left=paint.measureText(tick(ceiling))+8*density,right=getWidth()-5*density,top=font,base=getHeight()-font*1.65f-7*density;
+        float left = paint.measureText(tick(ceiling)) + 8 * density;
+        float right = getWidth() - (values.length == 2 ? 8 : 5) * density;
+        float top = font, base = getHeight() - font * 1.65f - 7 * density;
         float height=base-top;
         if(right<=left||height<=0)return;
         rule(c,left,base,right);rule(c,left,top,right);

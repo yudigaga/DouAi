@@ -25,6 +25,9 @@ public final class NativeReactionHostContractTest {
     private static final String AWEME = APP + "feed/model/Aweme;";
     private static final String VM = APP + "feed/quick/component/digg/DiggViewModel;";
     private static final String FEED = APP + "feed/quick/presenter/FeedDiggPresenter;";
+    private static final String COMMENT = APP + "feed/quick/presenter/FeedCommentPresenter;";
+    private static final String COLLECT_PRESENTER = APP + "collection/FeedCollectPresenterV2;";
+    private static final String SHARE = APP + "feed/quick/presenter/FeedSharePresenter;";
     private static final String CLIENT = APP + "platform/collect/base/CollectClient;";
     private static final String DATA = APP + "platform/collect/imp/aweme/CollectDataAweme;";
     private static final String CLICK = "Lkotlin/jvm/internal/ALambdaS4715S0100000_45;";
@@ -44,13 +47,16 @@ public final class NativeReactionHostContractTest {
         try (ZipFile zip = new ZipFile(apk)) {
             read(zip, 10, Set.of("Lcom/ss/ugc/aweme/LVideoBriefStruct;"));
             read(zip, 19, Set.of(APP + "feed/quick/presenter/FeedAsyncPresenter;"));
-            read(zip, 21, Set.of("LX/0dvK;", APP + "collection/FeedCollectPresenterV2;"));
+            read(zip, 21, Set.of("LX/0dvK;", COLLECT_PRESENTER, COMMENT, "LX/0dty;", "LX/0du3;",
+                    "LX/0d6p;", "LX/0d6q;"));
             read(zip, 24, Set.of(AWEME));
             read(zip, 32, Set.of("LX/0z60;", "LX/0zyt;", "LX/0zO6;", "LX/0zVh;", DATA,
                     APP + "common/BasePresenter;", APP + "favorites/model/CollectsResponse;"));
             read(zip, 40, Set.of(APP + "base/api/BaseResponse;"));
-            read(zip, 46, Set.of(VM, FEED, CLICK, CONTINUATION, "LX/1VQJ;", "LX/1VQM;", "LX/1VPx;", "LX/1VQI;",
+            read(zip, 46, Set.of(VM, FEED, SHARE, "LX/1VPU;", "LX/1VfU;", CLICK, CONTINUATION,
+                    "LX/1VQJ;", "LX/1VQM;", "LX/1VPx;", "LX/1VQI;",
                     "LX/1VQ0;", "LX/1VPw;", "LX/1VPR;", APP + "feed/quick/component/digg/icondigg/IconDiggPresenter;"));
+            read(zip, 51, Set.of("LX/1gLS;"));
             read(zip, 52, Set.of(CLIENT, ERROR, "LX/1j0F;", "LX/1j0G;", "LY/ACListenerS212S0300000_51;"));
         }
     }
@@ -67,6 +73,7 @@ public final class NativeReactionHostContractTest {
                     String name = method.getName() + "(" + String.join("", method.getParameterTypes()) + ")" + method.getReturnType();
                     names.add(name);
                     if (method.getImplementation() == null || !(owner.startsWith("LX/") || owner.equals(FEED)
+                            || owner.equals(COMMENT) || owner.equals(COLLECT_PRESENTER) || owner.equals(SHARE)
                             || owner.equals(CONTINUATION) || owner.equals(VM))) continue;
                     Set<String> references = new HashSet<>();
                     for (var ins : method.getImplementation().getInstructions())
@@ -121,10 +128,31 @@ public final class NativeReactionHostContractTest {
         assertTrue(calls.get(FEED + "->" + entry).contains(FEED + "->" + send));
     }
 
+    @Test public void leftHandExpansionUsesSeparateParentBindings() {
+        require("LX/0dty;", "LIZ()Z");
+        assertTrue(calls.get("LX/0du3;->LIZ(Landroid/view/View;)V").contains("LX/0ZFz;->LIZJ()I"));
+        Map<String, String> parents = Map.of(FEED, "LX/1VPU;", COMMENT, "LX/0d6p;",
+                COLLECT_PRESENTER, "LX/0d6q;", SHARE, "LX/1VfU;");
+        parents.forEach((presenter, binding) -> {
+            String constructor = binding + "-><init>(ZLandroid/view/View;" + presenter + ")V";
+            assertTrue(presenter, calls.entrySet().stream().anyMatch(e -> e.getKey().startsWith(presenter + "->")
+                    && e.getValue().contains("LX/0dty;->LIZ()Z") && e.getValue().contains(constructor)));
+            require(binding, "a:Z", "b:Landroid/view/View;", "run()V");
+            Set<String> refs = calls.get(binding + "->run()V");
+            assertTrue(binding, refs.contains("Landroid/view/View;->setClickable(Z)V"));
+            assertTrue(binding, refs.contains("Landroid/view/View;->setLongClickable(Z)V"));
+        });
+    }
+
     @Test public void workCollectionKeepsOriginalIdentityAndSeparateCallbacks() {
         require("LY/ACListenerS212S0300000_51;", "onClick(Landroid/view/View;)V", "$t:I",
                 "l0:Ljava/lang/Object;", "l2:Ljava/lang/Object;");
         require("LX/0dvK;", "LJIIIZ:" + AWEME);
+        require("LX/0dvK;", "LX/1gLS;", "onBind()V", "rootView()Landroid/view/View;",
+                "LJII()Lcom/airbnb/lottie/LottieAnimationView;");
+        require("LX/1gLS;", "LJI:Ljava/lang/Boolean;", "LIZIZ(Z)V", "LIZJ(Z)V");
+        assertTrue(calls.get("LX/1gLS;->LIZIZ(Z)V").contains("Ljava/lang/Boolean;->FALSE:Ljava/lang/Boolean;"));
+        assertTrue(calls.get("LX/1gLS;->LIZJ(Z)V").contains("Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;"));
         require(AWEME, "aid:" + STRING, "seriesHighlight:Lcom/ss/ugc/aweme/SeriesHighlight;",
                 "lvideoBrief:Lcom/ss/ugc/aweme/LVideoBriefStruct;");
         require("Lcom/ss/ugc/aweme/LVideoBriefStruct;", "highLightInfo:Lcom/ss/ugc/aweme/LVideoHighLight;");

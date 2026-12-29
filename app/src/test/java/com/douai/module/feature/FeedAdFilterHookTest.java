@@ -149,7 +149,12 @@ public final class FeedAdFilterHookTest {
         private int awemeType;
         public Object anchorInfo;
         public String desc;
+        public String aid;
+        public Object author;
+        public int isLivePhoto;
+        public String getAid() { return aid; }
         public Integer duration;
+        public long createTime;
         public Object video;
         public Object poiDcardStruct;
         public final AwemeStatisticsFixture statistics;
@@ -212,6 +217,38 @@ public final class FeedAdFilterHookTest {
     public static final class VideoDurationFixture {
         public int videoLength;
         VideoDurationFixture(int videoLength) { this.videoLength = videoLength; }
+    }
+
+    @Test public void likesGraceUsesPublicationSecondsOnlyOnSupportedProfiles() throws Throwable {
+        AtomicReference<XposedInterface.Hooker> installed = new AtomicReference<>();
+        FeedAdFilterHook hook = FeedAdFilterHook.install(createFramework(installed), createReport(),
+                getClass().getClassLoader(), filterSettings(false, false, false, false,
+                        false, "", false, 0, true, 500), ignored -> { });
+        var previous = com.douai.module.scan.HostAdaptation.currentProfile();
+        String key = com.douai.module.config.LocalOptions.MINIMUM_LIKES_GRACE_HOURS;
+        try {
+            AwemeFixture allowed = new AwemeFixture(false);
+            AwemeFixture recent = new AwemeFixture(false, false, false, null, "", 20000, 0);
+            AwemeFixture older = new AwemeFixture(false, false, false, null, "", 20000, 3);
+            AwemeFixture missing = new AwemeFixture(false, false, false, null, "", 20000, 5);
+            long now = System.currentTimeMillis() / 1000L;
+            recent.createTime = now - 60;
+            older.createTime = now - 8 * 3600;
+            List<AwemeFixture> source = List.of(recent, older, missing, allowed);
+            for (var profile : List.of(com.douai.module.scan.HostAdaptation.PROFILE_413,
+                    com.douai.module.scan.HostAdaptation.PROFILE_417)) {
+                com.douai.module.scan.HostAdaptation.setCurrentProfile(profile);
+                hook.setOptions(new com.douai.module.config.LocalOptions(Collections.singletonMap(key, "6")));
+                assertFeedKeeps(hook, installed.get(), source, List.of(recent, allowed));
+                hook.setOptions(new com.douai.module.config.LocalOptions(Collections.singletonMap(key, "24")));
+                assertFeedKeeps(hook, installed.get(), source, List.of(recent, older, allowed));
+            }
+            com.douai.module.scan.HostAdaptation.setCurrentProfile(com.douai.module.scan.HostAdaptation.PROFILE_410);
+            assertFeedKeeps(hook, installed.get(), source, List.of(allowed));
+        } finally {
+            com.douai.module.scan.HostAdaptation.setCurrentProfile(previous);
+            hook.close();
+        }
     }
 
     @Test public void longVideoAdapterUsesVideoLengthWhenAwemeDurationIsZero() throws Throwable {
@@ -514,7 +551,7 @@ public final class FeedAdFilterHookTest {
         assertEquals(Collections.singletonList(keep), page.items);
     }
 
-    private static FeatureSettings filterSettings(boolean ads, boolean lives, boolean images,
+    static FeatureSettings filterSettings(boolean ads, boolean lives, boolean images,
                                                   boolean cards, boolean keywordEnabled, String keyword,
                                                   boolean durationEnabled, int durationSeconds,
                                                   boolean likesEnabled, int minimumLikes) {
@@ -538,7 +575,7 @@ public final class FeedAdFilterHookTest {
         assertEquals(expected, page.items);
     }
 
-    private static HostScanReport createReport() {
+    static HostScanReport createReport() {
         List<RuleScanResult> results = Arrays.asList(
                 uniqueMethod("main_feed_api_v1", FeedApiFixture.class, "fetchRecommendFeedImmediate",
                         "()Lbolts/Task;"),
@@ -573,7 +610,7 @@ public final class FeedAdFilterHookTest {
         return "L" + type.getName().replace('.', '/') + ";";
     }
 
-    private static XposedInterface createFramework(AtomicReference<XposedInterface.Hooker> installed) {
+    static XposedInterface createFramework(AtomicReference<XposedInterface.Hooker> installed) {
         AtomicReference<XposedInterface.HookHandle> handle = new AtomicReference<>();
         handle.set((XposedInterface.HookHandle) Proxy.newProxyInstance(
                 XposedInterface.HookHandle.class.getClassLoader(),
@@ -595,7 +632,7 @@ public final class FeedAdFilterHookTest {
                 (proxy, method, args) -> "hook".equals(method.getName()) ? builder.get() : null);
     }
 
-    private static XposedInterface.Chain createChain(Object body, ApiResponseFixture response) {
+    static XposedInterface.Chain createChain(Object body, ApiResponseFixture response) {
         return (XposedInterface.Chain) Proxy.newProxyInstance(XposedInterface.Chain.class.getClassLoader(),
                 new Class<?>[]{XposedInterface.Chain.class},
                 (proxy, method, args) -> {

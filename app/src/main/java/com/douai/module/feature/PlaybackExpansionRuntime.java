@@ -17,18 +17,20 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   boolean paused(PlaybackPositionAccess.Snapshot s); boolean seek(PlaybackPositionAccess.Snapshot s,long ms);
   default boolean explicitlyPaused(PlaybackPositionAccess.Snapshot s){return paused(s);}
   default boolean pendingBookmark(Activity owner,String account,String aid){return false;}
+  default MixEpisode mixEpisode(String aid){return null;}
   void pause(PlaybackPositionAccess.Snapshot s); void stopped(); void notice(String text); void mode(String mode);
  }
  final PlaybackLoopController loop=new PlaybackLoopController();
  final PlaybackStopBudget budget=new PlaybackStopBudget();
  final ResumePlaybackController resume=new ResumePlaybackController();
+ final MixWatchlist mixes;
  private final Host host;private final ResumeProgressStore store;
  private final Handler main=new Handler(Looper.getMainLooper());
  private final ExecutorService io=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"DouAi-resume");t.setDaemon(true);return t;});
  private String account,aid;private long epoch,accountEpoch,lastSave=-5000;private boolean closed,loading,blocked;
  private ResumeProgressStore.Entry saved,lastVerified;private android.app.AlertDialog prompt;
  private final Runnable tick=new Runnable(){public void run(){if(closed)return;checkTimer();checkResume();if(budget.isActive()||resume.pending(account,aid,SystemClock.elapsedRealtime()))main.postDelayed(this,200);}};
- PlaybackExpansionRuntime(Host host,File dir){this.host=host;store=new ResumeProgressStore(dir);main.post(tick);}
+ PlaybackExpansionRuntime(Host host,File dir){this.host=host;store=new ResumeProgressStore(dir);mixes=new MixWatchlist(host,dir,io);main.post(tick);}
  private volatile long stopVersion;
  private boolean pauseObserved,suspended;
  private java.lang.ref.WeakReference<Object> entryHolder=new java.lang.ref.WeakReference<>(null),entryOwner=new java.lang.ref.WeakReference<>(null);
@@ -51,6 +53,7 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   }
   entryHolder=new java.lang.ref.WeakReference<>(holder);entryOwner=new java.lang.ref.WeakReference<>(owner);suspended=false;resume.reset();
   account=uid;accountEpoch=currentAccountEpoch;aid=id;lastVerified=null;blocked=false;epoch++;resume.enter(uid,id,SystemClock.elapsedRealtime());saved=null;loading=false;main.removeCallbacks(tick);main.post(tick);
+  mixes.enter(uid,currentAccountEpoch,id);
   if(!PlaybackBookmarkStore.id(uid)||!PlaybackBookmarkStore.id(id)||"off".equals(host.mode())){resume.cancel();return;}
   long token=epoch;loading=true;
   io.execute(()->{ResumeProgressStore.Entry result=null;try{result=store.get(uid,id,System.currentTimeMillis());}catch(Exception ignored){}
@@ -69,6 +72,24 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  }
  private boolean owns(PlaybackPositionAccess.Snapshot s){return s!=null&&ownsAccount()&&java.util.Objects.equals(aid,s.aid);}
  private void dismissPrompt(){if(prompt!=null){prompt.dismiss();prompt=null;}}
+ boolean repeatSubtitle(Activity owner,String uid,String work,long start,long end){
+  if(closed||blocked||suspended||owner==null||host.owner()!=owner||!java.util.Objects.equals(account,uid)
+          ||!java.util.Objects.equals(aid,work))return false;
+  PlaybackPositionAccess.Snapshot s=host.snapshot();
+  if(!owns(s)||!loop.subtitle(uid,s,start,end))return false;
+  epoch++;resume.cancel();dismissPrompt();host.stopped();
+  boolean paused=host.paused(s);
+  long target=loop.target(uid,s,paused,SystemClock.elapsedRealtime());
+  if(target>=0&&!host.seek(s,target)){loop.cancel();return false;}
+  host.notice(paused?"已设置复听，继续播放后从起点循环":"已开启按句复听");
+  return true;
+ }
+ boolean hasSubtitleLoop(Activity owner,String uid,String work){
+  if(closed||suspended||owner==null||host.owner()!=owner||!java.util.Objects.equals(account,uid)
+          ||!java.util.Objects.equals(aid,work))return false;
+  PlaybackPositionAccess.Snapshot s=host.snapshot();
+  return s==null?awaitingSubtitle(work):owns(s)&&loop.isSubtitleFor(uid,work,s.player);
+ }
  private void checkResume(){
   if(closed||suspended||loading||blocked||"off".equals(host.mode())||!resume.pending(account,aid,SystemClock.elapsedRealtime()))return;
   if(!ResumePlaybackController.eligible(saved)){resume.cancel();return;}
@@ -95,12 +116,17 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   checkResume();
  }
  private void sample(boolean force){
-  if("off".equals(host.mode())||!PlaybackBookmarkStore.id(account))return;
+  boolean global=!"off".equals(host.mode());
+  if((!global&&!mixes.tracking())||!PlaybackBookmarkStore.id(account))return;
   PlaybackPositionAccess.Snapshot s=host.snapshot();
-  if(owns(s))lastVerified=new ResumeProgressStore.Entry(s.aid,s.millis,s.duration,System.currentTimeMillis(),epoch);
+  if(owns(s)){
+   if(global)lastVerified=new ResumeProgressStore.Entry(s.aid,s.millis,s.duration,System.currentTimeMillis(),epoch);
+   mixes.sample(s,force);
+  }
   flush(force);
  }
  private void flush(boolean force){
+  mixes.flush(force);
   if("off".equals(host.mode())||!PlaybackBookmarkStore.id(account))return;
   long now=SystemClock.elapsedRealtime();if(lastVerified==null||(!force&&now-lastSave<5000))return;
   // A departing holder may already be rebound: flush the last verified primitive snapshot.
@@ -121,17 +147,27 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
   blocked=true;pauseObserved=host.explicitlyPaused(s);
   host.pause(s);
  }
+ private boolean awaitingSubtitle(String id){
+  // A terminal callback may lose the position before the foreground holder changes.
+  return !suspended&&host.owner()!=null&&java.util.Objects.equals(id,aid)&&ownsAccount()&&loop.awaitingSubtitle(account,id);
+ }
  boolean completion(String id,long session){
-  checkTimer();PlaybackPositionAccess.Snapshot s=host.snapshot();if(suspended||!owns(s)||!s.aid.equals(id))return false;
+  checkTimer();PlaybackPositionAccess.Snapshot s=host.snapshot();
+  if(s==null)return awaitingSubtitle(id);
+  if(suspended||!owns(s)||!s.aid.equals(id))return false;
   if(blocked)return true;
   if(loop.isActiveFor(account,id,s.player)){
    long target=loop.target(account,s,host.explicitlyPaused(s),SystemClock.elapsedRealtime(),true);
    if(target>=0&&!host.seek(s,target)){loop.cancel();host.notice("循环定位失败，已取消 A-B");}
    return true;
   }
+  mixes.completed(s);
   if(budget.onVerifiedCompletion(account,id,session)){stop();return true;}return false;
  }
- boolean blocks(String id){checkTimer();PlaybackPositionAccess.Snapshot s=host.snapshot();return owns(s)&&s.aid.equals(id)&&(blocked||loop.isActiveFor(account,id,s.player));}
+ boolean blocks(String id){
+  checkTimer();PlaybackPositionAccess.Snapshot s=host.snapshot();
+  return s==null?awaitingSubtitle(id):owns(s)&&s.aid.equals(id)&&(blocked||loop.isActiveFor(account,id,s.player));
+ }
 
  void action(String action){
   Activity owner=host.owner();if(owner==null)return;PlaybackPositionAccess.Snapshot s=host.snapshot();
@@ -159,5 +195,5 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
    default:break;
   }
  }
- @Override public void close(){if(closed)return;leave();closed=true;main.removeCallbacks(tick);budget.cancel();io.shutdown();}
+ @Override public void close(){if(closed)return;leave();closed=true;main.removeCallbacks(tick);budget.cancel();mixes.close();io.shutdown();}
 }

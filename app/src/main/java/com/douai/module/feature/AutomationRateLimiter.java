@@ -3,6 +3,7 @@ package com.douai.module.feature;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.douai.module.config.AutomationHistoryStore;
 import com.douai.module.config.LocalOptions;
 
 import org.json.JSONException;
@@ -168,11 +169,11 @@ public final class AutomationRateLimiter {
     }
 
     private static boolean validKind(String kind) {
-        return "comment".equals(kind) || "reply".equals(kind) || "comment_reply".equals(kind);
+        return "comment".equals(kind) || "reply".equals(kind) || AutomationHistoryStore.isNoticeReply(kind);
     }
 
-    /** Comment replies are part of automatic replies, including reservations written by older builds. */
-    private static String canonicalKind(String kind) { return "comment_reply".equals(kind) ? "reply" : kind; }
+    /** All reply channels share reservations, including those written by older builds. */
+    private static String canonicalKind(String kind) { return AutomationHistoryStore.isNoticeReply(kind) ? "reply" : kind; }
 
     private static final class Record {
         final String key;

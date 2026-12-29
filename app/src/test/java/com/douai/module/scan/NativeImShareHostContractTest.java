@@ -12,6 +12,7 @@ import java.io.BufferedInputStream;
 import java.io.File;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipFile;
@@ -32,6 +33,11 @@ public final class NativeImShareHostContractTest {
     private static final String HANDLER = "Lcom/bytedance/im/core/internal/link/handler/sendmsg/SendMsgHandler;";
     private static final String STR = "Ljava/lang/String;", LIST = "Ljava/util/List;";
     private static final String PIPE = "(Ljava/lang/Object;LX/1V30;)Lio/reactivex/Observable;";
+    private static final String HEAD = APP + "im/sdk/share/panel/";
+    private static final String AVATAR = APP + "base/ui/AvatarImageView;";
+    private static final String VIEW_MODEL = HEAD + "viewmodel/SharePanelViewModel;";
+    private static final String CONTACT_USER = APP + "im/service/model/IMUser;";
+    private static final String CHAT = "Lcom/bytedance/ies/im/core/api/client/ConversationModel$Companion;";
     private static final Map<String, Set<String>> members = new HashMap<>();
     private static final Map<String, Set<String>> calls = new HashMap<>();
 
@@ -41,7 +47,11 @@ public final class NativeImShareHostContractTest {
         File apk = new File(path);
         assumeTrue(HostApkTestProfile.profile(apk) == HostAdaptation.PROFILE_417);
         try (ZipFile zip = new ZipFile(apk)) {
-            read(zip, 24, Set.of(MSG, HANDLER, "LX/0jHI;", "LX/0jIS;", "LX/0jBQ;", "LX/0jBR;", "LX/0jBF;"));
+            read(zip, 13, Set.of(HEAD + "viewholder/SharePanelHeadViewHolder;", HEAD + "viewholder/BaseSharePanelViewHolder;",
+                    HEAD + "adapter/v2/viewholder/SharePanelHeadViewHolder;", HEAD + "adapter/v2/viewholder/BaseSharePanelViewHolder;",
+                    VIEW_MODEL));
+            read(zip, 24, Set.of(MSG, CHAT, HANDLER, "LX/0jHI;", "LX/0jIS;", "LX/0jBQ;", "LX/0jBR;", "LX/0jBF;"));
+            read(zip, 27, Set.of(CONTACT_USER));
             read(zip, 30, Set.of(CONTENT, APP + "im/sdk/chat/model/SharePictureContent;"));
             read(zip, 31, Set.of(PKG, "LX/0y6l;", "LY/AkS1296S0200000_30;", "LX/0xtm;",
                     APP + "shareplatform/ui/ShareChannelPresenter;", APP + "shareplatform/root/ShareChannelModel;",
@@ -49,6 +59,23 @@ public final class NativeImShareHostContractTest {
             read(zip, 41, Set.of("LX/1Kh9;"));
             read(zip, 46, Set.of(PANEL, SEND, "LX/1V3Q;", "LX/1W2l;", "LX/1V38;", "LX/1V30;", "LX/1V3B;",
                     "LX/1V2z;", "LX/1Vze;", "LX/1W4x;", "LX/1W4y;", APP + "utils/ACListenerS618S0100000_45;"));
+        }
+    }
+
+    @Test public void bothShareAvatarBindersResolveAnImUserAndTheActualSharePackage() {
+        has(MSG, "sender:J");
+        has(VIEW_MODEL, "f:" + PKG);
+        has(CONTACT_USER, "uid:" + STR, "getUidS()" + STR);
+        uses(CONTACT_USER + "->getUidS()" + STR, CONTACT_USER + "->uid:" + STR);
+        has(CHAT, "LIZIZ(" + STR + ")" + STR);
+        for (boolean modern : List.of(false, true)) {
+            String parent = HEAD + (modern ? "adapter/v2/" : "") + "viewholder/";
+            String holder = parent + "SharePanelHeadViewHolder;";
+            String base = parent + "BaseSharePanelViewHolder;";
+            String bind = (modern ? "B3" : "A3") + "(" + RECEIVER + ")V";
+            has(base, (modern ? "b:" : "d:") + RECEIVER, (modern ? "d:" : "a:") + VIEW_MODEL);
+            has(holder, base, bind, "f:" + AVATAR);
+            uses(holder + "->" + bind, CHAT + "->LIZIZ(" + STR + ")" + STR);
         }
     }
 

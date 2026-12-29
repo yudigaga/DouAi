@@ -38,6 +38,54 @@ class CommentSearchMiuixTest {
     private var surface: MiuixCommentSearch? = null
     @After fun close() { compose.runOnUiThread { dialog?.dismiss(); surface?.close() } }
 
+    @Test fun timeButtonsSeekWhileCommentBodiesOpenTheGroupAndKeepTheQuestionScope() {
+        var seek = 0L
+        var selected = ""
+        var asked = 0L
+        val first = MiuixCommentSearch.Entry("31", "评论", "00:42 天空为什么这么蓝")
+        val second = MiuixCommentSearch.Entry("32", "楼中楼回复", "00:42 曝光要怎么调")
+        val rows = listOf(first, second)
+        val groups = listOf(MiuixCommentSearch.Segment(42000L, "00:42", rows))
+        fun create() {
+            surface = MiuixCommentSearch(compose.activity, {}, { selected = it }, {}).apply {
+                setSeekAction { seek = it }
+                setQuestionAction { asked = activeSegmentMillis() }
+                setSummaryAction {}
+                render("已加载 2 条", rows, true, false, "加载更多评论")
+                setSegments(groups, 2)
+            }
+            dialog = MiuixDialogBuilder(compose.activity, true).setTitle("查找评论")
+                .setView(surface!!.view).setNegativeButton("关闭", null).show()
+        }
+        compose.runOnUiThread { create() }
+        compose.onNodeWithTag("comment.search.query").performTextReplacement("00:42")
+        compose.onNodeWithTag("comment.search.segments").performClick()
+        compose.onNodeWithTag("comment.search.seek.42000").assertIsNotEnabled()
+        compose.runOnUiThread { surface!!.setSeekDuration(90_000L) }
+        save("comment-segments")
+        compose.onNodeWithTag("comment.search.seek.42000").performClick()
+        compose.runOnIdle { assertEquals(42000L, seek); assertEquals("", selected) }
+        compose.onNodeWithTag("comment.search.group.42000").performClick()
+        compose.onNodeWithTag("comment.search.ask").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(42000L, asked) }
+        compose.onNodeWithTag("comment.search.row.32").performClick()
+        compose.runOnIdle {
+            assertEquals("32", selected)
+            val position = surface!!.position()!!
+            dialog!!.dismiss()
+            surface!!.close()
+            create()
+            surface!!.restore(position)
+        }
+        compose.onNodeWithTag("comment.search.row.31").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("00:42", surface!!.query()) }
+        compose.onNodeWithTag("comment.search.segments").performClick()
+        compose.onNodeWithTag("comment.search.group.42000").assertIsDisplayed()
+        compose.runOnUiThread { surface!!.setSegments(emptyList(), 0) }
+        compose.onNodeWithTag("comment.search.segments").assertDoesNotExist()
+        compose.runOnIdle { assertNull(surface!!.position()) }
+    }
+
     @Test fun pagingUpdatesTheSameMiuixSurfaceWithoutClearingItsQuery() {
         var requests = 0
         var selected = ""

@@ -1,6 +1,10 @@
 package com.douai.module.feature;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -13,24 +17,62 @@ final class LoadedCommentIndex {
     static boolean id(String value) { return value!=null && ID.matcher(value).matches(); }
     static Long timestamp(Object value){return value instanceof Number&&((Number)value).longValue()>0?((Number)value).longValue():null;}
     static final class Row {
-        final String id,root,text,asr;
+        final String id,root,text,asr,direct,author,translation;
         final int position;
         final int media;
         final String authorUid;
         final Boolean authorPublished,authorDigged;
         final Long likes,created;
+        final long[] times;
+        private final byte[] clippedBodyDigest;
         Row(String id,String root,String text,String asr,int position) {
             this(id,root,text,asr,position,0,"",null,null,null,null);
         }
         Row(String id,String root,String text,String asr,int position,int media,String authorUid,Boolean authorPublished,Boolean authorDigged,Long likes,Long created) {
-            this.id=id;this.root=root;this.text=clip(text);this.asr=clip(asr);this.position=position;
-            this.media=media;this.authorUid=authorUid;this.authorPublished=authorPublished;this.authorDigged=authorDigged;this.likes=likes;this.created=created;
+            this(id,root,text,asr,position,media,authorUid,authorPublished,authorDigged,likes,created,CommentSegments.NONE);
         }
-        Row folded(){return new Row(id,root,text,asr,-1,media,authorUid,authorPublished,authorDigged,likes,created);}
-        private static String clip(String value) { return value==null ? "" : value.substring(0,Math.min(value.length(),TEXT_LIMIT)); }
+        Row(String id,String root,String text,String asr,int position,int media,String authorUid,Boolean authorPublished,Boolean authorDigged,Long likes,Long created,long[] times) {
+            this(id,root,text,asr,position,media,authorUid,authorPublished,authorDigged,likes,created,times,
+                    root,"","");
+        }
+        Row(String id,String root,String text,String asr,int position,int media,String authorUid,Boolean authorPublished,
+            Boolean authorDigged,Long likes,Long created,long[] times,String direct,String author,String translation) {
+            this.id=id;this.root=root;this.text=clip(text);this.asr=clip(asr);this.position=position;
+            clippedBodyDigest = text != null && text.length() > TEXT_LIMIT ? digest(text) : null;
+            this.media=media;this.authorUid=authorUid;this.authorPublished=authorPublished;this.authorDigged=authorDigged;this.likes=likes;this.created=created;
+            this.times=position<0 || times.length==0 ? CommentSegments.NONE : times.clone();
+            this.direct=direct;
+            this.author=clip(author);
+            this.translation=position<0?"":clip(translation);
+        }
+        Row folded(){return new Row(id,root,text,asr,-1,media,authorUid,authorPublished,authorDigged,likes,created,
+                CommentSegments.NONE,direct,author,"");}
+        private static String clip(String value) {
+            if (value == null) return "";
+            if (value.length() <= TEXT_LIMIT) return value;
+            int end = TEXT_LIMIT;
+            if (Character.isSurrogatePair(value.charAt(end - 1), value.charAt(end))) end--;
+            return value.substring(0, end);
+        }
+        // Detect edits past the indexed excerpt without retaining the rest of a long comment.
+        private static byte[] digest(String value) {
+            try { return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)); }
+            catch (NoSuchAlgorithmException e) { throw new AssertionError(e); }
+        }
+        boolean clipped() { return clippedBodyDigest != null; }
+        boolean sameBody(Row other) {
+            return text.equals(other.text) && Arrays.equals(clippedBodyDigest, other.clippedBodyDigest);
+        }
+        boolean translationHit(String query) {
+            if (translation.isEmpty()) return false;
+            if (query.isEmpty()) return text.isEmpty() && asr.isEmpty();
+            String key = query.toLowerCase(Locale.ROOT);
+            return !text.toLowerCase(Locale.ROOT).contains(key) && !asr.toLowerCase(Locale.ROOT).contains(key)
+                    && translation.toLowerCase(Locale.ROOT).contains(key);
+        }
         String match(String query) {
             String q=query.toLowerCase(Locale.ROOT);
-            for(String s:new String[]{text,asr}) {
+            for(String s:new String[]{text,asr,translation}) {
                 int at=s.toLowerCase(Locale.ROOT).indexOf(q);
                 if(at>=0 && !s.isEmpty()) {
                     int from=Math.max(0,Math.min(s.length(),at)-24), end=Math.min(s.length(),from+110);

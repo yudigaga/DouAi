@@ -2,6 +2,7 @@ package com.douai.module.config;
 
 import com.douai.module.feature.AutomationScopePolicy;
 import com.douai.module.feature.ContentScopePolicy;
+import com.douai.module.scan.HostAdaptation;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -44,13 +45,22 @@ public final class AutomationMessageSettings implements SettingsStore {
         changed.run();
     }
 
+    public static boolean canConfigureDanmakuReplies() {
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        return profile == null || profile == HostAdaptation.PROFILE_417;
+    }
+
     public void setEnabled(String kind, boolean value) {
-        if (!"comment_reply".equals(kind)) requireKind(kind);
-        if (closed) return;
         if ("comment_reply".equals(kind)) {
             putBoolean(LocalOptions.COMMENT_REPLY_ENABLED, value);
             return;
         }
+        if ("danmaku_reply".equals(kind)) {
+            if (!value || canConfigureDanmakuReplies()) putBoolean(LocalOptions.DANMAKU_REPLY_ENABLED, value);
+            return;
+        }
+        requireKind(kind);
+        if (closed) return;
         boolean comment = "comment".equals(kind);
         putBoolean(comment ? "native_auto_comment" : "native_auto_reply", value);
         FeatureSettings current = load();

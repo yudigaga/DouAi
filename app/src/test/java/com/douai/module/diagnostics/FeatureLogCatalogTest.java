@@ -42,6 +42,7 @@ public final class FeatureLogCatalogTest {
     @Test public void themeWindowAndTouchHooksShareTheActualCapabilityWithoutRestoringTheRetiredFilter() {
         assertEquals("liquid_glass",FeatureLogCatalog.forHook("DouAi.Advanced.liquid_glass.0"));
         assertEquals("liquid_glass",FeatureLogCatalog.forHook("DouAi.Advanced.liquid_glass_touch.3"));
+        assertEquals("liquid_glass",FeatureLogCatalog.forHook("DouAi.Advanced.liquid_glass_collect.1"));
         assertEquals("liquid_glass_touch_future",FeatureLogCatalog.forHook("DouAi.Advanced.liquid_glass_touch_future.0"));
         assertEquals("unmapped_hook",FeatureLogCatalog.forHook("DouAi.HomeTab.Filter"));
         assertEquals(ConfigurationCatalog.Feature.FEED_UI,entry("home_navigation").consumer);

@@ -6,6 +6,7 @@ import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.Field;
 import com.android.tools.smali.dexlib2.iface.Method;
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction;
 import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue;
 import java.io.*;
 import java.util.*;
@@ -106,6 +107,8 @@ public class LoadedCommentHostContractTest {
         String renderer = commentRoot + "commentlist/listcontainer/commentlist/refactor/CommentListRecyclerUiModule;";
         String row = host417 ? "LX/0e4y;" : "LX/0fB9;";
         String comment = commentRoot + "model/Comment;";
+        String span = "Lcom/ss/android/ugc/aweme/model/TextExtraStruct;";
+        String timer = commentRoot + "adapter/vh/components/spans/CommentTimeCommentSpanDelegate;";
         String audio = commentRoot + "model/CommentAudioStruct;";
         String page = commentRoot + "model/CommentItemList;";
         String fetch = commentRoot + "commentlist/listcontainer/commentlist/CommentListDataFetchHelper;";
@@ -117,7 +120,7 @@ public class LoadedCommentHostContractTest {
         String accountService = "Lcom/ss/android/ugc/aweme/account/AccountProxyService;";
         String accountUser = "Lcom/ss/android/ugc/aweme/account/service/IAccountUserService;";
         String author = "Lcom/ss/android/ugc/aweme/profile/model/User;";
-        Set<String> wanted = new HashSet<>(List.of(fragment, adapter, renderer, row, comment, audio, accountService,
+        Set<String> wanted = new HashSet<>(List.of(fragment, adapter, renderer, row, comment, span, timer, audio, accountService,
                 accountUser, page, fetch, fetchState, registry, request));
         if (host417) wanted.add(author);
         Map<String, ClassDef> classes = new HashMap<>();
@@ -151,6 +154,12 @@ public class LoadedCommentHostContractTest {
         declared(classes.get(row), "getComment", comment);
         for (String property : List.of("cid", "awemeId", "text", "rootCommentId", "replyId"))
             assertTrue(property, hasField(classes.get(comment), property, string));
+        assertEquals("textExtra", wireField(classes.get(comment), "text_extra", list));
+        for (String property : List.of("type", "start", "end"))
+            assertEquals(property, wireField(classes.get(span), property, "I"));
+        var typeCode = declared(classes.get(timer), "type", "I").getImplementation().getInstructions().iterator();
+        assertEquals(18, ((NarrowLiteralInstruction) typeCode.next()).getNarrowLiteral());
+        assertEquals(com.android.tools.smali.dexlib2.Opcode.RETURN, typeCode.next().getOpcode());
         assertTrue(hasField(classes.get(renderer), "g", "Landroidx/fragment/app/Fragment;"));
         assertTrue(references(declared(classes.get(renderer), host417 ? "LJJL" : "LJJJJLL", "V", list, "Z"))
                 .contains(renderer + "->g:Landroidx/fragment/app/Fragment;"));

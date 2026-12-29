@@ -24,6 +24,40 @@ import androidx.compose.ui.test.onAllNodesWithTag
 @RunWith(RobolectricTestRunner::class) @Config(sdk=[35],qualifiers="w360dp-h720dp-mdpi")
 class PlaybackBookmarksMiuixTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @Test @Config(sdk=[28,35]) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun photoRowsOpenDirectlyAndHaveIndependentNoteActions() {
+        lateinit var dialog: AlertDialog
+        lateinit var surface: MiuixPlaybackBookmarks
+        val actions = mutableListOf<String>()
+        compose.runOnUiThread {
+            surface = MiuixPlaybackBookmarks(compose.activity, listOf(
+                MiuixPlaybackBookmarks.Row("p", "123", "第 3 / 5 张", "观景台路线", "林野", "环岛一日游", null),
+                MiuixPlaybackBookmarks.Row("q", "123", "第 5 / 5 张", "末班车", "林野", "环岛一日游", null)
+            )) { actions.add("open " + it) }
+            surface.setPhotoActions { actions.add("manage " + it) }
+            dialog = MiuixDialogBuilder(compose.activity,true).setTitle("图集书签")
+                .setView(surface.view).setNegativeButton("关闭",null).setNeutralButton("时间点",null).show()
+        }
+        try {
+            compose.onNodeWithText("第 3 / 5 张  观景台路线").assertIsDisplayed()
+            compose.onNodeWithTag("bookmark.manage.p").performClick()
+            if (android.os.Build.VERSION.SDK_INT == 28) System.getenv("DOUAI_CHAT_SCREENSHOTS")?.let { path ->
+                compose.runOnIdle {
+                    val root = dialog.window!!.decorView
+                    val image = Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
+                    root.draw(Canvas(image))
+                    File(path,"photo-bookmarks.png").apply { parentFile?.mkdirs() }.outputStream().use {
+                        assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+                    }
+                    image.recycle()
+                }
+            }
+            compose.onNodeWithTag("bookmark.query").performTextReplacement("末班车")
+            compose.onNodeWithTag("bookmark.row.p").assertDoesNotExist()
+            compose.onNodeWithTag("bookmark.row.q").performClick()
+            compose.runOnIdle { assertEquals(listOf("manage p","open q"),actions) }
+        } finally { compose.runOnUiThread { dialog.dismiss(); surface.close() } }
+    }
     @Test fun distinguishAndFindSameWorkMarksByAuthorDescriptionAndMemo(){
         lateinit var dialog:AlertDialog
         lateinit var surface:MiuixPlaybackBookmarks

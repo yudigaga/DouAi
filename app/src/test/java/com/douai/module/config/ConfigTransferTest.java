@@ -678,6 +678,7 @@ public final class ConfigTransferTest {
     @Test public void commentReplyReceptionAndSharedReplySettingsRoundTripWithoutLosingLegacyValues() throws Exception {
         MemoryStore source = new MemoryStore(), target = new MemoryStore();
         source.values.put(LocalOptions.COMMENT_REPLY_ENABLED, true);
+        source.values.put(LocalOptions.DANMAKU_REPLY_ENABLED, true);
         source.values.put("comment_reply_prompt", "结合原评论，简洁回复对方");
         source.values.put("comment_reply_daily_limit", "20");
         source.values.put("comment_reply_user_cooldown_minutes", "1");
@@ -701,10 +702,12 @@ public final class ConfigTransferTest {
         ConfigTransfer.Preview preview = ConfigTransfer.inspect(target, ConfigTransfer.export(source, false));
         assertEquals(source.values.size(), preview.entryCount);
         assertTrue(preview.changedKeys.contains(LocalOptions.COMMENT_REPLY_ENABLED));
+        assertTrue(preview.changedKeys.contains(LocalOptions.DANMAKU_REPLY_ENABLED));
         assertTrue(preview.changedKeys.contains("comment_reply_prompt"));
         ConfigTransfer.apply(target, preview);
         assertEquals(source.values, target.values);
         assertTrue(new LocalOptions(target.snapshot()).enabled(LocalOptions.COMMENT_REPLY_ENABLED));
+        assertTrue(new LocalOptions(target.snapshot()).enabled(LocalOptions.DANMAKU_REPLY_ENABLED));
         assertEquals(20, new LocalOptions(target.snapshot()).integer("comment_reply_daily_limit", 0));
         assertTrue(new LocalOptions(target.snapshot()).enabled("native_auto_reply"));
         assertEquals("ai", new LocalOptions(target.snapshot()).text("reply_mode", ""));

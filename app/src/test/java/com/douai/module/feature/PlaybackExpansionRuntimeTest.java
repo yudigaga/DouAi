@@ -18,6 +18,62 @@ public class PlaybackExpansionRuntimeTest {
  }
  @After public void close()throws Exception{runtime.close();accounts.close();HostTargets.field(NativeFollowLists.class,"active").set(null,null);}
  void loop(){host.position=30000;runtime.action("loop_a");host.position=60000;runtime.action("loop_b");}
+ @Test public void subtitleUsesExactCueBoundariesAndDoesNotAdvanceOrConsumeTheBudget(){
+  runtime.budget.startCount("1",1);
+  assertTrue(runtime.repeatSubtitle(host.owner,"1","2",12075,13555));
+  assertEquals(1,host.seeks);assertEquals(12075,host.target);assertTrue(runtime.blocks("2"));
+  assertTrue(runtime.hasSubtitleLoop(host.owner,"1","2"));
+  assertFalse(runtime.hasSubtitleLoop(host.owner,"1","3"));
+  host.position=12080;runtime.progress();
+  host.position=13554;runtime.progress();assertEquals(1,host.seeks);
+  host.position=13555;runtime.progress();assertEquals(2,host.seeks);assertEquals(12075,host.target);
+  assertTrue(runtime.completion("2",2));assertEquals(2,host.seeks);
+  assertEquals("剩余 1 条",runtime.budget.status(0));
+  runtime.explicit("2",13555);assertFalse(runtime.blocks("2"));
+ }
+ @Test public void pausedSubtitleWaitsForPlaybackAndManualSeekingSupersedesTheStart(){
+  host.paused=true;host.position=42000;
+  assertTrue(runtime.repeatSubtitle(host.owner,"1","2",7000,8500));
+  runtime.progress();assertEquals(0,host.seeks);assertTrue(host.paused);
+  host.paused=false;runtime.progress();
+  assertEquals(1,host.seeks);assertEquals(7000,host.target);
+  host.position=7000;runtime.progress();
+  runtime.explicit("2",22000);runtime.progress();assertEquals(1,host.seeks);
+  assertFalse(runtime.hasSubtitleLoop(host.owner,"1","2"));
+  host.paused=true;
+  assertTrue(runtime.repeatSubtitle(host.owner,"1","2",7000,8500));
+  runtime.explicit("2",7500);host.position=7500;host.paused=false;runtime.progress();
+  assertEquals(1,host.seeks);host.position=8500;runtime.progress();assertEquals(2,host.seeks);
+ }
+ @Test public void invalidOrStaleSubtitleCannotTakeOverAnExistingLoop(){
+  loop();
+  assertFalse(runtime.hasSubtitleLoop(host.owner,"1","2"));
+  assertFalse(runtime.repeatSubtitle(host.owner,"1","2",10,1009));
+  assertFalse(runtime.repeatSubtitle(host.owner,"1","2",-1,5000));
+  assertFalse(runtime.repeatSubtitle(host.owner,"1","2",12000,60001));
+  assertFalse(runtime.repeatSubtitle(host.owner,"1","3",100,1200));
+  assertFalse(runtime.repeatSubtitle(host.owner,"9","2",100,1200));
+  assertTrue(runtime.blocks("2"));assertEquals(0,host.seeks);
+  runtime.suspend();assertFalse(runtime.repeatSubtitle(host.owner,"1","2",0,1500));
+  runtime.enter("2",holder,host.owner);assertTrue(runtime.repeatSubtitle(host.owner,"1","2",0,1500));
+  accountId="9";runtime.progress();assertFalse(runtime.blocks("2"));
+  assertEquals(1,host.seeks);
+ }
+ @Test public void subtitleRepeatsLastCueOnlyOncePerConfirmedPass(){
+  assertTrue(runtime.repeatSubtitle(host.owner,"1","2",58000,60000));
+  host.position=58000;runtime.progress();host.ended=true;
+  assertTrue(runtime.completion("2",1));assertTrue(runtime.completion("2",1));assertEquals(2,host.seeks);
+  host.player=new Object();host.position=0;host.ended=false;runtime.progress();
+  assertFalse(runtime.blocks("2"));assertEquals(2,host.seeks);
+ }
+ @Test public void lostTerminalPositionDoesNotAdvanceOrGuessASeek(){
+  assertTrue(runtime.repeatSubtitle(host.owner,"1","2",57000,60000));
+  host.missingPosition=true;
+  assertTrue(runtime.completion("2",1));assertTrue(runtime.blocks("2"));
+  assertTrue(runtime.hasSubtitleLoop(host.owner,"1","2"));
+  assertEquals(1,host.seeks);assertFalse(runtime.completion("3",1));assertFalse(runtime.blocks("3"));
+  accountId="3";assertFalse(runtime.blocks("2"));assertFalse(runtime.completion("2",1));
+ }
  @Test public void terminalCompletionLoopsOnceEvenWithoutFinalProgress(){
   loop();runtime.budget.startCount("1",1);host.position=59900;runtime.progress();
   assertEquals(0,host.seeks);host.ended=true;assertTrue(runtime.completion("2",1));assertEquals(1,host.seeks);assertEquals(30000,host.target);
@@ -161,7 +217,8 @@ public class PlaybackExpansionRuntimeTest {
  }
  static class Fake implements PlaybackExpansionRuntime.Host {
   Activity owner=Robolectric.buildActivity(Activity.class).setup().get();Object player=new Object();long position=10000,target;int seeks,pauseCalls;boolean paused,ended;boolean foreground=true,pauseStateKnown=true;String mode="off",aid="2",bookmarkAid;
-  public PlaybackPositionAccess.Snapshot snapshot(){return foreground?new PlaybackPositionAccess.Snapshot(aid,position,60000,player):null;}
+  boolean missingPosition;
+  public PlaybackPositionAccess.Snapshot snapshot(){return foreground&&!missingPosition?new PlaybackPositionAccess.Snapshot(aid,position,60000,player):null;}
   public Activity owner(){return foreground?owner:null;}public String mode(){return mode;}public boolean paused(PlaybackPositionAccess.Snapshot s){return paused||ended;}
   public boolean explicitlyPaused(PlaybackPositionAccess.Snapshot s){return paused||!pauseStateKnown;}
   public boolean pendingBookmark(Activity owner,String account,String aid){return this.owner==owner&&"1".equals(account)&&aid.equals(bookmarkAid);}

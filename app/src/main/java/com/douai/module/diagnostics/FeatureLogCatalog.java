@@ -36,6 +36,8 @@ public final class FeatureLogCatalog {
         add(entries, "streak", "定时续火花", "NativeMessagingHooks/StreakSendLedger", Feature.REPLY, "feature.native_auto_reply.installed", "streak_active");
         add(entries, "auto_comment", "自动评论", "AutoCommentHook", Feature.COMMENT_AUTOMATION, "auto_comment_hook_installed", "auto_comment_enabled");
         add(entries, "comment_reply", "评论回复", "CommentReplyHook", Feature.COMMENT_REPLY, "comment_reply_hook_installed", "comment_reply_enabled");
+        add(entries, "danmaku_reply", "弹幕回复", "CommentReplyHook/NativeDanmakuReplySender", Feature.COMMENT_REPLY,
+                "danmaku_reply_hook_installed", "danmaku_reply_enabled");
         add(entries, "feed_ui", "视频图文组件隐藏及透明度", "FeedUiHideHook", Feature.FEED_UI, "feed_ui_hook_installed", "feed_ui_active");
         add(entries, "auto_speed", "自动倍速", "PlaybackBehaviorHooks", Feature.PLAYBACK, "feature.auto_speed.installed", "auto_speed");
         add(entries, "author_speed", "作者独立倍速", "AuthorSpeedRules/FeedGestureToolsHook", Feature.PLAYBACK,
@@ -81,6 +83,8 @@ public final class FeatureLogCatalog {
         add(entries, "refresh_confirm", "刷新确认", "RefreshConfirmHook", Feature.REFRESH, "refresh_hook_installed", "refresh_confirm_enabled");
         add(entries, "diagnostics", "诊断及日志管理", "DebugLogChannel/DebugLogDialog", Feature.DIAGNOSTICS, "diagnostics_installed", "always");
         add(entries, "local_analytics", "本地浏览及行为分析", "LocalAnalyticsHook/LocalAnalytics", null, "feature.local_analytics.installed", "local_analytics_enabled");
+        add(entries, "share_reminder", "分享前提醒", "AnalyticsImShareHook/ShareReminder", Feature.SHARE_REMINDER,
+                "feature.share_reminder.installed", com.douai.module.config.LocalOptions.SHARE_REMINDER);
         add(entries, "recall_background", "撤回消息背景", "RecallHighlightHook", Feature.MESSAGE_RECALL, "feature.recall_background.installed", "prevent_message_recall");
         add(entries, "home_navigation", "首页导航组件隐藏", "HomeNavigationHideController", Feature.FEED_UI, "home_navigation_hook_installed", "home_navigation_enabled");
         add(entries, "liquid_glass", "首页图标与液态玻璃主题", "LiquidGlassController/LiquidGlassWindowHooks/HomeUiCustomization",
@@ -137,6 +141,7 @@ public final class FeatureLogCatalog {
         if (aliasesRegistered) return;
         DouAiLog.registerFeatureAliases("native_auto_reply", "auto_reply");
         DouAiLog.registerFeatureAliases("comment_reply", "auto_comment_reply", "comment_reply_inbox", "comment_reply_thread_lookup");
+        DouAiLog.registerFeatureAliases("danmaku_reply", "auto_danmaku_reply", "danmaku_reply_inbox");
         DouAiLog.registerFeatureAliases("comment_voice", "comment_voice_replace");
         DouAiLog.registerFeatureAliases("dm_speech", "dm_voice_replace", "dm_tts");
         DouAiLog.registerFeatureAliases("follow_lists", "relationship_lists");
@@ -211,7 +216,7 @@ public final class FeatureLogCatalog {
         if (observed) return "partial";
         // Catalog presence/installation can prove local support, never remote execution readiness.
         switch (entry.id) {
-            case "download": case "native_auto_reply": case "streak": case "auto_comment": case "comment_reply":
+            case "download": case "native_auto_reply": case "streak": case "auto_comment": case "comment_reply": case "danmaku_reply":
             case "follow_lists": case "auto_like": case "auto_follow": case "dm_speech": case "comment_voice":
             case "comment_tts": case "hash_long_press_voice": case "ai_chat": case "portrait":
             case "media_picker": case "report_export": case "speech_settings": case "third_party_settings": case "liquid_glass":
@@ -244,7 +249,7 @@ public final class FeatureLogCatalog {
             if ("native_reply".equals(name)) return "native_auto_reply";
             if (name.startsWith("local_analytics_")) return "local_analytics";
             if (name.startsWith("short_progress_")) return "short_progress";
-            if ("liquid_glass_touch".equals(name)) return "liquid_glass";
+            if ("liquid_glass_touch".equals(name) || "liquid_glass_collect".equals(name)) return "liquid_glass";
             if ("long_press_action".equals(name) || "double_tap_action".equals(name) || "toolbar_enabled".equals(name)
                     || "gesture_current_holder".equals(name) || "finder_pause_guard".equals(name)) return "gesture";
             return name;
@@ -252,6 +257,7 @@ public final class FeatureLogCatalog {
         String[][] prefixes = {{"DouAi.Automation.AutoLike", "auto_like"}, {"DouAi.Automation.AutoFollow", "auto_follow"},
                 {"DouAi.Automation.Message", "auto_message"}, {"DouAi.AutoComment", "auto_comment"},
                 {"DouAi.CommentReply", "comment_reply"}, {"DouAi.Feed.Response", "feed_filter"},
+                {"DouAi.DanmakuReply", "danmaku_reply"},
                 {"DouAi.FeedUi", "feed_ui"}, {"DouAi.AutoPlay", "auto_play"}, {"DouAi.Download", "download"},
                 {"DouAi.HomeTab.Refresh", "refresh_confirm"},
                 {"DouAi.VersionInfo", "version"}, {"DouAi.HashLongPress", "hash_long_press_voice"},

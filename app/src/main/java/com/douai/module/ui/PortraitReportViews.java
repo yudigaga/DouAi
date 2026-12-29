@@ -1161,11 +1161,17 @@ final class PortraitReportViews {
             super(context, selection); this.ranks = ranks; this.tail = tail;
         }
         @Override void drawChart(Canvas canvas) {
-            hits.clear(); long total = total(ranks), accumulated = 0; float left = d(34), bottom = getHeight() - d(28), top = d(22);
-            float width = getWidth() - left - d(10), lastX = left, lastY = bottom;
+            hits.clear();
+            long total = total(ranks), accumulated = 0;
+            paint.setTypeface(Typeface.DEFAULT);
+            paint.setTextSize(10 * getResources().getDisplayMetrics().scaledDensity);
+            float left = Math.max(d(34), paint.measureText("100%") + d(6));
+            float right = getWidth() - Math.max(d(10), paint.measureText("其余") / 2 + d(2));
+            float bottom = getHeight() - d(28), top = d(22);
+            float width = right - left, lastX = left, lastY = bottom;
             for (int line = 0; line <= 2; line++) {
                 float y = bottom - (bottom - top) * line / 2;
-                paint.setColor(color(0xFFE2E7E8)); paint.setStrokeWidth(d(1)); canvas.drawLine(left, y, getWidth(), y, paint);
+                paint.setColor(color(0xFFE2E7E8)); paint.setStrokeWidth(d(1)); canvas.drawLine(left, y, right, y, paint);
                 label(canvas, line * 50 + "%", left - d(4), y + d(4), MUTED, 10, Paint.Align.RIGHT);
             }
             for (int index = 0; index < ranks.size(); index++) {

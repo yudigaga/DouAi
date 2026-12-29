@@ -171,6 +171,8 @@ public final class DouAiModule extends XposedModule {
     private volatile AutoCommentHook autoCommentDraftHook;
     private volatile CommentReplyHook commentReplyHook;
     private volatile String commentReplyHookFailure;
+    private volatile CommentReplyHook danmakuReplyHook;
+    private volatile String danmakuReplyHookFailure;
     private volatile AutoMessageDraftHook autoMessageDraftHook;
     private volatile CommentToolsHook commentToolsHook;
     private volatile LoadedCommentSearchHook loadedCommentSearchHook;
@@ -926,6 +928,11 @@ public final class DouAiModule extends XposedModule {
         nodes.add(configurationBinding("host_behavior", behavior, initial || changes.affects(Feature.HOST_BEHAVIOR), s -> behavior.prepareOptions(s.options)));
         FeedGestureToolsHook gesture = feedGestureToolsHook;
         addConfiguration(nodes, "gesture", gesture, initial || changes.affects(Feature.GESTURE), true, false, s -> gesture.setOptions(s.options));
+        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417) {
+            LocalAnalyticsHook shares = localAnalyticsHook;
+            addConfiguration(nodes, "share_reminder", shares, initial || changes.affects(Feature.SHARE_REMINDER),
+                    true, true, s -> shares.setShareReminder(s.options.enabled(LocalOptions.SHARE_REMINDER)));
+        }
         HomeSidebarGestureHook sidebarGesture = homeSidebarGestureHook;
         addConfiguration(nodes, "sidebar_gesture", sidebarGesture, initial || changes.affects(Feature.SIDEBAR), false, true, s -> sidebarGesture.setOptions(s.options));
         HomeSidebarModuleHook sidebarModule = homeSidebarModuleHook;
@@ -967,6 +974,11 @@ public final class DouAiModule extends XposedModule {
         nodes.add(configurationBinding("auto_comment", autoComment, initial || changes.affects(Feature.COMMENT_AUTOMATION), s -> autoComment.prepareOptions(s.options), "automation_dispatcher"));
         CommentReplyHook reply = commentReplyHook;
         nodes.add(configurationBinding("comment_reply", reply, initial || changes.affects(Feature.COMMENT_REPLY), s -> reply.prepareOptions(s.options), "automation_dispatcher"));
+        CommentReplyHook danmaku = danmakuReplyHook;
+        if (hostProfile == HostAdaptation.PROFILE_417) {
+            nodes.add(configurationBinding("danmaku_reply", danmaku, initial || changes.affects(Feature.COMMENT_REPLY),
+                    s -> danmaku.prepareOptions(s.options), "automation_dispatcher"));
+        }
         AutoMessageDraftHook autoMessage = autoMessageDraftHook;
         addConfiguration(nodes, "auto_message", autoMessage, initial || changes.affects(Feature.AUTO_MESSAGE), false, true, s -> autoMessage.setSettings(s.features, s.extended));
         CommentToolsHook tools = commentToolsHook;
@@ -1152,6 +1164,9 @@ public final class DouAiModule extends XposedModule {
                 localAnalyticsHook = LocalAnalyticsHook.install(hookFramework(), hostScanReport, hostClassLoader,
                         targetContext, message -> moduleLog(3, TAG, message));
                 localAnalyticsHookFailure = null;
+                if (desiredConfigurationSnapshot == null) {
+                    localAnalyticsHook.setShareReminder(localOptions.enabled(LocalOptions.SHARE_REMINDER));
+                }
                 Activity resumed = hostUiController == null ? null : hostUiController.getResumedActivity();
                 if (resumed != null) {
                     LocalAnalyticsHook installed = localAnalyticsHook;
@@ -1371,6 +1386,22 @@ public final class DouAiModule extends XposedModule {
                 commentReplyHookFailure = HostAdaptationDiagnostics.installationFailure(failure);
                 DouAiLog.failure("comment_reply", "installation", failure);
                 moduleLog(6, TAG, "Comment reply hook installation failed: " + commentReplyHookFailure);
+            }
+        }
+        if (hostProfile == HostAdaptation.PROFILE_417 && danmakuReplyHook == null && automationDispatcher != null) {
+            try {
+                CommentReplyHook installed = CommentReplyHook.installDanmaku(hookFramework(), hostScanReport,
+                        hostClassLoader, targetContext, localOptions, automationDispatcher, message -> moduleLog(3, TAG, message));
+                danmakuReplyHook = installed;
+                danmakuReplyHookFailure = null;
+                Activity resumed = hostUiController == null ? null : hostUiController.getResumedActivity();
+                if (resumed != null) new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    if (danmakuReplyHook == installed && hostUiController != null
+                            && hostUiController.getResumedActivity() == resumed) installed.onActivityResumed(resumed);
+                });
+            } catch (Exception | LinkageError failure) {
+                danmakuReplyHookFailure = HostAdaptationDiagnostics.installationFailure(failure);
+                DouAiLog.failure("danmaku_reply", "installation", failure);
             }
         }
         if (autoMessageDraftHook == null) {
@@ -1596,6 +1627,9 @@ public final class DouAiModule extends XposedModule {
                 moduleLog(6, TAG, "Feed gesture tools failed", failure);
             }
         }
+        if (feedGestureToolsHook != null && localAnalyticsHook != null) {
+            feedGestureToolsHook.setRecentFeedSource(localAnalyticsHook);
+        }
         if (feedGestureToolsHook != null && feedUiHideHook != null) {
             feedGestureToolsHook.setComponentVisibility(feedUiHideHook::setComponentsTemporarilyShown,
                     feedUiHideHook::areComponentsTemporarilyShown);
@@ -1726,6 +1760,8 @@ public final class DouAiModule extends XposedModule {
         snapshot.putBoolean("feature.liquid_glass.installed", liquidGlassController != null && liquidGlassWindowHooks != null);
         snapshot.putString("feature.liquid_glass.failure", liquidGlassHookFailure);
         snapshot.putBoolean("feature.local_analytics.installed", localAnalyticsHook != null);
+        snapshot.putBoolean("feature.share_reminder.installed",
+                localAnalyticsHook != null && localAnalyticsHook.shareReminderInstalled());
         boolean reading41 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410;
         snapshot.putBoolean("feature.playback_expansion.installed", FeedGestureToolsHook.supportsResumePlayback(HostAdaptation.currentProfile()) && feedGestureToolsHook != null
                 && feedGestureToolsHook.supports("playback_expansion"));
@@ -1851,6 +1887,11 @@ public final class DouAiModule extends XposedModule {
                 && localOptions.enabled("native_auto_reply"));
         if (commentReplyHook != null) snapshot.putString("comment_reply_status", commentReplyHook.diagnostic());
         if (commentReplyHookFailure != null) snapshot.putString("comment_reply_hook_failure", commentReplyHookFailure);
+        snapshot.putBoolean("danmaku_reply_hook_installed", danmakuReplyHook != null);
+        snapshot.putBoolean("danmaku_reply_enabled", hostProfile == HostAdaptation.PROFILE_417
+                && localOptions.enabled(LocalOptions.DANMAKU_REPLY_ENABLED) && localOptions.enabled("native_auto_reply"));
+        if (danmakuReplyHook != null) snapshot.putString("danmaku_reply_status", danmakuReplyHook.diagnostic());
+        if (danmakuReplyHookFailure != null) snapshot.putString("danmaku_reply_hook_failure", danmakuReplyHookFailure);
         snapshot.putBoolean("short_progress_legacy_installed", feedUiHideHook != null
                 && feedUiHideHook.isShortProgressLegacyInstalled());
         snapshot.putBoolean("short_progress_pro_installed", feedUiHideHook != null

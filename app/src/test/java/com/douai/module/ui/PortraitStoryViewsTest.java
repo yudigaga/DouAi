@@ -165,6 +165,30 @@ public final class PortraitStoryViewsTest {
         assertEquals(.1,share.value(1,1),1e-10);
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xxhdpi")
+    public void lastSeriesMarkerHasRoomForItsEntireStroke() throws Exception {
+        var data = sampledEvidence();
+        var context = RuntimeEnvironment.getApplication();
+        var chart = new JournalSeriesChart(context, data.topics.get(0), data.topics.get(1), false,
+                data.startDate, data.endDate, 0xff744575, 0xff285e86, 0xff41474c, 0xff242424);
+        int width = 720;
+        int height = 360;
+        chart.layout(0, 0, width, height);
+        var image = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            chart.draw(new android.graphics.Canvas(image));
+            boolean hasEndpoint = false;
+            for (int y = 0; y < height; y++) {
+                assertEquals(0, image.getPixel(width - 1, y));
+                if (image.getPixel(width - 12, y) != 0) hasEndpoint = true;
+            }
+            assertTrue(hasEndpoint);
+        } finally {
+            image.recycle();
+        }
+    }
+
     @Test public void missingDenominatorAndEmptyDistributionsNeverGetZeroAxes(){
         var none=new com.douai.module.analytics.PortraitEvidence.Group(0,0,0,0);
         var dist=new com.douai.module.analytics.PortraitEvidence.Distribution(0,null,null,null);

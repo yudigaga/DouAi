@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.widget.Toast;
+import com.douai.module.ui.miuix.MiuixCommentQuestion;
 import com.douai.module.ui.miuix.MiuixCommentSearch;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.config.ConfigurationApplyAction;
@@ -68,8 +69,12 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private AlertDialog summaryDialog;
     private Future<?> summaryTask;
     private ChatCompletionClient summaryClient;
+    private QuestionModel questionModel;
     private Runnable redraw;
     private MiuixCommentSearch search;
+    private List<LoadedCommentIndex.Row> displayedMatches = Collections.emptyList();
+    private MiuixCommentSearch.Position segmentPosition;
+    private long sampledDuration;
     private long loadDeadline;
     private boolean pageTimedOut;
     private long pageRequest,renderedRequest;
@@ -84,8 +89,15 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(dialog==null)return;
         try {
             if(!valid()){clear();return;}
+            checkQuestionModel();
             List<?> displayed=current.displayed(panel.get());
             boolean changed=displayed!=null && displayed.size()!=sampledAdapterCount;
+            if (native413 && search != null && (sampledDuration <= 0 || search.activeSegmentMillis() != -1)) {
+                FeedGestureToolsHook.CommentPlayback playback = playback();
+                search.setSeekDuration(playback == null ? 0 : playback.availableDuration());
+                if (playback != null && playback.duration() > 0 && playback.duration() != sampledDuration)
+                    changed = true;
+            }
             // A result callback may precede the renderer's actual publication. Compare size cheaply;
             // unchanged lists are not reflected over on every tick, including during slow page loads.
             if(changed)sample(false);
@@ -147,6 +159,8 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     public synchronized void setOptions(boolean searchEnabled,boolean transcriptEnabled) {
         if(enabled && !searchEnabled){cancelRequest();clear();}
         else if(enabled && transcripts!=transcriptEnabled){
+            closeSummary();
+            clearResults();
             search=null;loadDeadline=0;pageTimedOut=false;
             index.open(account,work);
             if(dialog!=null){AlertDialog d=dialog;dialog=null;main.post(d::dismiss);}
@@ -169,6 +183,8 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                     configurationTranscriptRefresh |= transcriptChange;
                     if(disable)once(attempt,()->{cancelRequest();clearState();});
                     else if(transcriptChange)once(attempt,()->{
+                        closeSummary();
+                        clearResults();
                         search=null;loadDeadline=0;pageTimedOut=false;
                         index.open(account,work);
                         redraw=null;main.removeCallbacks(checkDialog);
@@ -229,12 +245,18 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     }
     private void clearState() {
         closeSummary();
+        clearResults();
         search=null;loadDeadline=0;pageTimedOut=false;sampledAdapterCount=-1;renderedPage=null;
         if(requests.bound(panel.get()))cancelRequest();
         emptyRefresh=false;
         main.removeCallbacks(drain);pending=false;reset=false;index.close();
         redraw=null;main.removeCallbacks(checkDialog);
         current=null;panel.clear();account="";work="";
+    }
+    private void clearResults() {
+        displayedMatches = Collections.emptyList();
+        segmentPosition = null;
+        sampledDuration = 0;
     }
     private void schedule(boolean replace) {
         reset|=replace;
@@ -270,6 +292,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     }
     private final class Panel {
         final boolean kmp;
+        boolean nativeTranslation;
         final Class<?> fragment;
         final Method id,visible;
         Method recycler,adapter,rows,scroll,vmRows,vmState,lazyReady,lazyValue;
@@ -473,6 +496,18 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             after(api, method(fragment, "onDismiss", void.class, String.class), end);
             after(api, method(fragment, "onDestroyView", void.class), end);
             after(api, method(fragment, "onPause", void.class), end);
+            int before = handles.size();
+            try {
+                for (Method update : DisplayedCommentTranslation.nativeMutations(types, host417)) {
+                    afterRender(api, update, (state, args) -> {
+                        if (current == this && dialog != null && enabled) schedule(false);
+                    });
+                }
+                nativeTranslation = true;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                while (handles.size() > before) handles.remove(handles.size() - 1).unhook();
+                com.douai.module.diagnostics.DouAiLog.failure("comment_tools", "translation_observer", unavailable);
+            }
         }
 
         private void installNativePaging(String registry) {
@@ -603,6 +638,13 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                 && account.equals(owner()) && Boolean.TRUE.equals(current.visible.invoke(f))
                 && (!native413 || current.hasDisplayedView(f));
     }
+    private Activity panelActivity() {
+        Object screen = HostTargets.invoke(panel.get(), "getActivity");
+        return screen instanceof Activity a ? a : null;
+    }
+    private FeedGestureToolsHook.CommentPlayback playback() {
+        return enabled && native413 ? FeedGestureToolsHook.commentPlayback(panelActivity(), account, work) : null;
+    }
     private boolean sample(boolean replace) {
         try {
             if(!valid()) {
@@ -610,6 +652,8 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                 return false;
             }
             List<?> list=current.displayed(panel.get());if(list==null)return false;
+            FeedGestureToolsHook.CommentPlayback video = playback();
+            long duration = video == null ? sampledDuration : video.duration();
             sampledAdapterCount=list.size();
             List<LoadedCommentIndex.Row> result=new ArrayList<>();
             boolean partial=list.size()>LoadedCommentIndex.SCAN_LIMIT;
@@ -620,12 +664,21 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                         && (current.hidden.getBoolean(item) || current.folded.getBoolean(item)))continue;
                 Object c=extract.invoke(item); if(c==null || !work.equals(aid.get(c)))continue;
                 String ident=(String)cid.get(c);if(!LoadedCommentIndex.id(ident))continue;
-                String parentId=(String)root.get(c);if(!LoadedCommentIndex.id(parentId))parentId=(String)parent.get(c);
+                String replyId=(String)parent.get(c);
+                // These hosts use replyId for the floor and replyToReplyId for the direct reply.
+                String parentId=native413?replyId:(String)root.get(c);
+                if(!LoadedCommentIndex.id(parentId))parentId=replyId;
                 if(!LoadedCommentIndex.id(parentId)||ident.equals(parentId))parentId="";
+                String direct=native413?LoadedCommentThread.direct(ident,replyId,
+                        string(HostTargets.read(c,"replyToReplyId"))):parentId;
                 String txt=(String)body.get(c), speech=transcripts?CommentTranscript.read(c):null;
-                partial|=(txt!=null && txt.length()>LoadedCommentIndex.TEXT_LIMIT)||(speech!=null && speech.length()>LoadedCommentIndex.TEXT_LIMIT);
+                String translation=enabled && native413 && (current.kmp || current.nativeTranslation)
+                        ? DisplayedCommentTranslation.read(item,c,current.kmp,host417) : "";
+                partial|=(txt!=null && txt.length()>LoadedCommentIndex.TEXT_LIMIT)||(speech!=null && speech.length()>LoadedCommentIndex.TEXT_LIMIT)
+                        || translation.length()>LoadedCommentIndex.TEXT_LIMIT;
                 Object user=HostTargets.read(c,"user");
                 String authorUid=string(HostTargets.invoke(user,"getUid"));
+                String nickname=native413?PlaybackBookmarkStore.clip(string(HostTargets.invoke(user,"getNickname")),64):"";
                 String[] author=workAuthor;
                 String verifiedAuthor=account.equals(author[0])&&work.equals(author[1])?author[2]:"";
                 Object model=HostTargets.read(c,"awemeOfFavoriteComment");
@@ -634,11 +687,13 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                 Object digged=HostTargets.read(c,"isAuthorDigged");
                 int media=(presentList(HostTargets.read(c,"imageList"))?1:0)|(CommentToolsHook.mapped(c,"comment_audio")!=null?2:0)|(presentList(HostTargets.read(c,"videoList"))?4:0);
                 result.add(new LoadedCommentIndex.Row(ident,parentId,txt,speech,i,media,authorUid,published,
-                        digged instanceof Boolean?(Boolean)digged:null,number(HostTargets.read(c,"diggCount")),LoadedCommentIndex.timestamp(HostTargets.read(c,"createTime"))));
+                        digged instanceof Boolean?(Boolean)digged:null,number(HostTargets.read(c,"diggCount")),LoadedCommentIndex.timestamp(HostTargets.read(c,"createTime")),
+                        CommentSegments.times(c, txt, duration),direct,nickname,translation));
                 if(result.size()>LoadedCommentIndex.LIMIT){partial=true;break;}
             }
             if(replace)index.refresh(index.token());
             index.update(index.token(),result,partial);
+            sampledDuration = duration;
             if(!result.isEmpty())emptyRefresh=false;
             return true;
         }catch(Exception | LinkageError ignored){return false;}
@@ -733,6 +788,24 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         }
         return null;
     }
+    static boolean canReturnToSegments() {
+        LoadedCommentSearchHook hook = active;
+        if (hook == null) return false;
+        synchronized (hook) {
+            return hook.segmentPosition != null && hook.enabled && hook.sample(hook.reset)
+                    && hook.hasSavedSegment();
+        }
+    }
+    private boolean hasSavedSegment() {
+        MiuixCommentSearch.Position p = segmentPosition;
+        if (p == null || p.getGroupTime() == null) return false;
+        for (LoadedCommentIndex.Row row : index.find(p.getQuery().trim(), p.getMedia(),
+                p.getAuthor(), p.getDigged(), p.getOrder())) {
+            for (long time : row.times) if (time == p.getGroupTime()) return true;
+        }
+        segmentPosition = null;
+        return false;
+    }
     static boolean available(Object comment) {
         LoadedCommentSearchHook hook=active;
         if(hook==null || !hook.enabled || comment==null)return false;
@@ -754,31 +827,213 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             id->{synchronized(this){if(token==index.token()&&dialog!=null)locate(ctx,token,id,dialog);}},
             ()->loadPage(token));
         view.setTranscriptSearch(transcripts);
+        if (hasSavedSegment()) {
+            view.restore(segmentPosition);
+            segmentPosition = null;
+        }
         AlertDialog d=new MiuixDialogBuilder(ctx,true).setTitle("查找评论").setView(view.getView()).setNegativeButton("关闭",null).create();
         d.setOnDismissListener(v->{synchronized(this){
             view.close();
-            if(dialog==d){closeSummary();dialog=null;search=null;redraw=null;loadDeadline=0;pageTimedOut=false;main.removeCallbacks(checkDialog);}
+            if(dialog==d){closeSummary();displayedMatches=Collections.emptyList();dialog=null;search=null;redraw=null;loadDeadline=0;pageTimedOut=false;main.removeCallbacks(checkDialog);}
         }});
         view.setSummaryAction(() -> previewSummary(ctx, token, d));
+        view.setQuestionAction(() -> previewQuestion(ctx, token, d));
+        view.setSeekAction(millis -> seekSegment(ctx, token, d, millis));
+        if (native413) view.setThreadAction(id -> openThread(ctx, token, d, id));
         dialog=d;search=view;loadDeadline=0;pageTimedOut=false;
         // The host worker can replace this panel while its render callback or a Compose input callback is queued.
         redraw=()->{synchronized(this){
             if(token!=index.token()||search!=view||dialog!=d)return;
             String q=view.query().trim();
             List<LoadedCommentIndex.Row> matches=index.find(q,view.mediaMask(),view.authorOnly(),view.diggedOnly(),view.sortOrder());
+            displayedMatches=Collections.unmodifiableList(matches);
+            Set<String> roots = new HashSet<>();
+            boolean hasTranslation = false;
+            List<LoadedCommentIndex.Row> loaded = index.find("");
+            for (LoadedCommentIndex.Row row : loaded) {
+                if (row.position < 0) continue;
+                if (!row.root.isEmpty()) roots.add(row.root);
+                if (!row.translation.isEmpty()) hasTranslation = true;
+            }
+            view.setTranslationSearch(hasTranslation);
             ArrayList<MiuixCommentSearch.Entry> entries=new ArrayList<>(matches.size());
-            for(LoadedCommentIndex.Row row:matches) entries.add(new MiuixCommentSearch.Entry(row.id,
-                    row.root.isEmpty()?"评论":row.position<0?"楼中楼回复（已收起）":"楼中楼回复",row.match(q)));
+            Map<String,MiuixCommentSearch.Entry> marked = new HashMap<>();
+            for(LoadedCommentIndex.Row row:matches) {
+                String title=row.root.isEmpty()?"评论":row.position<0?"楼中楼回复（已收起）":"楼中楼回复";
+                boolean canThread=native413 && row.position>=0 && (!row.root.isEmpty() || roots.contains(row.id));
+                MiuixCommentSearch.Entry entry = entry(row, title, q, canThread, false);
+                entries.add(entry);
+                if (row.position >= 0 && row.times.length != 0) marked.put(row.id,entry);
+            }
+            List<MiuixCommentSearch.Segment> segments = new ArrayList<>();
+            if (!marked.isEmpty()) {
+                CommentSegments.group(matches).forEach((time,rows) -> {
+                    List<MiuixCommentSearch.Entry> group = new ArrayList<>(rows.size());
+                    for (LoadedCommentIndex.Row row : rows) group.add(marked.get(row.id));
+                    segments.add(new MiuixCommentSearch.Segment(time,PlaybackBookmarkStore.time(time),group));
+                });
+                FeedGestureToolsHook.CommentPlayback playback = playback();
+                view.setSeekDuration(playback == null ? 0 : playback.availableDuration());
+            }
+            view.setSegments(segments,marked.size());
             renderedPage=lastPageState();
             boolean capped=index.size()>=LoadedCommentIndex.LIMIT || sampledAdapterCount>=LoadedCommentIndex.SCAN_LIMIT;
             boolean busy=loadDeadline!=0||renderedPage==PageState.BUSY;
             String caption=capped?"已达查找上限":busy?"正在加载…":renderedPage==PageState.MORE?
-                    (pageTimedOut?"未收到新评论，重试":"加载更多评论"):renderedPage==PageState.END?"没有更多评论":"此面板无法继续加载";
+                    (pageTimedOut?"重试加载":"加载更多评论"):renderedPage==PageState.END?"没有更多评论":"暂不能加载";
             view.render(String.format(Locale.ROOT,"已查 %d 条已加载评论，命中 %d 条%s",index.size(),matches.size(),
                     index.partial()?"（已达保留上限，部分未纳入）":""),entries,
                     !capped&&!busy&&renderedPage==PageState.MORE,busy,caption);
+            if (view.threadId() != null) renderThread(view, loaded, view.threadId());
         }};
         redraw.run();d.show();main.removeCallbacks(checkDialog);main.postDelayed(checkDialog,400);
+    }
+
+    private static MiuixCommentSearch.Entry entry(LoadedCommentIndex.Row row, String title, String query,
+                                                  boolean canThread, boolean full) {
+        boolean translated = row.translationHit(query);
+        String original = !row.text.isEmpty() ? row.text : row.asr;
+        String visible = full ? (translated ? row.translation : original) : row.match(query);
+        if (visible.isEmpty()) visible = (row.media & 1) != 0 ? "图片评论" : (row.media & 2) != 0
+                ? "语音评论" : (row.media & 4) != 0 ? "视频评论" : "查看原评论";
+        String other = translated ? row.text : row.translation;
+        return new MiuixCommentSearch.Entry(row.id, title, visible, translated,
+                other.equals(visible) ? "" : other, canThread);
+    }
+
+    private synchronized void openThread(Context ctx, long token, AlertDialog d, String id) {
+        if (dialog != d || !d.isShowing() || search == null || !samePanel(token)) return;
+        if (!sample(false)) { toast(ctx, "评论面板已变化，请重新查找"); return; }
+        redraw.run();
+        renderThread(search, index.find(""), id);
+        if (search.threadId() == null) toast(ctx, "这条评论已收起或不在当前面板中");
+    }
+
+    private static void renderThread(MiuixCommentSearch view, List<LoadedCommentIndex.Row> loaded, String id) {
+        List<MiuixCommentSearch.ThreadRow> rows = new ArrayList<>();
+        String query = view.query().trim();
+        for (LoadedCommentThread.Item item : LoadedCommentThread.build(loaded, id)) {
+            LoadedCommentIndex.Row row = item.row();
+            String title = row.author.isEmpty() ? "第 " + (rows.size() + 1) + " 条" : row.author;
+            if (item.depth() == 0) title += " · 主评论";
+            else if (item.replyTo().isEmpty()) title += " · 上文未加载";
+            else title += " 回复 " + item.replyTo();
+            rows.add(new MiuixCommentSearch.ThreadRow(entry(row, title, query, false, true),
+                    item.depth(), Boolean.TRUE.equals(row.authorPublished)));
+        }
+        view.setThread(id, rows);
+    }
+
+    private synchronized boolean samePanel(long token) {
+        if (!enabled || closed || token != index.token()) return false;
+        try { return valid(); }
+        catch (Exception | LinkageError unavailable) { return false; }
+    }
+
+    private synchronized void seekSegment(Context ctx, long token, AlertDialog d, long millis) {
+        if (d != dialog || !d.isShowing() || search == null || !samePanel(token)) return;
+        MiuixCommentSearch.Position resume = search.position(millis);
+        if (resume == null || !sample(false)) { toast(ctx, "评论已变化，请重新查找"); return; }
+        List<LoadedCommentIndex.Row> matches = index.find(search.query().trim(), search.mediaMask(),
+                search.authorOnly(), search.diggedOnly(), search.sortOrder());
+        if (!CommentSegments.group(matches).containsKey(millis)) {
+            redraw.run();
+            toast(ctx, "该时间点已不在当前结果中");
+            return;
+        }
+        if (!FeedGestureToolsHook.seekComment(panelActivity(), account, work, millis, () -> samePanel(token))) {
+            redraw.run();
+            toast(ctx, "暂时无法定位该片段");
+            return;
+        }
+        if (samePanel(token)) segmentPosition = resume;
+        d.dismiss();
+    }
+
+    private record QuestionModel(HostSettingsStore store, String raw) {
+        boolean current() { return raw.equals(store.getString(AiModelSettings.KEY, "")); }
+    }
+
+    private void checkQuestionModel() {
+        if (questionModel != null && !questionModel.current()) {
+            Context ctx = summaryDialog.getContext();
+            closeSummary();
+            toast(ctx, "模型配置已变化，请重新预览");
+        }
+    }
+
+    private LoadedCommentQuestion.Scope questionScope() {
+        return new LoadedCommentQuestion.Scope(search.query().trim(), search.mediaMask(), search.authorOnly(),
+                search.diggedOnly(), search.sortOrder(), search.activeSegmentMillis());
+    }
+
+    private static MiuixCommentQuestion.Preview questionPreview(LoadedCommentQuestion selection) {
+        return new MiuixCommentQuestion.Preview(selection.coverage(), selection.aliases());
+    }
+
+    private synchronized void previewQuestion(Context ctx, long token, AlertDialog parentDialog) {
+        if (!ownsSummary(token, parentDialog) || search == null) return;
+        LoadedCommentQuestion selection;
+        try {
+            selection = new LoadedCommentQuestion(questionScope(), displayedMatches);
+        } catch (org.json.JSONException invalid) {
+            toast(ctx, "评论正文无法生成预览");
+            return;
+        }
+        if (selection.candidates.isEmpty()) {
+            toast(ctx, "没有可提问的评论正文。" + selection.coverage());
+            return;
+        }
+        HostSettingsStore store = new HostSettingsStore(ctx);
+        QuestionModel guard = new QuestionModel(store, store.getString(AiModelSettings.KEY, ""));
+        AiModelSettings models;
+        String name;
+        try {
+            models = AiModelSettings.parse(guard.raw);
+            name = models.selected().name;
+        } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            toast(ctx, "请先配置可用的默认 AI 模型");
+            return;
+        }
+        List<String> texts = new ArrayList<>();
+        Set<Integer> clipped = new HashSet<>();
+        for (LoadedCommentIndex.Row row : selection.candidates) {
+            if (row.clipped()) clipped.add(texts.size());
+            texts.add(row.text);
+        }
+        MiuixCommentQuestion view = new MiuixCommentQuestion(ctx, name, selection.scope.label(), texts,
+                selection.initialLimit, questionPreview(selection), clipped, at -> {
+                    try {
+                        if (!selection.toggle(at)) toast(ctx, "超过单次上限，请先取消勾选部分正文");
+                    } catch (org.json.JSONException invalid) {
+                        toast(ctx, "无法更新正文预览");
+                    }
+                    return questionPreview(selection);
+                });
+        closeSummary();
+        AlertDialog preview = new MiuixDialogBuilder(ctx, true).setTitle("问这些评论").setView(view.getView())
+                .setNegativeButton("取消", null).setPositiveButton("确认发送", null).show();
+        summaryDialog = preview;
+        questionModel = guard;
+        preview.setOnDismissListener(ignored -> {
+            synchronized (this) { if (summaryDialog == preview) closeSummary(); }
+        });
+        preview.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
+            synchronized (this) {
+                if (summaryDialog != preview || !preview.isShowing()) return;
+                String question = view.question();
+                if (question.isEmpty()) { toast(ctx, "请输入问题"); return; }
+                if (selection.snapshot().sample.isEmpty()) { toast(ctx, "请勾选评论正文"); return; }
+                if (!ownsSummary(token, parentDialog) || !guard.current() || search == null
+                        || !sample(false) || !selection.stillValid(questionScope(), index)) {
+                    closeSummary();
+                    if (redraw != null) redraw.run();
+                    toast(ctx, "评论、筛选或模型已变化，请重新预览");
+                    return;
+                }
+                requestSummary(ctx, token, parentDialog, selection.snapshot(), models, selection.coverage(), question, guard);
+            }
+        });
     }
 
     private synchronized void previewSummary(Context ctx, long token, AlertDialog parentDialog) {
@@ -803,20 +1058,22 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                                 toast(ctx, "评论面板或模型已变化，请重新预览");
                                 return;
                             }
-                            requestSummary(ctx, token, parentDialog, snapshot, models, coverage);
+                            requestSummary(ctx, token, parentDialog, snapshot, models, coverage, null, null);
                         }
                     }).show();
         } catch (Exception unavailable) { toast(ctx, "请先配置可用的默认 AI 模型"); }
     }
 
     private void requestSummary(Context ctx, long token, AlertDialog parentDialog, LoadedCommentSummary snapshot,
-                                AiModelSettings models, String coverage) {
+                                AiModelSettings models, String coverage, String question, QuestionModel guard) {
         closeSummary();
+        boolean asking = question != null;
         ChatCompletionClient client = new ChatCompletionClient();
         summaryClient = client;
-        AlertDialog waiting = new MiuixDialogBuilder(ctx, true).setTitle("正在总结评论")
+        AlertDialog waiting = new MiuixDialogBuilder(ctx, true).setTitle(asking ? "正在回答问题" : "正在总结评论")
                 .setMessage(coverage).setNegativeButton("取消", null).show();
         summaryDialog = waiting;
+        questionModel = guard;
         waiting.setOnDismissListener(ignored -> {
             synchronized (this) { if (summaryDialog == waiting) closeSummary(); }
         });
@@ -824,23 +1081,36 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             summaryTask = summaries.submit(() -> {
                 try {
                     if (Thread.currentThread().isInterrupted()) return;
-                    var result = snapshot.parse(client.reply("loaded-comment-summary", "总结这批评论",
-                            Collections.emptyList(), models, LoadedCommentSummary.INSTRUCTION, false, snapshot.evidence));
+                    if (guard != null && !guard.current()) {
+                        main.post(() -> { synchronized (this) { if (summaryDialog == waiting) checkQuestionModel(); } });
+                        return;
+                    }
+                    var result = snapshot.parse(client.reply("loaded-comment-summary", asking ? question : "总结这批评论",
+                            Collections.emptyList(), models, asking ? LoadedCommentSummary.QUESTION : LoadedCommentSummary.INSTRUCTION,
+                            false, snapshot.evidence));
                     main.post(() -> {
                         synchronized (this) {
-                            if (summaryDialog != waiting || !ownsSummary(token, parentDialog)) return;
+                            if (summaryDialog != waiting || !waiting.isShowing() || !ownsSummary(token, parentDialog)) return;
+                            if (guard != null && !guard.current()) { checkQuestionModel(); return; }
                             closeSummary();
                             Map<String, String> links = snapshot.links(result.optJSONArray("references"));
                             List<String> ids = new ArrayList<>(links.keySet());
-                            String resultText = result.optString("summary");
-                            AlertDialog.Builder builder = new MiuixDialogBuilder(ctx, true).setTitle("已加载评论总结")
-                                    .setMessage(coverage + "\n\n" + resultText).setNegativeButton("关闭", null);
-                            if (!ids.isEmpty()) builder.setItems(links.values().toArray(new String[0]), (d, which) -> {
+                            String body = coverage + "\n\n" + (asking ? question + "\n\n" : "") + result.optString("summary");
+                            Map<String, String> aliases = new HashMap<>();
+                            snapshot.sample.forEach((alias, row) -> aliases.put(row.id, alias));
+                            List<String> labels = new ArrayList<>();
+                            for (String id : ids) labels.add(aliases.get(id) + " · " + links.get(id));
+                            summaryDialog = MiuixCommentQuestion.showAnswer(ctx, asking ? "评论回答" : "已加载评论总结",
+                                    body, labels, (answer, which) -> {
                                 synchronized (this) {
-                                    if (ownsSummary(token, parentDialog)) locate(ctx, token, ids.get(which), parentDialog);
+                                    String id = ids.get(which);
+                                    if (summaryDialog == answer && answer.isShowing() && ownsSummary(token, parentDialog))
+                                        locate(ctx, token, id, parentDialog, snapshot.sample.get(aliases.get(id)));
                                 }
                             });
-                            summaryDialog = builder.show();
+                            summaryDialog.setOnDismissListener(d -> {
+                                synchronized (this) { if (summaryDialog == d) closeSummary(); }
+                            });
                         }
                     });
                 } catch (Exception failure) {
@@ -848,13 +1118,14 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                         synchronized (this) {
                             if (summaryDialog == waiting) {
                                 closeSummary();
-                                if (ownsSummary(token, parentDialog)) toast(ctx, "评论总结失败，请检查模型后重试");
+                                if (ownsSummary(token, parentDialog)) toast(ctx, asking
+                                        ? "评论提问失败，请检查模型后重试" : "评论总结失败，请检查模型后重试");
                             }
                         }
                     });
                 }
             });
-        } catch (RejectedExecutionException busy) { closeSummary();toast(ctx, "已有评论总结任务，请稍后重试"); }
+        } catch (RejectedExecutionException busy) { closeSummary();toast(ctx, "已有评论分析任务，请稍后重试"); }
     }
 
     private boolean ownsSummary(long token, AlertDialog parentDialog) {
@@ -867,6 +1138,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         ChatCompletionClient client = summaryClient;
         Future<?> task = summaryTask;
         AlertDialog child = summaryDialog;
+        questionModel = null;
         summaryClient = null;
         summaryTask = null;
         summaryDialog = null;
@@ -888,10 +1160,26 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(redraw!=null)redraw.run();
     }
     private synchronized void locate(Context ctx,long token,String wanted,AlertDialog d){
+        locate(ctx,token,wanted,d,null);
+    }
+    private synchronized void locate(Context ctx,long token,String wanted,AlertDialog d,LoadedCommentIndex.Row expected){
         try{
             if(index.token()!=token || !sample(reset)){d.dismiss();toast(ctx,"评论面板已变化，请重新查找");return;}
-            for(LoadedCommentIndex.Row r:index.find("")) if(r.id.equals(wanted)){
-                if(r.position>=0 && current.jump(panel.get(),r.position)){d.dismiss();return;}
+            List<LoadedCommentIndex.Row> loaded = index.find("");
+            if (search != null && search.threadId() != null && LoadedCommentThread.build(loaded, search.threadId())
+                    .stream().noneMatch(item -> wanted.equals(item.row().id))) {
+                redraw.run();
+                toast(ctx, "这条回复已收起或不在本串中");
+                return;
+            }
+            for(LoadedCommentIndex.Row r:loaded) if(r.id.equals(wanted)){
+                if(expected!=null && (r.position<0 || !expected.sameBody(r))){
+                    toast(ctx,"原评论已变化，请重新查找");return;
+                }
+                if(r.position>=0 && current.jump(panel.get(),r.position)){
+                    if (search != null) segmentPosition = search.position();
+                    d.dismiss();return;
+                }
                 Uri uri=new Uri.Builder().scheme("aweme").authority("aweme").appendPath("detail").appendPath(work).appendQueryParameter("cid",wanted).build();
                 d.dismiss();ctx.startActivity(new Intent(Intent.ACTION_VIEW,uri).setPackage("com.ss.android.ugc.aweme"));
                 toast(ctx,"已请求打开评论；若只显示作品或根评论，请手动展开");return;

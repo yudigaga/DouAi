@@ -38,6 +38,8 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
     private final List<BehaviorHookGroup> groups = new ArrayList<>();
     private final Consumer<String> log;
     private final String itemParamsField;
+    RecentFeed recentFeed;
+    private ShareReminder shareReminder;
     private LocalAnalytics reactionStore;
     private WeakReference<Activity> resumed = new WeakReference<>(null);
     private volatile boolean closed;
@@ -86,7 +88,7 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
                 AnalyticsCollectHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
                 AnalyticsCommentHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
                 AnalyticsFollowHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
-                AnalyticsImShareHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
+                hook.shareReminder = AnalyticsImShareHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
                 AnalyticsExternalShareHook.install(framework, loader, hook.reactionStore, hook.groups, hook.log);
             }
             hook.application.registerActivityLifecycleCallbacks(hook);
@@ -100,6 +102,12 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
     // Obfuscated DEX names may start with digits and are not Java source identifiers.
     static Class<?> reactionType(ClassLoader loader, String binaryName) throws ClassNotFoundException {
         return loader.loadClass(binaryName);
+    }
+
+    public boolean shareReminderInstalled() { return shareReminder != null; }
+
+    public void setShareReminder(boolean enabled) {
+        if (shareReminder != null && !closed) shareReminder.setEnabled(enabled);
     }
 
     private void installPager(XposedInterface framework, HostScanReport report, ClassLoader loader) {
@@ -206,11 +214,13 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
                 }
                 callbacks.add(holderSelected);
             }
+            boolean videoHolder = "feed_holder".equals(prefix);
             for (Method callback : callbacks) group.add(framework, callback, chain -> {
                 Object result = chain.proceed();
-                if (!closed) selected(chain.getThisObject(), root, aweme);
+                if (!closed) selected(chain.getThisObject(), root, aweme, videoHolder);
                 return result;
             });
+            if (videoHolder) recentFeed = new RecentFeed();
             groups.add(group);
         } catch (Exception failure) {
             group.close();
@@ -219,12 +229,14 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
         }
     }
 
-    private void selected(Object holder, Field root, Method aweme) {
+    private void selected(Object holder, Field root, Method aweme, boolean videoHolder) {
         try {
+            long recentSession = videoHolder && recentFeed != null ? recentFeed.session() : -1;
             LocalAnalytics analytics = LocalAnalytics.get(application);
-            if (!analytics.isEnabled()) {
+            boolean recording = analytics.isEnabled();
+            if (!recording) {
                 DouAiLog.event("local_analytics", "decision", "recording_disabled", "visit_started=false");
-                return;
+                if (recentSession < 0) return;
             }
             long recordingGeneration = analytics.generation();
             // Snapshot the ID at callback time, before a posted callback can observe a recycled holder.
@@ -234,14 +246,17 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
             String expectedId = (String) rawId;
             long epoch = lifecycleEpoch;
             WeakReference<Object> selected = new WeakReference<>(holder);
-            main.post(() -> recordSelected(selected.get(), root, aweme, expectedId, epoch, analytics, recordingGeneration, false));
+            main.post(() -> recordSelected(selected.get(), root, aweme, expectedId, epoch,
+                    recording ? analytics : null, recordingGeneration, false, recentSession));
         } catch (ReflectiveOperationException | RuntimeException ignored) { }
     }
 
     private void recordSelected(Object holder, Field rootField, Method aweme, String expectedId, long epoch,
-                                LocalAnalytics analytics, long recordingGeneration, boolean resumedSegment) {
-        if (closed || !analytics.isEnabled() || analytics.generation() != recordingGeneration
-                || LocalAnalytics.get(application) != analytics || lifecycleEpoch != epoch || holder == null) return;
+                                LocalAnalytics analytics, long recordingGeneration, boolean resumedSegment, long recentSession) {
+        if (closed || lifecycleEpoch != epoch || holder == null) return;
+        boolean recording = analytics != null && analytics.isEnabled() && analytics.generation() == recordingGeneration
+                && LocalAnalytics.get(application) == analytics;
+        if (!recording && recentSession < 0) return;
         try {
             View root = (View) rootField.get(holder);
             if (!visible(root, resumed.get())) return;
@@ -252,6 +267,8 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
             Object work = aweme.invoke(holder);
             Object actualId = AnalyticsAwemeReader.value(work, "getAid", "aid", "aweme_id");
             if (!expectedId.equals(actualId)) return;
+            if (recentSession >= 0 && panel != null) recentFeed.record(recentSession, resumed.get(), panel, work, expectedId, root);
+            if (!recording) return;
             Visit existing = currentVisit;
             // Some host paths fire both selection callbacks. They describe one uninterrupted visit.
             if (existing != null && existing.store == analytics && existing.generation == recordingGeneration
@@ -362,7 +379,7 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
                 return;
             }
             recordSelected(candidate.holder.get(), candidate.root, candidate.aweme, candidate.id,
-                    epoch, candidate.store, candidate.generation, true);
+                    epoch, candidate.store, candidate.generation, true, -1);
         });
     }
 
@@ -430,6 +447,7 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
 
     @Override public void onActivityResumed(Activity activity) {
         if (!closed) {
+            if (shareReminder != null) ShareReminder.observe(shareReminder::checkScope);
             if (resumed.get() != null && resumed.get() != activity) finish("activity_changed", false);
             resumed = new WeakReference<>(activity);
             scheduleCandidateResume();
@@ -453,6 +471,8 @@ public final class LocalAnalyticsHook implements Application.ActivityLifecycleCa
 
     @Override public void close() {
         if (closed) return;
+        if (recentFeed != null) recentFeed.setEnabled(false);
+        if (shareReminder != null) shareReminder.setEnabled(false);
         finish("closed", true);
         discardCandidate();
         closed = true;

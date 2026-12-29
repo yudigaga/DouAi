@@ -52,6 +52,27 @@ public final class ModuleSettingsDependencyTest {
         activity.finish();
     }
 
+    @Test public void filteredWorkHistoryIsOptInAndReachableFromThePreview() {
+        var previous = com.douai.module.scan.HostAdaptation.currentProfile();
+        try {
+            com.douai.module.scan.HostAdaptation.setCurrentProfile(com.douai.module.scan.HostAdaptation.PROFILE_417);
+            View page = open("FILTER");
+            hidden(page, "settings.toggle.误筛找回");
+            toggle(page, "过滤总开关", true);
+            visible(page, "settings.toggle.误筛找回");
+            assertFalse(store.getBoolean(LocalOptions.FILTER_RECOVERY, false));
+            toggle(page, "误筛找回", true);
+            assertTrue(store.getBoolean(LocalOptions.FILTER_RECOVERY, false));
+            assertTrue(page.findViewWithTag("settings.option.筛选预览").performClick());
+            AlertDialog preview = (AlertDialog) ShadowDialog.getLatestDialog();
+            assertEquals("最近被筛掉", preview.getButton(Dialog.BUTTON_NEUTRAL).getText().toString());
+            preview.dismiss();
+            ShadowLooper.idleMainLooper();
+            toggle(page, "过滤总开关", false);
+            hidden(page, "settings.toggle.误筛找回");
+        } finally { com.douai.module.scan.HostAdaptation.setCurrentProfile(previous); }
+    }
+
     @Test public void interfaceChildrenFollowOnlyTheirOwnSwitchAndKeepTheirSavedSelections() {
         store.putBoolean("hide_top_tabs", true);
         store.putString("hidden_top_tabs", "saved-tab");
@@ -97,6 +118,36 @@ public final class ModuleSettingsDependencyTest {
         assertEquals("hide:wallet", store.getString(SidebarSettings.COMMON_ITEMS, ""));
         assertTrue(store.getBoolean(SidebarSettings.ITEMS_ENABLED, false));
         assertTrue(store.getBoolean(SidebarSettings.KEEP_COMMON, false));
+    }
+
+    @Test public void graceHoursFollowTheLikeThresholdAndRemainSavedWhenHidden() {
+        var previous = com.douai.module.scan.HostAdaptation.currentProfile();
+        try {
+            com.douai.module.scan.HostAdaptation.setCurrentProfile(com.douai.module.scan.HostAdaptation.PROFILE_417);
+            View page = open("FILTER");
+            String tag = "settings.option.新作品点赞宽限";
+            toggle(page, "过滤总开关", true);
+            hidden(page, tag);
+            edit(page, "最低点赞数（0不限制）", "30");
+            visible(page, tag);
+            choose(page, "新作品点赞宽限", 2);
+            assertEquals("24", store.getString(LocalOptions.MINIMUM_LIKES_GRACE_HOURS, ""));
+            edit(page, "最低点赞数（0不限制）", "0");
+            hidden(page, tag);
+            edit(page, "最低点赞数（0不限制）", "30");
+            visible(page, tag);
+            assertEquals("24", store.getString(LocalOptions.MINIMUM_LIKES_GRACE_HOURS, ""));
+            toggle(page, "过滤总开关", false);
+            hidden(page, tag);
+            toggle(page, "过滤总开关", true);
+            visible(page, tag);
+            choose(page, "新作品点赞宽限", 0);
+            assertEquals("0", store.getString(LocalOptions.MINIMUM_LIKES_GRACE_HOURS, ""));
+            com.douai.module.scan.HostAdaptation.setCurrentProfile(com.douai.module.scan.HostAdaptation.PROFILE_410);
+            assertNull(open("FILTER").findViewWithTag(tag));
+        } finally {
+            com.douai.module.scan.HostAdaptation.setCurrentProfile(previous);
+        }
     }
 
     @Test public void filterMasterAndDurationParentsHideOnlyTheirDependentInputs() {

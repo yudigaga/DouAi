@@ -13,6 +13,7 @@ import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.AutomationHistoryStore;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.ConfigurationApplyAction;
+import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostScanReport;
 import io.github.libxposed.api.XposedInterface;
 
@@ -81,7 +82,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         final String text, model;
         Generated(String text, String model) { this.text = text; this.model = model; }
     }
-    private static final String KIND = "comment_reply";
+    private final boolean danmaku;
+    private final String kind, enabledKey, traceFeature;
     static final long POLL_MILLIS = 15_000;
     private static final long RECHECK_MILLIS = 5_000;
     private static final int MAX_PENDING = 12;
@@ -142,6 +144,13 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     CommentReplyHook(Context context, LocalOptions options, AutomationDispatcher dispatcher,
                      Source source, Sender sender, Generator generator, LongSupplier ownAccount,
                      ExecutorService scanner, ExecutorService worker, ExecutorService ledgerWorker, Consumer<String> log) {
+        this(context, options, dispatcher, source, sender, generator, ownAccount, scanner, worker, ledgerWorker, log, false);
+    }
+
+    CommentReplyHook(Context context, LocalOptions options, AutomationDispatcher dispatcher,
+                     Source source, Sender sender, Generator generator, LongSupplier ownAccount,
+                     ExecutorService scanner, ExecutorService worker, ExecutorService ledgerWorker,
+                     Consumer<String> log, boolean danmaku) {
         Context app = context.getApplicationContext();
         if (!(app instanceof Application)) throw new IllegalArgumentException("Application context required");
         this.application = (Application) app;
@@ -155,7 +164,11 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         this.worker = worker;
         this.ledgerWorker = ledgerWorker;
         this.log = log == null ? ignored -> { } : log;
-        ledger = new CommentReplyLedger(app);
+        this.danmaku = danmaku;
+        kind = danmaku ? AutomationHistoryStore.DANMAKU_REPLY : AutomationHistoryStore.COMMENT_REPLY;
+        enabledKey = danmaku ? LocalOptions.DANMAKU_REPLY_ENABLED : LocalOptions.COMMENT_REPLY_ENABLED;
+        traceFeature = "auto_" + kind;
+        ledger = new CommentReplyLedger(app, danmaku);
         rateLimiter = new AutomationRateLimiter(app);
         application.registerActivityLifecycleCallbacks(this);
     }
@@ -163,16 +176,37 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     public static CommentReplyHook install(XposedInterface framework, HostScanReport report,
                                            ClassLoader loader, Context context, LocalOptions options,
                                            AutomationDispatcher dispatcher, Consumer<String> log) throws Exception {
+        return install(framework, report, loader, context, options, dispatcher, log, false);
+    }
+
+    public static CommentReplyHook installDanmaku(XposedInterface framework, HostScanReport report, ClassLoader loader,
+                                                   Context context, LocalOptions options, AutomationDispatcher dispatcher,
+                                                   Consumer<String> log) throws Exception {
+        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_417)
+            throw new IllegalStateException("Unsupported danmaku host");
+        return install(framework, report, loader, context, options, dispatcher, log, true);
+    }
+
+    private static CommentReplyHook install(XposedInterface framework, HostScanReport report, ClassLoader loader,
+                                            Context context, LocalOptions options, AutomationDispatcher dispatcher,
+                                            Consumer<String> log, boolean danmaku) throws Exception {
         Method service = HostTargets.method(report, "media_account_service", loader);
         Method user = HostTargets.method(report, "media_current_user", loader);
-        NativeCommentPublisher publisher = NativeCommentPublisher.install(framework, report, loader, log, "DouAi.CommentReply");
+        LongSupplier account = () -> {
+            try {
+                Object current = user.invoke(service.invoke(null));
+                return Long.parseLong(String.valueOf(HostTargets.invoke(current, "getUid")));
+            } catch (ReflectiveOperationException | RuntimeException failure) { return 0; }
+        };
+        Sender sender = danmaku ? new NativeDanmakuReplySender(loader, account, log)
+                : commentSender(NativeCommentPublisher.install(framework, report, loader, log, "DouAi.CommentReply"));
         NativeCommentReplyInbox inbox = null;
         CommentReplyHook[] installed = new CommentReplyHook[1];
         try {
             inbox = NativeCommentReplyInbox.install(framework, report, loader, context, log, () -> {
                 CommentReplyHook hook = installed[0];
                 if (hook != null) hook.signal();
-            });
+            }, danmaku);
             NativeCommentReplyInbox captured = inbox;
             Source source = new Source() {
                 @Override public long baseline(long account, BooleanSupplier valid) throws Exception { return captured.baseline(account, valid); }
@@ -183,39 +217,38 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 @Override public List<CommentReplyEvent> poll(long account, long since, BooleanSupplier valid) throws Exception { return captured.scan(account, since, valid, true); }
                 @Override public void close() { captured.close(); }
             };
-            Sender sender = new Sender() {
-                @Override public void send(CommentReplyEvent event, String text, BooleanSupplier valid,
-                                           BooleanSupplier before, Runnable accepted, Consumer<String> result) {
-                    publisher.sendReply(event, text, valid, before, accepted, result);
-                }
-                @Override public void send(CommentReplyEvent event, String text, SpeechPreparation.Audio audio,
-                                           BooleanSupplier valid, BooleanSupplier before, Runnable accepted, Consumer<String> result) {
-                    publisher.sendReply(event, text, audio, valid, before, accepted, result);
-                }
-                @Override public void send(CommentReplyEvent event, String text, SpeechPreparation.Audio audio,
-                                           BooleanSupplier valid, BooleanSupplier before, Runnable accepted, Consumer<String> result,
-                                           Consumer<String> publishedCommentId) {
-                    publisher.sendReply(event, text, audio, valid, before, accepted, result, publishedCommentId);
-                }
-                @Override public boolean owns(Object model) { return publisher.ownsPublish(model); }
-                @Override public boolean isTextOnly() { return publisher.isTextOnly(); }
-                @Override public void close() { publisher.close(); }
-            };
-            LongSupplier account = () -> {
-                try {
-                    Object current = user.invoke(service.invoke(null));
-                    return Long.parseLong(String.valueOf(HostTargets.invoke(current, "getUid")));
-                } catch (ReflectiveOperationException | RuntimeException failure) { return 0; }
-            };
+            String prefix = danmaku ? "DouAi-danmaku-reply-" : "DouAi-comment-reply-";
             installed[0] = new CommentReplyHook(context, options, dispatcher, source, sender, new SharedReplyGenerator(log),
-                    account, newWorker("DouAi-comment-reply-scan"), newWorker("DouAi-comment-reply-generate"), log);
+                    account, newWorker(prefix + "scan"), newWorker(prefix + "generate"), newWorker(prefix + "ledger"),
+                    log, danmaku);
             inbox.bindReplies(installed[0].ledger, new AutomationHistoryStore(context), () -> installed[0].options);
             return installed[0];
-        } catch (Exception failure) {
+        } catch (Exception | LinkageError failure) {
             if (inbox != null) inbox.close();
-            publisher.close();
+            sender.close();
             throw failure;
         }
+    }
+
+    private static Sender commentSender(NativeCommentPublisher publisher) {
+        return new Sender() {
+            @Override public void send(CommentReplyEvent event, String text, BooleanSupplier valid,
+                                       BooleanSupplier before, Runnable accepted, Consumer<String> result) {
+                publisher.sendReply(event, text, valid, before, accepted, result);
+            }
+            @Override public void send(CommentReplyEvent event, String text, SpeechPreparation.Audio audio,
+                                       BooleanSupplier valid, BooleanSupplier before, Runnable accepted, Consumer<String> result) {
+                publisher.sendReply(event, text, audio, valid, before, accepted, result);
+            }
+            @Override public void send(CommentReplyEvent event, String text, SpeechPreparation.Audio audio,
+                                       BooleanSupplier valid, BooleanSupplier before, Runnable accepted, Consumer<String> result,
+                                       Consumer<String> publishedCommentId) {
+                publisher.sendReply(event, text, audio, valid, before, accepted, result, publishedCommentId);
+            }
+            @Override public boolean owns(Object model) { return publisher.ownsPublish(model); }
+            @Override public boolean isTextOnly() { return publisher.isTextOnly(); }
+            @Override public void close() { publisher.close(); }
+        };
     }
 
     public boolean ownsPublish(Object model) { return sender.owns(model); }
@@ -248,8 +281,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         });
     }
 
-    private static boolean configurationChanged(LocalOptions before, LocalOptions next) {
-        return before.enabled(LocalOptions.COMMENT_REPLY_ENABLED) != next.enabled(LocalOptions.COMMENT_REPLY_ENABLED)
+    private boolean configurationChanged(LocalOptions before, LocalOptions next) {
+        return before.enabled(enabledKey) != next.enabled(enabledKey)
                 || before.enabled("native_auto_reply") != next.enabled("native_auto_reply")
                 || !before.samePrefix(next, "reply_") || !before.samePrefix(next, "tts_")
                 || !before.text("auto_message_text", "").equals(next.text("auto_message_text", ""))
@@ -304,7 +337,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
 
     private boolean enabled() {
         LocalOptions current = options;
-        return !closed && current.enabled(LocalOptions.COMMENT_REPLY_ENABLED) && current.enabled("native_auto_reply");
+        return !closed && current.enabled(enabledKey) && current.enabled("native_auto_reply");
     }
     private long account() { try { return ownAccount.getAsLong(); } catch (RuntimeException ignored) { return 0; } }
     private boolean valid(long account, long epoch) {
@@ -362,16 +395,16 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         }
         if (!enabled() || !foreground) {
             scheduleScan();
-            DouAiLog.event("auto_comment_reply", "scan_eligibility", "disabled_or_background", "enabled=" + enabled() + ";foreground=" + foreground);
+            DouAiLog.event(traceFeature, "scan_eligibility", "disabled_or_background", "enabled=" + enabled() + ";foreground=" + foreground);
             return;
         }
-        if (options.enabled(LocalOptions.REPLY_VOICE) && sender.isTextOnly()) {
+        if (!danmaku && options.enabled(LocalOptions.REPLY_VOICE) && sender.isTextOnly()) {
             diagnostic = "当前抖音版本的评论自动回复仅支持文字";
-            DouAiLog.event("auto_comment_reply", "scan_eligibility", "voice_host_unavailable", "scan_started=false");
+            DouAiLog.event(traceFeature, "scan_eligibility", "voice_host_unavailable", "scan_started=false");
             return;
         }
         long account = account();
-        if (account <= 0) { DouAiLog.event("auto_comment_reply", "scan_eligibility", "account_unavailable", "ready=false"); diagnostic = "等待登录"; return; }
+        if (account <= 0) { DouAiLog.event(traceFeature, "scan_eligibility", "account_unavailable", "ready=false"); diagnostic = "等待登录"; return; }
         long epoch;
         boolean verify;
         synchronized (stateLock) {
@@ -380,6 +413,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 sessionAccount = account;
                 verifyDelivery = true;
             }
+            // The native danmaku publisher permits one in-flight reply. Completion schedules the next scan.
+            if (danmaku && !tasks.isEmpty()) return;
             if (scanQueued) { scanPending = true; return; }
             // A poll that wins the debounce race already covers earlier notifications.
             main.removeCallbacks(deliveryRecheck);
@@ -391,7 +426,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         }
         try {
             scanner.execute(() -> {
-                DouAiLog.Operation scanTrace = DouAiLog.begin("comment_reply_inbox", "foreground_poll_or_push");
+                DouAiLog.Operation scanTrace = DouAiLog.begin(kind + "_inbox", "foreground_poll_or_push");
                 String stage = "baseline";
                 int admitted = 0;
                 boolean completed = false;
@@ -431,22 +466,24 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                     CommentReplyLedger.ScanIndex index = ledger.scanIndex(account);
                     for (CommentReplyEvent event : events) {
                         if (!scanValid(account, epoch)) return;
-                        if (event.createdAt < ledger.baseline(account)) { DouAiLog.event("auto_comment_reply", "eligibility", "before_baseline", "eligible=false"); continue; }
+                        if (danmaku != (event.danmaku != null) || danmaku && event.danmaku.account() != account) continue;
+                        if (event.createdAt < ledger.baseline(account)) { DouAiLog.event(traceFeature, "eligibility", "before_baseline", "eligible=false"); continue; }
                         newest = Math.max(newest, event.createdAt);
-                        if ((event.text == null || event.text.trim().isEmpty()) && (!"ai".equals(options.text("reply_mode", "fixed"))
+                        if ((event.text == null || event.text.trim().isEmpty()) && (danmaku || !"ai".equals(options.text("reply_mode", "fixed"))
                                 || !options.enabled(LocalOptions.REPLY_RECOGNIZE_IMAGES, true)
                                 || !AutomationReplyMedia.hasCommentImages(event.targetComment))) continue;
                         String identity = account + ":" + event.incomingId;
                         if (tasks.containsKey(identity)) { deferred = true; continue; }
-                        if (index.threadExhausted(event.parentId, MAX_PARENT_REPLIES)) { DouAiLog.event("auto_comment_reply", "eligibility", "parent_limit", "limit=" + MAX_PARENT_REPLIES); continue; }
+                        if (index.threadExhausted(event.parentId, MAX_PARENT_REPLIES)) { DouAiLog.event(traceFeature, "eligibility", "parent_limit", "limit=" + MAX_PARENT_REPLIES); continue; }
                         String blockingStatus = index.blockingStatus(event.incomingId);
                         if (blockingStatus != null) {
-                            DouAiLog.event("auto_comment_reply", "eligibility", "ledger_duplicate_or_not_retryable",
+                            DouAiLog.event(traceFeature, "eligibility", "ledger_duplicate_or_not_retryable",
                                     "incoming_ref=" + DouAiLog.reference(event.incomingId)
                                             + ";ledger_status=" + blockingStatus);
                             continue;
                         }
-                        if (tasks.size() >= MAX_PENDING || !rateLimiter.canSend(KIND, account, event.senderUid, options)) {
+                        if (danmaku && admitted > 0) break;
+                        if (tasks.size() >= MAX_PENDING || !rateLimiter.canSend(kind, account, event.senderUid, options)) {
                             deferred = true;
                             continue;
                         }
@@ -535,7 +572,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     private void generateTraced(Task task) {
         task.trace.stage("eligibility_recheck", "account_ref=" + DouAiLog.reference(Long.toString(task.account)) + ";epoch_current=" + (task.epoch == generation.get()));
         if (!valid(task)) { complete(task, "cancelled"); return; }
-        if (!rateLimiter.canSend(KIND, task.account, task.event.senderUid, options)) { complete(task, "deferred"); return; }
+        if (!rateLimiter.canSend(kind, task.account, task.event.senderUid, options)) { complete(task, "deferred"); return; }
         Runnable timeout = () -> {
             synchronized (stateLock) {
                 if (task.finished.get() || task.submitted) return;
@@ -553,13 +590,13 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 task.settings = options;
                 task.trace.configuration(task.settings.diagnosticRevision(), "live_at_generation");
             }
-            if (task.settings.enabled(LocalOptions.REPLY_VOICE) && sender.isTextOnly()) {
+            if (!danmaku && task.settings.enabled(LocalOptions.REPLY_VOICE) && sender.isTextOnly()) {
                 task.stage = "speech";
                 fail(task, "当前抖音版本的评论自动回复仅支持文字");
                 return;
             }
             boolean aiReply = "ai".equals(task.settings.text("reply_mode", "fixed"));
-            if (aiReply) {
+            if (aiReply && !danmaku) {
                 task.stage = "media";
                 preparation(task, "media");
             task.trace.stage("media", "submitted=" + task.submitted + ";generated_chars=" + task.generatedChars);
@@ -589,11 +626,17 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                 return;
             }
             task.generated = true;
-            boolean voice = task.settings.enabled(LocalOptions.REPLY_VOICE);
+            boolean voice = !danmaku && task.settings.enabled(LocalOptions.REPLY_VOICE);
+            task.text = danmaku ? NativeDanmakuReplySender.body(generated.text) : generated.text.trim();
+            if (task.text.isEmpty()) { complete(task, "cancelled"); return; }
+            if (danmaku && task.text.length() > NativeDanmakuReplySender.MAX_LENGTH) {
+                task.trace.stage("output_rejected", "reason=danmaku_length_limit");
+                fail(task, "弹幕回复超过字数限制");
+                return;
+            }
             if (!(voice && aiReply) && generated.text.length() > 1000) {
                 throw new IllegalArgumentException("Comment reply output is too long");
             }
-            task.text = generated.text.trim();
             task.model = generated.model == null ? "" : generated.model;
             safeLog("Comment reply generated: chars=" + task.generatedChars);
             if (voice) {
@@ -631,7 +674,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             if (!valid(task)) { task.deferCancellation = true; done.accept("cancelled"); return; }
             LocalOptions current = options;
             task.trace.configuration(current.diagnosticRevision(), "live_send_guard");
-            task.reservation = rateLimiter.tryReserve(KIND, task.account, task.event.senderUid, current);
+            task.reservation = rateLimiter.tryReserve(kind, task.account, task.event.senderUid, current);
             if (task.reservation == null) { task.boundaryFailed = true; done.accept("cancelled"); return; }
             if (!valid(task) || !ledger.submitted(task.account, task.event.incomingId, task.id)) {
                 rateLimiter.release(task.reservation);
@@ -690,14 +733,14 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         Runnable work = () -> {
             try { action.run(); }
             catch (RuntimeException failure) {
-                diagnostic = "评论回复账本处理失败，保留发送占位，稍后检查";
+                diagnostic = (danmaku ? "弹幕" : "评论") + "回复账本处理失败，保留发送占位，稍后检查";
                 safeLog("Comment reply ledger task failed: " + failure.getClass().getSimpleName());
                 rejected.run();
             }
         };
         try { ledgerWorker.execute(trace == null ? work : trace.wrap(work)); }
         catch (RejectedExecutionException failure) {
-            diagnostic = "评论回复账本处理繁忙，保留发送占位，稍后检查";
+            diagnostic = (danmaku ? "弹幕" : "评论") + "回复账本处理繁忙，保留发送占位，稍后检查";
             safeLog("Comment reply ledger worker unavailable; durable claims remain protected");
             rejected.run();
         }
@@ -713,7 +756,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     }
 
     private boolean shouldDeferCancellation(Task task) {
-        return task.boundaryFailed || !dispatcher.isEnabled(KIND) || !valid(task.account, task.epoch)
+        return task.boundaryFailed || !dispatcher.isEnabled(kind) || !valid(task.account, task.epoch)
                 || !dispatcher.isForeground(resumed.get());
     }
 
@@ -777,9 +820,9 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             // Capture why cancellation happened before a later resume can change the foreground state.
             if ("cancelled".equals(status) && shouldDeferCancellation(task)) task.deferCancellation = true;
             task.media.cancel();
-            AutomationTrace.outcome(task.trace, status, task.timedOut ? "generation_timeout" : "comment_reply_" + status, "stage=" + task.stage + ";model_request_sent=" + task.modelRequestSent + ";generated=" + task.generated + ";submitted=" + task.submitted + ";durable_submission=" + task.persistedSubmission + ";acknowledged=" + "sent".equals(status));
+            AutomationTrace.outcome(task.trace, status, task.timedOut ? "generation_timeout" : kind + "_" + status, "stage=" + task.stage + ";model_request_sent=" + task.modelRequestSent + ";generated=" + task.generated + ";submitted=" + task.submitted + ";durable_submission=" + task.persistedSubmission + ";acknowledged=" + "sent".equals(status));
         }
-        dispatcher.discardReplyPreparation(KIND, task.id);
+        dispatcher.discardReplyPreparation(kind, task.id);
         submitLedger(() -> {
             // Keep this identity queued until its final durable transition; old callbacks carry its token.
             persistCompletion(task, status);
@@ -794,10 +837,12 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
 
     private AutomationHistoryStore.Entry entry(Task task, String status) {
         long now = System.currentTimeMillis();
-        return new AutomationHistoryStore.Entry(task.id, KIND, task.event.aid, task.event.senderName,
+        AutomationHistoryStore.Entry entry = new AutomationHistoryStore.Entry(task.id, kind, task.event.aid, task.event.senderName,
                 task.input, task.text, task.model, status, task.created, now, task.requestImageCount, task.modelRequestSent,
-                task.audio == null ? AutomationHistoryStore.DELIVERY_TEXT : AutomationHistoryStore.DELIVERY_VOICE)
-                .withLocation(new AutomationHistoryStore.Location(Long.toString(task.account), task.event.aid,
+                task.audio == null ? AutomationHistoryStore.DELIVERY_TEXT : AutomationHistoryStore.DELIVERY_VOICE);
+        if (danmaku) return entry.withLocation(new AutomationHistoryStore.Location(Long.toString(task.account),
+                task.event.aid, "", "", "", task.event.incomingId));
+        return entry.withLocation(new AutomationHistoryStore.Location(Long.toString(task.account), task.event.aid,
                         task.publishedCommentId.isEmpty() ? task.event.incomingId : task.publishedCommentId,
                         task.event.rootId, "", task.event.incomingId));
     }
@@ -806,7 +851,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         return input(event, "");
     }
     static String input(CommentReplyEvent event, String mediaSource) {
-        String prefix = "我的原评论：";
+        String prefix = event.danmaku == null ? "我的原评论：" : "我的原弹幕：";
         String incoming = "\n对方的回复：" + bounded(event.text, 2400)
                 + (mediaSource == null || mediaSource.isEmpty() ? "" : "\n实际附带的视觉素材：" + bounded(mediaSource, 200));
         return prefix + bounded(event.originalText, 4000 - prefix.length() - incoming.length()) + incoming;
@@ -828,7 +873,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             main.removeCallbacks(deliveryRecheck);
             for (Task task : tasks.values()) if (!task.submitted) task.media.cancel();
             generator.cancel();
-            dispatcher.cancelKind(KIND);
+            dispatcher.cancelKind(kind);
             for (Task task : tasks.values()) if (!task.submitted) complete(task, "cancelled");
         }
     }
@@ -901,7 +946,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         volatile int generatedChars;
         Task(long account, long epoch, String identity, CommentReplyEvent event) {
             this.account = account; this.epoch = epoch; this.identity = identity; this.event = event;
-            trace = AutomationTrace.start("auto_comment_reply", id, "comment_inbox");
+            trace = event.danmaku == null ? AutomationTrace.start("auto_comment_reply", id, "comment_inbox")
+                    : AutomationTrace.start("auto_danmaku_reply", id, "danmaku_inbox");
             trace.stage("queue_admitted", "target_ref=" + DouAiLog.reference(event.aid) + ";incoming_ref=" + DouAiLog.reference(event.incomingId));
             input = input(event);
         }
@@ -923,10 +969,10 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             if (!"ai".equals(options.text("reply_mode", "fixed"))) {
                 return new Generated(ReplyPolicy.reply(event.text, options, random), "");
             }
-            AiModelSettings models = AiModelSettings.readForAutomation(options, KIND);
+            AiModelSettings models = AiModelSettings.readForAutomation(options, channel(event));
             String model = models.selected().modelName;
             String text = ai.reply(conversation(account, event), prompt,
-                    images, models, options.replyPrompt(), false, "", requestSent);
+                    images, models, replyPrompt(options, event), false, "", requestSent);
             return new Generated(text, model);
         }
         @Override public void acknowledged(long account, CommentReplyEvent event, LocalOptions options, String text) throws Exception {
@@ -936,11 +982,19 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
                                             List<ChatImage> images, String prompt) throws Exception {
             if (options == null || !"ai".equals(options.text("reply_mode", "fixed"))) return;
             ai.rememberReply(conversation(account, event), prompt,
-                    images, AiModelSettings.readForAutomation(options, KIND),
-                    options.replyPrompt(), text);
+                    images, AiModelSettings.readForAutomation(options, channel(event)),
+                    replyPrompt(options, event), text);
+        }
+        private static String channel(CommentReplyEvent event) {
+            return event.danmaku == null ? AutomationHistoryStore.COMMENT_REPLY : AutomationHistoryStore.DANMAKU_REPLY;
+        }
+        private static String replyPrompt(LocalOptions options, CommentReplyEvent event) {
+            if (event.danmaku == null) return options.replyPrompt();
+            return options.replyPrompt() + "\n这是视频弹幕对话。只输出回复正文，不超过"
+                    + NativeDanmakuReplySender.MAX_LENGTH + "个字符。";
         }
         private static String conversation(long account, CommentReplyEvent event) {
-            return "comment_reply:" + account + ':' + event.aid + ':' + event.rootId + ':' + event.senderUid;
+            return channel(event) + ':' + account + ':' + event.aid + ':' + event.rootId + ':' + event.senderUid;
         }
         @Override public void cancel() { ai.cancelCurrentRequest(); ai.clearHistory(); }
     }

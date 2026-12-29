@@ -48,6 +48,7 @@ import com.douai.module.feature.AuthorSpeedRules;
 import com.douai.module.feature.CommentAiAnalysisHook;
 import com.douai.module.feature.FeedFilterPolicy;
 import com.douai.module.feature.FeedFilterPreview;
+import com.douai.module.feature.FilteredWorks;
 import com.douai.module.feature.FeedGestureToolsHook;
 import com.douai.module.feature.FollowListSnapshot;
 import com.douai.module.feature.HomeSidebarGestureHook;
@@ -129,6 +130,7 @@ public final class ModuleSettingsScreen {
             new SearchEntry("auto-comment", "自动评论", "自动评论 > 评论内容与作品范围", "AI 自动评论 生成 评论提示词 作品范围 每日限制", SearchDestination.AUTO_COMMENT),
             new SearchEntry("auto-reply", "私信自动回复", "自动回复 > 私聊与群聊", "私信 私聊 群聊 自动回复 回复提示词 接收范围 每日限制", SearchDestination.AUTO_REPLY),
             new SearchEntry("comment-reply", "评论回复", "自动回复 > 接收评论回复", "评论回复 楼中楼 回复评论 接收评论", SearchDestination.AUTO_REPLY),
+            new SearchEntry("danmaku-reply", "弹幕回复", "自动回复 > 接收弹幕回复", "视频弹幕 回复弹幕 接收弹幕 弹幕自动回复", SearchDestination.AUTO_REPLY, "settings.toggle.接收弹幕回复"),
             new SearchEntry("backup", "配置备份与恢复", "扩展功能 > 配置备份", "数据备份 导出配置 导入配置 恢复 迁移 密钥", SearchDestination.BACKUP),
             new SearchEntry("settings-scenes", "配置方案", "扩展功能 > 配置方案", "日常 沉浸 轻量 临时停用 暂停 恢复 设置撤回", SearchDestination.EXTENSION, "settings.option.配置方案"),
             new SearchEntry("debug-logs", "调试与日志", "关于 > 调试与日志", "调试 debug 日志 log LSPosed 详细 简要 JSON 刷新 清空 复制 导出", SearchDestination.DEBUG_LOGS),
@@ -140,8 +142,8 @@ public final class ModuleSettingsScreen {
             new SearchEntry("video-quality", "锁定最高画质", "自动播放 > 锁定最高画质", "画质 清晰度 最高画质 自动 高清 超清 分辨率 1080 2K 4K", SearchDestination.AUTOPLAY,
                     "settings.toggle.锁定最高画质"),
             new SearchEntry("interaction", "互动自动化", "自动播放 > 互动自动化", "自动点赞 自动关注 停止自动化", SearchDestination.INTERACTION),
-            new SearchEntry("feed-filter", "视频筛选", "视频筛选 > 过滤总开关", "过滤 广告 直播 图集 关键词 时长 低赞 推荐商家 商品卡 购物卡 热点榜单 已看 去重 重复", SearchDestination.FILTER),
-            new SearchEntry("feed-filter-preview", "筛选预览", "视频筛选 > 筛选预览", "筛选记录 过滤原因 命中规则 整页筛空", SearchDestination.FILTER, "settings.option.筛选预览"),
+            new SearchEntry("feed-filter", "视频筛选", "视频筛选 > 过滤总开关", "过滤 广告 直播 图集 关键词 时长 低赞 最低点赞数 新作品点赞宽限 新作品过滤宽限 误筛找回 推荐商家 商品卡 购物卡 热点榜单 已看 去重 重复", SearchDestination.FILTER),
+            new SearchEntry("feed-filter-preview", "筛选预览", "视频筛选 > 筛选预览", "筛选记录 过滤原因 命中规则 整页筛空 最近被筛掉", SearchDestination.FILTER, "settings.option.筛选预览"),
             new SearchEntry("component-hide", "组件隐藏", "组件隐藏 > 隐藏与透明度", "界面 隐藏 透明度 自定义控件 暂停显示", SearchDestination.COMPONENT_HIDE),
             new SearchEntry("streak", "自动续火花", "自动续火花 > 选择用户", "续火花 好友 定时 结果未知 重试", SearchDestination.STREAK),
             new SearchEntry("message-recall", "消息防撤回", "消息管理 > 消息防撤回", "私信 防撤回 撤回背景 消息记录", SearchDestination.MESSAGE),
@@ -766,6 +768,10 @@ public final class ModuleSettingsScreen {
                 addSwitch("首页刷新确认", "",
                         repository.getBoolean("confirm_refresh", false), true,
                         value -> repository.putBoolean("confirm_refresh", value));
+                if (FeedGestureToolsHook.supportsFeedAction(HostAdaptation.currentProfile(), "recent_feed")) {
+                    addLocalSwitch("刚刚刷过", "本次使用保留最近 20 条推荐视频。可添加到侧边栏，或将手势设为“上一条”。",
+                            LocalOptions.RECENT_FEED);
+                }
                 addSidebarSettings();
                 break;
             case FILTER:
@@ -851,6 +857,10 @@ public final class ModuleSettingsScreen {
                 });
                 break;
             case MESSAGE:
+                if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417) {
+                    addLocalSwitch("分享前提醒", "本次使用期间，在今天已分享过该作品的好友头像上显示“今天发过”。不影响再次分享。",
+                            LocalOptions.SHARE_REMINDER);
+                }
                 addDependentSwitch("消息防撤回", "", repository.getBoolean("prevent_message_recall", false),
                         value -> repository.putBoolean("prevent_message_recall", value), () -> {
                             addSwitch("自己撤回的消息", "", repository.getBoolean("recall_self", true), true,
@@ -1189,6 +1199,11 @@ public final class ModuleSettingsScreen {
             addSwitch("整页筛空时保留原列表", "",
                     repository.getBoolean("filter_interrupt", true), settings.feedFilterEnabled, true,
                     value -> repository.putBoolean("filter_interrupt", value));
+            if (HostAdaptation.is413Or417()) {
+                addSwitch("误筛找回", "在筛选预览中查看本次被筛掉的最近 20 条普通视频。关闭后清空。",
+                        repository.getBoolean(LocalOptions.FILTER_RECOVERY, false), settings.feedFilterEnabled, true,
+                        value -> repository.putBoolean(LocalOptions.FILTER_RECOVERY, value));
+            }
             if (reading41()) {
                 addSwitch("减少已看作品", "", repository.getBoolean("hide_seen_works", false),
                         settings.feedFilterEnabled, true, value -> repository.putBoolean("hide_seen_works", value));
@@ -1228,11 +1243,19 @@ public final class ModuleSettingsScreen {
                             repository.getString("maximum_duration_seconds", "120"), true,
                             settings.feedFilterEnabled, true,
                             value -> repository.putString("maximum_duration_seconds", value)));
+            LinearLayout[] grace = new LinearLayout[1];
             addEditableOption("最低点赞数（0不限制）", "", settings.minimumLikesEnabled
                             ? Integer.toString(settings.minimumLikeCount) : "0",
-                    true, settings.feedFilterEnabled, true,
-                    value -> update(s -> withLikes(withFilter(s, parseNonNegative(value) > 0, Filter.LIKES),
-                            parseNonNegative(value))));
+                    true, settings.feedFilterEnabled, true, value -> {
+                        int count = parseNonNegative(value);
+                        update(s -> withLikes(withFilter(s, count > 0, Filter.LIKES), count));
+                        if (grace[0] != null) grace[0].setVisibility(count > 0 ? View.VISIBLE : View.GONE);
+                    });
+            if (HostAdaptation.is413Or417()) {
+                grace[0] = addDependentControls(settings.minimumLikesEnabled && settings.minimumLikeCount > 0,
+                        () -> addChoiceOption("新作品点赞宽限", LocalOptions.MINIMUM_LIKES_GRACE_HOURS,
+                                new String[]{"关闭", "发布后 6 小时", "发布后 24 小时"}, new String[]{"0", "6", "24"}, "0"));
+            }
             addSwitch("去图集开关", "", settings.hideImagePosts,
                     settings.feedFilterEnabled, true,
                     value -> update(s -> withFilter(s, value, Filter.IMAGE)));
@@ -1262,7 +1285,7 @@ public final class ModuleSettingsScreen {
         long accountEpoch = FollowListSnapshot.current().accountEpoch;
         List<FeedFilterPreview.Batch> batches = FeedFilterPreview.recentBatches();
         LinearLayout panel = form();
-        TextView note = text("仅显示主推荐响应最近命中的规则和条目数。", 13, MUTED, false);
+        TextView note = text("主推荐列表最近命中的规则和条目数。", 13, MUTED, false);
         panel.addView(note, matchWrap());
         if (batches.isEmpty()) {
             panel.addView(text("暂无命中记录", 15, TEXT, false), matchWrap());
@@ -1277,8 +1300,16 @@ public final class ModuleSettingsScreen {
                         14, MUTED, false), matchWrap());
             }
         }
-        AlertDialog dialog = new MiuixDialogBuilder(context, miuixHome != null).setTitle("筛选预览")
-                .setView(scrolling(panel)).setNegativeButton("返回", null).create();
+        AlertDialog.Builder preview = new MiuixDialogBuilder(context, miuixHome != null).setTitle("筛选预览")
+                .setView(scrolling(panel)).setNegativeButton("返回", null);
+        if (HostAdaptation.is413Or417() && settings.feedFilterEnabled
+                && repository.getBoolean(LocalOptions.FILTER_RECOVERY, false)) {
+            preview.setNeutralButton("最近被筛掉", (d, w) -> {
+                if (accountEpoch == FollowListSnapshot.current().accountEpoch)
+                    FilteredWorks.show(findOwnerActivity(context), ModuleSettingsScreen::feedFilterReasonLabel);
+            });
+        }
+        AlertDialog dialog = preview.create();
         AutoCloseable accountListener = NativeFollowLists.listen(() -> {
             if (FollowListSnapshot.current().accountEpoch != accountEpoch) dialog.dismiss();
         });

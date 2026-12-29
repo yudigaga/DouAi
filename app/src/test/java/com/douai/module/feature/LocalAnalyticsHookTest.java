@@ -80,7 +80,38 @@ public final class LocalAnalyticsHookTest {
     public static final class Panel {
         public Holder current;
         public Pager f;
+        String eventType = "homepage_hot";
+        public String getEventType() { return eventType; }
         public Object getCurrentViewHolderP() { return current; }
+    }
+
+    public static final class Video {
+        final String aid;
+        boolean ad, live, image, nearbyAd;
+        int isLivePhoto;
+        Object author = Map.of("nickname", "测试作者");
+        Video(int id) { aid = Integer.toString(id); }
+        public String getAid() { return aid; }
+        public int getAwemeType() { return image ? 68 : 0; }
+        public boolean getAd() { return ad; }
+        public boolean isAdNearbyCard() { return nearbyAd; }
+        public boolean isLive() { return live; }
+        public boolean isImage() { return image; }
+        public String getDesc() { return "视频 " + aid; }
+        public Object getAuthor() { return author; }
+    }
+
+    private static final class Account implements AutoCloseable {
+        String uid = "42";
+        private final Field active = HostTargets.field(NativeFollowLists.class, "active");
+        private final Object previous = active.get(null);
+        private final NativeFollowLists service = new NativeFollowLists(
+                () -> new NativeFollowLists.Account(uid, "sec"), (kind, query) -> { throw new IllegalStateException(); }, null);
+        Account() throws Exception { active.set(null, service); }
+        @Override public void close() throws Exception {
+            service.close();
+            active.set(null, previous);
+        }
     }
     public static final class Pager extends FrameLayout {
         int index;
@@ -113,6 +144,111 @@ public final class LocalAnalyticsHookTest {
             assertEquals(1, f.count());
             f.holder.aid = "two"; f.select(); assertEquals(2, f.count());
             f.holder.aid = "one"; f.select(); assertEquals(3, f.count());
+        }
+    }
+
+    @Test public void recentFeedKeepsTwentyDistinctVisibleVideosWithAnalyticsOff() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+        try (Account account = new Account(); Fixture f = new Fixture(true)) {
+            f.store.setEnabled(false);
+            RecentFeed recent = f.hook.recentFeed;
+            f.holder.work = new Video(99);
+            f.select();
+            assertEquals(-1, recent.session());
+            recent.setEnabled(true);
+            long token = recent.session();
+            assertTrue(token >= 0);
+            for (int i = 1; i <= 21; i++) {
+                f.holder.work = new Video(i);
+                f.select();
+                ShadowLooper.idleMainLooper();
+            }
+            List<RecentFeed.Entry> rows = recent.snapshot(token);
+            assertEquals(20, rows.size());
+            assertEquals("视频 21", rows.get(0).description);
+            assertEquals("测试作者", rows.get(0).author);
+            assertEquals("2", rows.get(19).aid);
+            assertEquals("20", recent.previousId(token, "21"));
+            assertNull(recent.previousId(token, "20"));
+            f.harness.invoke(f.holder.getClass().getMethod("selected", int.class), f.holder, 1);
+            ShadowLooper.idleMainLooper();
+            assertSame(rows.get(0), recent.snapshot(token).get(0));
+            f.holder.work = new Video(18);
+            f.select();
+            assertEquals(0, f.count());
+            assertEquals(20, recent.snapshot(token).size());
+            assertEquals("21", recent.previousId(token, "18"));
+            recent.remove(token, "21");
+            assertEquals("20", recent.previousId(token, "18"));
+            recent.clear();
+            assertTrue(recent.snapshot(recent.session()).isEmpty());
+        }
+    }
+
+    @Test public void recentFeedSkipsNearbyAdsFakeAuthorsAndLivePhotosWithVideoType() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+        try (Account account = new Account(); Fixture f = new Fixture()) {
+            RecentFeed recent = f.hook.recentFeed;
+            recent.setEnabled(true);
+            Video work = new Video(1);
+            f.holder.work = work;
+            work.nearbyAd = true;
+            f.select(); ShadowLooper.idleMainLooper();
+            work.nearbyAd = false;
+            work.isLivePhoto = 1;
+            f.select(); ShadowLooper.idleMainLooper();
+            work.isLivePhoto = 0;
+            work.author = new Object() { public final boolean isAdFake = true; };
+            f.select(); ShadowLooper.idleMainLooper();
+            assertTrue(recent.snapshot(recent.session()).isEmpty());
+            assertEquals(1, f.count());
+        }
+    }
+
+    @Test public void recentFeedRejectsNeighboursOtherPagesAndStaleSessions() throws Throwable {
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+        try (Account account = new Account(); Fixture f = new Fixture(true)) {
+            f.store.setEnabled(false);
+            RecentFeed recent = f.hook.recentFeed;
+            recent.setEnabled(true);
+            Panel panel = ((ModernHolder) f.holder).B2.mFeedContext;
+            Video work = new Video(1);
+            f.holder.work = work;
+            panel.eventType = "homepage_follow";
+            f.select(); ShadowLooper.idleMainLooper();
+            panel.eventType = "homepage_hot";
+            panel.current = new Holder();
+            f.select(); ShadowLooper.idleMainLooper();
+            panel.current = f.holder;
+            f.root.focused = false;
+            f.select(); ShadowLooper.idleMainLooper();
+            f.root.focused = true;
+            work.ad = true;
+            f.select(); ShadowLooper.idleMainLooper();
+            work.ad = false; work.live = true;
+            f.select(); ShadowLooper.idleMainLooper();
+            work.live = false; work.image = true;
+            f.select(); ShadowLooper.idleMainLooper();
+            work.image = false;
+            f.select(); f.holder.work = new Video(2);
+            ShadowLooper.idleMainLooper();
+            assertTrue(recent.snapshot(recent.session()).isEmpty());
+
+            f.select(); ShadowLooper.idleMainLooper();
+            long first = recent.session();
+            assertEquals(1, recent.snapshot(first).size());
+            f.holder.work = new Video(3);
+            f.select(); account.uid = "43";
+            ShadowLooper.idleMainLooper();
+            assertTrue(recent.snapshot(recent.session()).isEmpty());
+            account.uid = "42";
+            assertNotEquals(first, recent.session());
+            f.select(); recent.clear();
+            ShadowLooper.idleMainLooper();
+            assertTrue(recent.snapshot(recent.session()).isEmpty());
+            f.select(); recent.setEnabled(false); recent.setEnabled(true);
+            assertEquals(0, f.count());
+            assertTrue(recent.snapshot(recent.session()).isEmpty());
         }
     }
 

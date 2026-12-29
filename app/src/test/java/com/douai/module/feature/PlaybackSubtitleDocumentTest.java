@@ -3,6 +3,15 @@ import org.junit.Test;
 import java.util.*;
 import static org.junit.Assert.*;
 public class PlaybackSubtitleDocumentTest {
+ @Test public void clipMayEndExactlyAtTheMediaBoundaryButCannotExtendPastIt() {
+  var lines=PlaybackReadingText.webvtt("WEBVTT\n\n00:01.000 --> 00:02.000\n第一句\n\n00:02.000 --> 00:03.500\n第二句");
+  var track=new PlaybackSubtitleDocument("1","2","中文",1,lines,3000);
+  assertEquals(2000,track.clip(0,1).endMs);
+  assertThrows(IllegalArgumentException.class,()->track.clip(0,2));
+  assertThrows(IllegalArgumentException.class,()->track.clip(1,2));
+  assertEquals(3500,new PlaybackSubtitleDocument("1","2","中文",1,lines,3500).clip(0,2).endMs);
+  assertEquals(2,track.cues.size());
+ }
  private PlaybackSubtitleDocument doc(int n) {
   List<PlaybackReadingText.Line> lines=new ArrayList<>();
   for(int i=0;i<n;i++)lines.add(new PlaybackReadingText.Line(1250,"中文 "+i+"\n第二行"));
@@ -31,6 +40,39 @@ public class PlaybackSubtitleDocumentTest {
   assertNull(PlaybackSubtitleAnswerValidator.resolve(s,id,d.cues.get(0).text,"other","aid","track",7));
   assertNull(PlaybackSubtitleAnswerValidator.resolve(s,id,d.cues.get(0).text,"account","aid","other",7));
   assertNull(PlaybackSubtitleAnswerValidator.resolve(s,"fake_at_99999",d.cues.get(0).text,"account","aid","track",7));
+ }
+ @Test public void clipsUseTheLastRealEndIncludingTheUnfilteredMiddleCue() {
+  var track=new PlaybackSubtitleDocument("a","v","中文",2,PlaybackReadingText.webvtt(
+          "WEBVTT\n\n00:02.250 --> 00:02.999\n第一处曝光\n\n00:03.110 --> 00:04.350\n调低快门\n\n00:04.200 --> 00:05.200\n第二处曝光\n\n00:07.500 --> 00:08.900\n下一句"));
+  var phrase=track.clip(2,3);
+  assertEquals(4200,phrase.startMs);assertEquals(5200,phrase.endMs);
+  assertEquals("第二处曝光",phrase.excerpt());
+  var clip=track.clip(0,3);
+  assertSame(track,clip.document);
+  assertEquals(2250,clip.startMs);assertEquals(5200,clip.endMs);
+  assertEquals("第一处曝光\n调低快门\n第二处曝光",clip.excerpt());
+  assertThrows(IllegalArgumentException.class,()->track.clip(0,1));
+  assertThrows(IllegalArgumentException.class,()->track.clip(1,1));
+  assertThrows(IllegalArgumentException.class,()->track.clip(0,5));
+ }
+ @Test public void clipsRequireAvailableAndOrderedTimesForEveryCue() {
+  var track=new PlaybackSubtitleDocument("a","v","原声",5,List.of(
+          new PlaybackReadingText.Line(1000,2000,"甲"),new PlaybackReadingText.Line(2400,"乙"),
+          new PlaybackReadingText.Line(3000,4300,"丙"),new PlaybackReadingText.Line(2800,4500,"丁"),
+          new PlaybackReadingText.Line(3500,4100,"戊")));
+  assertThrows(IllegalArgumentException.class,()->track.clip(1,2));
+  assertThrows(IllegalArgumentException.class,()->track.clip(0,3));
+  assertThrows(IllegalArgumentException.class,()->track.clip(2,4));
+  assertThrows(IllegalArgumentException.class,()->track.clip(3,5));
+ }
+ @Test public void longClipsKeepTheWholeTimeRangeAndOnlyShortenTheLocalExcerpt() {
+  var rows=new ArrayList<PlaybackReadingText.Line>();
+  for(int i=0;i<10;i++)rows.add(new PlaybackReadingText.Line(i*1500,i*1500+1050,"长句".repeat(1200)));
+  var track=new PlaybackSubtitleDocument("a","v","原声",3,rows);
+  var clip=track.clip(0,10);
+  assertEquals(14550,clip.endMs);
+  assertTrue(clip.excerpt().length()<=4000);
+  assertTrue(clip.excerpt().endsWith("[摘录截断]"));
  }
  @Test public void parserMarksLongCueTruncation() {
   String body="WEBVTT\n\n00:01.000 --> 00:02.000\n"+"字".repeat(4100);

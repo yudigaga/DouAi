@@ -6,6 +6,32 @@ import java.util.Collections;
 import org.junit.Test;
 
 public class LoadedCommentIndexTest {
+    private static LoadedCommentIndex.Row translated(String id, String root, String original, String translation) {
+        return new LoadedCommentIndex.Row(id,root,original,"",0,0,"7",true,false,2L,60L,
+                CommentSegments.NONE,root,"林野",translation);
+    }
+
+    @Test public void searchMatchesVisibleTranslationsOnceAndDropsFoldedTranslations() {
+        var index = new LoadedCommentIndex();
+        long token = index.open("1","2");
+        var root = translated("20","","Tone curve","曲线 · Tone");
+        var reply = translated("21","20","In the shadows","调整暗部曲线");
+        index.update(token,Arrays.asList(root,reply),false);
+        assertEquals(1,index.find("tone").size());
+        assertFalse(root.translationHit("tone"));
+        assertEquals(2,index.find("曲线",0,true,false,1).size());
+        assertTrue(reply.translationHit("暗部"));
+        assertEquals("调整暗部曲线",reply.match("暗部"));
+        index.update(token,Collections.singletonList(root),false);
+        assertTrue(index.find("暗部").isEmpty());
+        assertEquals(-1,index.find("shadows").get(0).position);
+        assertEquals("",index.find("shadows").get(0).translation);
+        index.update(token,Arrays.asList(root,reply),false);
+        assertEquals(1,index.find("暗部").size());
+        index.update(token,Arrays.asList(root,translated("21","20","In the shadows","")),false);
+        assertTrue(index.find("暗部").isEmpty());
+        assertEquals(1,index.find("shadows").size());
+    }
     @Test public void absentAndZeroTimestampsAreUnknown(){
         assertNull(LoadedCommentIndex.timestamp(null));assertNull(LoadedCommentIndex.timestamp(0L));
         assertNull(LoadedCommentIndex.timestamp(-1L));assertEquals(Long.valueOf(123L),LoadedCommentIndex.timestamp(123L));

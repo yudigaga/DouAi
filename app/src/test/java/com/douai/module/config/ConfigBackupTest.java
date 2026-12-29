@@ -57,6 +57,19 @@ public final class ConfigBackupTest {
         assertEquals(0, targetContext.getNoBackupFilesDir().list().length);
     }
 
+    @Test public void minimumLikesGraceTransfersAndRejectsUnsupportedIntervals() throws Exception {
+        String key = LocalOptions.MINIMUM_LIKES_GRACE_HOURS;
+        source.values.put(key, "6");
+        String exported = ConfigBackup.export(null, source, false, false);
+        ConfigBackup.apply(null, target, ConfigBackup.inspect(target, exported, ConfigTransfer.Mode.MERGE), false);
+        assertEquals("6", target.values.get(key));
+        JSONObject invalid = new JSONObject(exported);
+        invalid.getJSONObject("values").getJSONObject(key).put("value", "48");
+        assertThrows(IllegalArgumentException.class,
+                () -> ConfigBackup.inspect(target, invalid.toString(), ConfigTransfer.Mode.MERGE));
+        assertEquals("6", target.values.get(key));
+    }
+
     @Test public void plainBackupMigratesOldCustomSpeedAndTheModuleOnlySwitch() throws Exception {
         source.values.put(ConfigurationCatalog.PLAYBACK_SPEED, "3.5");
         source.values.put(LocalOptions.MODULE_ONLY_SPEED, true);

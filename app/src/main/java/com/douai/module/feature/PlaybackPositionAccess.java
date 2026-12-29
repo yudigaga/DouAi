@@ -59,6 +59,18 @@ final class PlaybackPositionAccess {
         if(total<=0 || at<0 || at>total) return null;
         return new Snapshot(aid,at,total,playing);
     }
+    static long fromPercent(float percent,long total) {
+        // The host rounds its percentage to a float. Truncating the inverse can move either cue boundary back by 1 ms.
+        return Math.round((double)percent*total/100d);
+    }
+    static boolean readingTarget(Snapshot initial,Snapshot current,long millis) {
+        return initial != null && current != null && initial.player == current.player
+                && initial.aid.equals(current.aid) && millis >= 0
+                && millis < initial.duration && millis < current.duration;
+    }
+    static boolean confirmed(Snapshot before, Snapshot after, long target) {
+        return readingTarget(before, after, target) && Math.abs(after.millis - target) <= 2_000;
+    }
     static float percent(long millis,long total) {
         if(total<=0) return Float.NaN;
         // Sending exactly 100 can finish the card and trigger auto-slide.

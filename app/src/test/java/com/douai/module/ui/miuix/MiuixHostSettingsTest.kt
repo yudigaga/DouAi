@@ -285,6 +285,7 @@ class MiuixHostSettingsTest {
             listOf("自动评论", "auto-comment", "自动评论 > 评论内容与作品范围", "settings.toggle.开启自动评论"),
             listOf("私信自动回复", "auto-reply", "自动回复 > 私聊与群聊", "settings.toggle.开启自动回复"),
             listOf("评论回复", "comment-reply", "自动回复 > 接收评论回复", "settings.toggle.接收评论回复"),
+            listOf("弹幕回复", "danmaku-reply", "自动回复 > 接收弹幕回复", "settings.toggle.接收弹幕回复"),
             listOf("导入配置", "backup", "扩展功能 > 配置备份", "config.backup.import"),
         )
         cases.forEach { (query, id, path, option) ->

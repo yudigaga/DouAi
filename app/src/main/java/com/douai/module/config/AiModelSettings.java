@@ -33,7 +33,7 @@ public final class AiModelSettings {
     public static AiModelSettings read(LocalOptions options) { return parse(options.text(KEY, "")); }
 
     public static String automationModelKey(String kind) {
-        if ("reply".equals(kind) || "comment_reply".equals(kind)) return REPLY_MODEL_ID;
+        if ("reply".equals(kind) || AutomationHistoryStore.isNoticeReply(kind)) return REPLY_MODEL_ID;
         if ("comment".equals(kind)) return COMMENT_MODEL_ID;
         throw new IllegalArgumentException("未知自动化类型");
     }

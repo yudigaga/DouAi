@@ -7,16 +7,18 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.PopupWindow;
 import android.widget.TextView;
+import android.widget.ImageView;
 import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** Observes window and touch lifecycle without consuming or rewriting host events. */
 public final class LiquidGlassWindowHooks implements AutoCloseable {
-    private final BehaviorHookGroup hooks,routingHooks;
+    private final BehaviorHookGroup hooks,routingHooks,collectionHooks;
     private boolean routingEnabled;
     public LiquidGlassWindowHooks(XposedInterface framework,LiquidGlassController controller,Consumer<String> logger) {
         this(framework,controller,null,logger);
@@ -27,6 +29,7 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
         Consumer<String> log=logger==null?ignored->{}:logger;
         hooks=new BehaviorHookGroup("liquid_glass",log);
         routingHooks=new BehaviorHookGroup("liquid_glass_touch",log);
+        collectionHooks=new BehaviorHookGroup("liquid_glass_collect",log);
         try {
             hooks.add(framework,Dialog.class.getDeclaredMethod("show"),chain->{
                 Object result=chain.proceed();
@@ -61,6 +64,62 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
         }catch(ReflectiveOperationException|RuntimeException|LinkageError failure){routingHooks.close();hooks.close();throw new IllegalStateException("Glass window hooks unavailable",failure);}
         installTopTitleSize(framework,controller,hostClassLoader,log);
         installRouting(framework,controller,hostClassLoader,log);
+        installCollectionState(framework, controller, hostClassLoader, log);
+        if (hostClassLoader != null && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417) {
+            try {
+                Class<?> expansion = Class.forName("X.0dty", false, hostClassLoader);
+                Method gate = HostReflectionCache.REFLECTION.declaredMethod(expansion, "LIZ", "()Z");
+                if (!Modifier.isStatic(gate.getModifiers()))
+                    throw new NoSuchMethodException("Right action expansion contract changed");
+                hooks.add(framework, gate, rightActionExpansion(controller, log));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                reportRouting(log, "liquid_glass: right_action_expansion_unavailable=" + failure.getClass().getSimpleName());
+            }
+        }
+    }
+    static XposedInterface.Hooker rightActionExpansion(LiquidGlassController controller, Consumer<String> log) {
+        AtomicBoolean reported = new AtomicBoolean();
+        return chain -> {
+            boolean expanded = (boolean) chain.proceed();
+            if (!expanded || !controller.compactRightActions()) return expanded;
+            // The native false branch clears the extra parent listeners and retains the icon and count bindings.
+            if (reported.compareAndSet(false, true))
+                reportRouting(log, "liquid_glass: right_action_expansion=disabled");
+            return false;
+        };
+    }
+    private void installCollectionState(XposedInterface framework, LiquidGlassController controller,
+                                        ClassLoader loader, Consumer<String> log) {
+        if (loader == null || HostAdaptation.currentProfile() != HostAdaptation.PROFILE_417) return;
+        try {
+            Class<?> binding = Class.forName("X.0dvK", false, loader);
+            Class<?> animation = Class.forName("X.1gLS", false, loader);
+            HostReflectionCache.Resolver reflection = HostReflectionCache.REFLECTION;
+            Field state = reflection.field(animation, "LJI");
+            Method artwork = reflection.declaredMethod(binding, "LJII", "()Lcom/airbnb/lottie/LottieAnimationView;");
+            Method owner = reflection.declaredMethod(binding, "rootView", "()Landroid/view/View;");
+            if (binding.getSuperclass() != animation || state.getType() != Boolean.class
+                    || Modifier.isStatic(state.getModifiers()) || state.getDeclaringClass() != animation)
+                throw new NoSuchMethodException("Single-layer collect contract changed");
+            XposedInterface.Hooker observe = chain -> {
+                Object result = chain.proceed();
+                Object source = chain.getThisObject();
+                if (binding.isInstance(source)) try {
+                    Object image = artwork.invoke(source);
+                    if (image instanceof ImageView icon && owner.invoke(source) instanceof View action)
+                        controller.nativeCollectState(action, icon, (Boolean) state.get(source));
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                    reportRouting(log, "liquid_glass: native_collect_state_unavailable=" + failure.getClass().getSimpleName());
+                }
+                return result;
+            };
+            collectionHooks.add(framework, reflection.declaredMethod(binding, "onBind", "()V"), observe);
+            collectionHooks.add(framework, reflection.declaredMethod(animation, "LIZIZ", "(Z)V"), observe);
+            collectionHooks.add(framework, reflection.declaredMethod(animation, "LIZJ", "(Z)V"), observe);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            collectionHooks.close();
+            reportRouting(log, "liquid_glass: native_collect_hook_unavailable=" + failure.getClass().getSimpleName());
+        }
     }
     private void installTopTitleSize(XposedInterface framework,LiquidGlassController controller,ClassLoader loader,Consumer<String> log) {
         if(loader==null || !HostAdaptation.is413Or417())return;
@@ -162,5 +221,5 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
         }
         return source instanceof View?((View)source).getRootView():null;
     }
-    @Override public void close(){disableRouting();routingHooks.close();hooks.close();}
+    @Override public void close(){disableRouting();collectionHooks.close();routingHooks.close();hooks.close();}
 }

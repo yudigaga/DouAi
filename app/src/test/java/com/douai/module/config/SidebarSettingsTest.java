@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Collections;
 import java.util.EnumSet;
+import com.douai.module.feature.FeedGestureToolsHook;
 import com.douai.module.scan.HostAdaptation;
 import static org.junit.Assert.*;
 
@@ -72,9 +73,63 @@ public final class SidebarSettingsTest {
                 List.of("analytics", "unknown", "module", "comment_history", "analytics")));
         List<SidebarSettings.Entry> selected = SidebarSettings.parse("analytics, unknown, module，comment_history\nmodule");
         assertEquals(List.of("module", "comment_history", "analytics"), selected.stream().map(item -> item.id).toList());
-        assertEquals(40, SidebarSettings.ENTRIES.size());
-        assertEquals(40, SidebarSettings.ENTRIES.stream().map(item -> item.id).distinct().count());
+        assertEquals(43, SidebarSettings.ENTRIES.size());
+        assertEquals(43, SidebarSettings.ENTRIES.stream().map(item -> item.id).distinct().count());
         assertThrows(UnsupportedOperationException.class, () -> selected.clear());
+    }
+
+    @Test public void placeListIsOptionalOnBothModernProfilesAndKeepsItsSelection() {
+        HostAdaptation.Profile original = HostAdaptation.currentProfile();
+        try {
+            assertFalse(SidebarSettings.DEFAULT_ITEMS.contains("saved_places"));
+            assertTrue(SidebarSettings.isFeedAction("saved_places"));
+            var options = new LocalOptions(Map.of(SidebarSettings.ITEMS, "saved_places"));
+            for (HostAdaptation.Profile profile : List.of(HostAdaptation.PROFILE_413, HostAdaptation.PROFILE_417)) {
+                HostAdaptation.setCurrentProfile(profile);
+                assertEquals("想去清单", SidebarSettings.selected(options).get(0).title);
+                assertTrue(FeedGestureToolsHook.supportsGestureAction(profile,"long_press","saved_places"));
+                assertTrue(FeedGestureToolsHook.supportsGestureAction(profile,"double_tap","saved_places"));
+            }
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+            assertTrue(SidebarSettings.selected(options).isEmpty());
+            assertEquals("help,saved_places", SidebarSettings.serializeSelection("saved_places", List.of("help")));
+        } finally { HostAdaptation.setCurrentProfile(original); }
+    }
+
+    @Test public void mixListIsAnOptionalModernHostEntryAndOlderEditorsPreserveIt() {
+        HostAdaptation.Profile original = HostAdaptation.currentProfile();
+        try {
+            assertFalse(SidebarSettings.DEFAULT_ITEMS.contains("mix_list"));
+            assertTrue(SidebarSettings.isFeedAction("mix_list"));
+            for (HostAdaptation.Profile profile : List.of(HostAdaptation.PROFILE_413, HostAdaptation.PROFILE_417)) {
+                HostAdaptation.setCurrentProfile(profile);
+                assertEquals("在看的合集", SidebarSettings.selected(new LocalOptions(Map.of(
+                        SidebarSettings.ITEMS, "mix_list"))).get(0).title);
+                assertTrue(FeedGestureToolsHook.supportsGestureAction(profile, "double_tap", "mix_list"));
+            }
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+            assertTrue(SidebarSettings.selected(new LocalOptions(Map.of(SidebarSettings.ITEMS, "mix_list"))).isEmpty());
+            assertEquals("help,mix_list", SidebarSettings.serializeSelection("mix_list", List.of("help")));
+        } finally { HostAdaptation.setCurrentProfile(original); }
+    }
+
+    @Test public void recentFeedNeedsLocalConsentAndOptionalSidebarOrGestureSelection() {
+        assertFalse(new LocalOptions(Map.of()).enabled(LocalOptions.RECENT_FEED));
+        assertFalse(ConfigurationCatalog.settings().get(LocalOptions.RECENT_FEED).transferable());
+        assertEquals(EnumSet.of(ConfigurationCatalog.Feature.GESTURE),
+                ConfigurationCatalog.settings().get(LocalOptions.RECENT_FEED).consumers);
+        assertFalse(SidebarSettings.DEFAULT_ITEMS.contains("recent_feed"));
+        assertTrue(SidebarSettings.isFeedAction("recent_feed"));
+        assertEquals("刚刚刷过", SidebarSettings.find("recent_feed").title);
+        assertEquals("module,recent_feed", ConfigurationCatalog.normalizedTransferValue(SidebarSettings.ITEMS, "recent_feed,module"));
+        for (HostAdaptation.Profile profile : List.of(HostAdaptation.PROFILE_410,
+                HostAdaptation.PROFILE_413, HostAdaptation.PROFILE_417)) {
+            assertTrue(FeedGestureToolsHook.supportsFeedAction(profile, "recent_feed"));
+            assertTrue(FeedGestureToolsHook.supportsGestureAction(profile, "double_tap", "previous_feed"));
+            assertTrue(FeedGestureToolsHook.supportsGestureAction(profile, "long_press", "previous_feed"));
+        }
+        assertFalse(FeedGestureToolsHook.supportsFeedAction(HostAdaptation.PROFILE_408, "recent_feed"));
+        assertFalse(FeedGestureToolsHook.supportsFeedAction(null, "previous_feed"));
     }
 
     @Test public void readingActionsAreIndependentAndOnlyVisibleOnTheVerified41Profile() {
