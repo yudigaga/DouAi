@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.douai.module.scan.HostAdaptation;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -27,34 +28,52 @@ final class CommentAiSuggestionRows implements AutoCloseable {
     final Method bind;
     private final Method viewById, wrap, lookupData, refresh, request;
     private final Constructor<?> modelConstructor, parameterConstructor;
+    private final Class<?> modelType;
+    private final Field rawData;
     private final Field context, ledger, conversationState, currentRound, roundId, roundRank, start, count;
     private final Map<Object, Handle> owned = new IdentityHashMap<>();
-    private static final int TEXT_ID = 0x7f0acadb;
+    private final int textId;
 
     CommentAiSuggestionRows(ClassLoader loader) throws Exception {
         Class<?> card = type(loader, "com.ss.android.ugc.aweme.c2page.impl.newarchitecture.ai.card.C2ArchEndQueryCard");
-        Class<?> model = type(loader, "com.ss.android.ugc.aweme.c2page.impl.newarchitecture.ai.model.C2QueryEndModel");
-        Class<?> manager = type(loader, "X.1B3z"), param = type(loader, "X.1B3X");
+        modelType = type(loader, "com.ss.android.ugc.aweme.c2page.impl.newarchitecture.ai.model.C2QueryEndModel");
+        boolean v417 = HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417;
+        Class<?> manager = type(loader, v417 ? "X.0hnD" : "X.1B3z");
         Class<?> composer = type(loader, "com.ss.android.ugc.aweme.c2page.impl.newarchitecture.C2ComposerImpl");
-        Class<?> round = type(loader, "X.1B3p");
-        bind = card.getDeclaredMethod("LJJJJL", Object.class);
+        Class<?> round = type(loader, v417 ? "X.0hn8" : "X.1B3p");
+        bind = card.getDeclaredMethod(v417 ? "LJJJJZ" : "LJJJJL", Object.class);
         if (bind.getReturnType() != void.class) throw new NoSuchMethodException("Unexpected follow-up row binding");
-        viewById = card.getMethod("LJIIZILJ", int.class);
-        modelConstructor = model.getConstructor(String.class);
-        parameterConstructor = param.getConstructor(String.class, String.class, boolean.class, String.class,
-                Map.class, type(loader, "X.1BbH"), List.class, int.class);
-        request = manager.getDeclaredMethod("LIZLLL", param);
-        wrap = type(loader, "X.1BZ9").getDeclaredMethod("LIZ", Object.class, String.class, int.class);
+        textId = v417 ? 0x7f0ac81a : 0x7f0acadb;
+        viewById = card.getMethod(v417 ? "LJIJI" : "LJIIZILJ", int.class);
+        if (v417) {
+            // The native end-row factory supplies the full-span layout and constructs the model internally.
+            modelConstructor = null;
+            Class<?> item = type(loader, "com.ss.android.ugc.aweme.c2page.common.newarchitecture.model.C2ArchModel");
+            rawData = field(item, "rawData");
+            wrap = type(loader, "X.0hlr").getDeclaredMethod("LIZIZ", String.class);
+            if (wrap.getReturnType() != item) throw new NoSuchMethodException("Unexpected C2 end-row model");
+            parameterConstructor = type(loader, "X.0hm2").getConstructor(String.class, String.class, Map.class,
+                    boolean.class, type(loader, "X.178v"), String.class, String.class, Map.class, int.class);
+            request = type(loader, "X.0hlv").getDeclaredMethod("LIZ", type(loader, "X.0hlx"), type(loader, "X.1hQZ"));
+        } else {
+            Class<?> param = type(loader, "X.1B3X");
+            modelConstructor = modelType.getConstructor(String.class);
+            rawData = null;
+            wrap = type(loader, "X.1BZ9").getDeclaredMethod("LIZ", Object.class, String.class, int.class);
+            parameterConstructor = param.getConstructor(String.class, String.class, boolean.class, String.class,
+                    Map.class, type(loader, "X.1BbH"), List.class, int.class);
+            request = manager.getDeclaredMethod("LIZLLL", param);
+        }
         context = field(manager, "LIZIZ");
         ledger = field(manager, "LIZ");
-        conversationState = field(type(loader, "X.1B4J"), "LIZIZ");
-        currentRound = field(type(loader, "X.1B3a"), "LIZJ");
-        roundId = field(round, "LIZ");
-        roundRank = field(round, "LIZIZ");
-        start = field(round, "LIZLLL");
-        count = field(round, "LJ");
+        conversationState = field(type(loader, v417 ? "X.0hmN" : "X.1B4J"), "LIZIZ");
+        currentRound = field(type(loader, v417 ? "X.0hm5" : "X.1B3a"), v417 ? "A" : "LIZJ");
+        roundId = field(round, v417 ? "v" : "LIZ");
+        roundRank = field(round, v417 ? "z" : "LIZIZ");
+        start = field(round, v417 ? "B" : "LIZLLL");
+        count = field(round, v417 ? "C" : "LJ");
         lookupData = composer.getDeclaredMethod("LJIIIIZZ");
-        refresh = type(loader, "X.1AxX").getDeclaredMethod("LJIIJJI");
+        refresh = type(loader, v417 ? "X.0hno" : "X.1AxX").getDeclaredMethod("LJIIJJI");
     }
 
     Handle insert(Object manager, String id, int rank, List<String> questions, Consumer<String> onQuestion) throws Exception {
@@ -69,16 +88,30 @@ final class CommentAiSuggestionRows implements AutoCloseable {
         Object raw = lookupData.invoke(owner);
         if (!(raw instanceof List<?>)) return null;
         @SuppressWarnings("unchecked") List<Object> data = (List<Object>) raw;
-        Object model = modelConstructor.newInstance("douai_followup_" + UUID.randomUUID());
-        Object item = wrap.invoke(null, model, null, 3);
-        int position = start.getInt(round) + count.getInt(round);
-        if (position < 0 || position > data.size()) return null;
+        Object model, item;
+        if (rawData != null) {
+            item = wrap.invoke(null, questions.get(0));
+            model = rawData.get(item);
+            if (!modelType.isInstance(model)) return null;
+        } else {
+            model = modelConstructor.newInstance("douai_followup_" + UUID.randomUUID());
+            item = wrap.invoke(null, model, null, 3);
+        }
+        int first = start.getInt(round), size = count.getInt(round);
+        if (first < 0 || size < 0 || first > data.size() || size > data.size() - first) return null;
         Handle handle = new Handle(model, item, owner, round, data, questions, onQuestion);
         owned.put(model, handle);
         try {
-            data.add(position, item);
-            count.setInt(round, count.getInt(round) + 1);
-            handle.counted = true;
+            // 41.7 replaces [cardStartPosition, cardStartPosition + aiCardCount) on every AI redraw.
+            data.add(first + size, item);
+            if (first + size >= data.size() || data.get(first + size) != item) {
+                handle.close();
+                return null;
+            }
+            if (rawData == null) {
+                count.setInt(round, size + 1);
+                handle.counted = true;
+            }
             refresh(owner);
             return handle;
         } catch (Exception failure) {
@@ -89,7 +122,7 @@ final class CommentAiSuggestionRows implements AutoCloseable {
 
     void bind(Object card, Object model) throws Exception {
         mainThread();
-        Object raw = viewById.invoke(card, TEXT_ID);
+        Object raw = viewById.invoke(card, textId);
         if (!(raw instanceof TextView) || !(((TextView) raw).getParent() instanceof ViewGroup)) return;
         TextView text = (TextView) raw;
         ViewGroup parent = (ViewGroup) text.getParent();
@@ -107,8 +140,14 @@ final class CommentAiSuggestionRows implements AutoCloseable {
 
     void ask(Object manager, String question) throws Exception {
         mainThread();
-        Object parameter = parameterConstructor.newInstance(question, "douai_followup", false, null, null, null, null, 508);
-        request.invoke(manager, parameter);
+        if (rawData != null) {
+            // Let AiQueryStatusComponent perform the native related-question transition before LIZJ.
+            Object event = parameterConstructor.newInstance(question, "comment_ai_analysis_rs",
+                    null, false, null, null, null, null, 124);
+            request.invoke(null, context.get(manager), event);
+        } else {
+            request.invoke(manager, parameterConstructor.newInstance(question, "douai_followup", false, null, null, null, null, 508));
+        }
     }
 
     private void refresh(Object owner) throws Exception {

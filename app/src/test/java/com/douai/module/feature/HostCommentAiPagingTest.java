@@ -5,6 +5,37 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class HostCommentAiPagingTest {
+    @Test public void onlyOneRequestBelongsToAUserDragAndItsFling() {
+        HostCommentAiPaging.SwipeGesture gesture = new HostCommentAiPaging.SwipeGesture();
+        gesture.state(2);
+        assertFalse(gesture.userScroll());
+        gesture.state(0);
+        gesture.touch(MotionEvent.ACTION_DOWN, 260, 32);
+        gesture.state(1);
+        assertTrue(gesture.userScroll());
+        assertTrue(gesture.touch(MotionEvent.ACTION_UP, 60, 32));
+        gesture.state(2);
+        assertTrue(gesture.userScroll());
+        gesture.scrolled();
+        assertFalse(gesture.userScroll());
+        gesture.state(0);
+        gesture.state(2);
+        assertFalse(gesture.userScroll());
+        gesture.state(1);
+        assertTrue(gesture.userScroll());
+        gesture.touch(MotionEvent.ACTION_CANCEL, 80, 32);
+        assertFalse(gesture.userScroll());
+    }
+
+    @Test public void dragInterceptedFromAChildCanUseReleaseForAnOtherwiseUnscrollablePage() {
+        HostCommentAiPaging.SwipeGesture gesture = new HostCommentAiPaging.SwipeGesture();
+        gesture.state(1);
+        assertFalse(gesture.touch(MotionEvent.ACTION_MOVE, 170, 32));
+        assertTrue(gesture.touch(MotionEvent.ACTION_UP, 110, 32));
+        gesture.scrolled();
+        assertFalse(gesture.userScroll());
+    }
+
     @Test public void upwardGestureCanRetryAtTheBottomWithoutAScrollCallback() {
         HostCommentAiPaging.SwipeGesture gesture = new HostCommentAiPaging.SwipeGesture();
         assertFalse(gesture.touch(MotionEvent.ACTION_DOWN, 140, 32));

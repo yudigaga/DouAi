@@ -435,6 +435,7 @@ public final class AutoPlayHookTest {
             idle();
             Object pause = f.hook.pausedFrameFor(renderer);
             assertNotNull(pause);
+            assertTrue(f.hook.stillPaused(pause));
             assertNull(f.hook.pausedFrameFor(new View(f.activity)));
             f.select(f.selected);
             assertSame(pause, f.hook.pausedFrameFor(renderer));
@@ -444,10 +445,12 @@ public final class AutoPlayHookTest {
             f.harness.invoke(TestRenderDispatcher.class.getMethod("playing", String.class), f.dispatcher, "one");
             idle();
             assertNull(f.hook.pausedFrameFor(renderer));
+            assertFalse(f.hook.stillPaused(pause));
             f.harness.invoke(TestRenderDispatcher.class.getMethod("paused", String.class), f.dispatcher, "one");
             idle();
             assertNotNull(f.hook.pausedFrameFor(renderer));
             assertNotSame(pause, f.hook.pausedFrameFor(renderer));
+            assertFalse(f.hook.stillPaused(pause));
         }
     }
 

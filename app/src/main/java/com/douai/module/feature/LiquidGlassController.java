@@ -150,7 +150,10 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         if(closed)return;
         interacting=value;
         for(Monitor monitor:windows.values()) {
-            if(value)monitor.backdrop.invalidatePausedSample();
+            if(value){
+                monitor.backdrop.invalidatePausedSample();
+                monitor.wakeCapture();
+            }
             monitor.motion.setInteracting(value);
         }
         // A seek can deliver its final video buffer after the finger has lifted.
@@ -246,6 +249,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         };
         ViewTreeObserver observer;boolean disposed,loggedOpaque,loggedBudget,scanScheduled,scanNeedsDiscovery;View source;
         boolean followSelectedFeed, verifiedFeedSource;
+        boolean slowCapture;
         final android.graphics.Rect feedVisible=new android.graphics.Rect();
         LiquidGlassTargets.TreeSnapshot treeSnapshot;
         String lastSummary="",lastMotionState="",lastClearanceGeometry="",lastClearanceScope="";
@@ -260,6 +264,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             refresh(discover);
         };
         final Runnable capture=new Runnable(){@Override public void run(){
+            slowCapture=false;
             if(disposed || source==null && !followSelectedFeed)return;
             if(Build.VERSION.SDK_INT<33){
                 backdrop.refresh();
@@ -269,8 +274,17 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 FeedVideoFraming.GlassFeed selected=followSelectedFeed?syncSelectedFeedSource():null;
                 if(source!=null)backdrop.refresh(pausedFrame,selected);
             }
-            main.postDelayed(this,80);
+            if(disposed)return;
+            long delay=backdrop.nextPollMillis();
+            slowCapture=delay>LiquidGlassBackdrop.POLL_MS;
+            main.postDelayed(this,delay);
         }};
+        void wakeCapture(){
+            if(!slowCapture || disposed)return;
+            slowCapture=false;
+            main.removeCallbacks(capture);
+            main.post(capture);
+        }
         Monitor(View root,Activity owner){this.root=root;this.owner=owner;backdrop=new LiquidGlassBackdrop(root,log);
             motion=new LiquidGlassMotion(root.getContext());customization=new HomeUiCustomization(root,options,log,true);
             clearance=new NavigationGlassClearance(root,view->motion.restingBounds(view,root),
@@ -281,7 +295,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             observer.addOnWindowFocusChangeListener(this);observer.addOnPreDrawListener(this);refresh();
         }
         @Override public void onGlobalLayout(){revealInventoryDirty=true;schedule();}
-        @Override public void onScrollChanged(){schedule(false);}
+        @Override public void onScrollChanged(){wakeCapture();schedule(false);}
         @Override public boolean onPreDraw() {
             if(disposed)return true;
             try {
@@ -316,6 +330,10 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 }
                 syncCommentBackgrounds();
                 if(!bindings.isEmpty())backdrop.prepareForDraw();
+                if(slowCapture && !backdrop.isDecorativeSample()){
+                    AutoPlayHook player=playback==null?null:playback.get();
+                    if(player==null || !player.stillPaused(backdrop.pausedSample()))wakeCapture();
+                }
                 layoutChanged|=syncClearance();
                 updateControlReveal(layoutChanged);
                 if(changed)updateMotion();
@@ -328,6 +346,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         }
         @Override public void onWindowFocusChanged(boolean focused) {
             if(!focused && revealingDock!=null)finishControlReveal();
+            slowCapture=false;
             main.removeCallbacks(capture);if(focused && (source!=null || followSelectedFeed))capture.run();updateMotion();
         }
         void schedule(){schedule(true);}
@@ -573,8 +592,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                     if(peer!=this && peer.owner==owner)peer.schedule();
                 }
             }
-            backdrop.setProfilePhoto(photo);
-            return changed;
+            return backdrop.setProfilePhoto(photo) || changed;
         }
         private FeedVideoFraming.GlassFeed syncSelectedFeedSource() {
             // Playback can swap its renderer without a global layout or scroll callback.

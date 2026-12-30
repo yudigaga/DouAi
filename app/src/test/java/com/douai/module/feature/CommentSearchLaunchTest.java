@@ -255,6 +255,28 @@ public class CommentSearchLaunchTest {
         };
     }
 
+    @Test public void repeatedPanelExitReleasesTheIndexAndPendingCallbacks() throws Throwable {
+        Activity screen=Robolectric.buildActivity(Activity.class).setup().get();
+        try(LoadedCommentSearchHook hook=LoadedCommentSearchHook.install(api,CommentSearchLaunchTest::nativeTranslationType,null,true)){
+            var main=(android.os.Handler)field(hook,"main");
+            var index=(LoadedCommentIndex)field(hook,"index");
+            for(int i=0;i<20;i++){
+                Native413 fragment=new Native413(screen);
+                screen.setContentView(fragment.recycler);
+                fragment.recycler.rows.data.add(new Cell(i+1,"test"));
+                hook.setOptions(true,false);
+                fire(fragment,Native413.class.getMethod("onShow"));
+                if(i%2==0)ShadowLooper.idleMainLooper();
+                if(i%3==0)fire(fragment,Native413.class.getMethod("onPause"));
+                hook.setOptions(false,false);
+                assertFalse(main.hasCallbacks((Runnable)field(hook,"drain")));
+                assertFalse(main.hasCallbacks((Runnable)field(hook,"checkDialog")));
+                assertNull(((java.lang.ref.WeakReference<?>)field(hook,"panel")).get());
+                assertEquals(0,index.size());
+            }
+        } finally {screen.finish();}
+    }
+
     @Test public void onlyTheSavedTimeCanRestoreTheDiscussionAfterAnInPlaceRowChange() throws Throwable {
         Activity screen = Robolectric.buildActivity(Activity.class).setup().get();
         Native413 fragment = new Native413(screen);

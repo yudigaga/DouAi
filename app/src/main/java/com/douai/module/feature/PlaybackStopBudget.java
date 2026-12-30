@@ -13,5 +13,6 @@ final class PlaybackStopBudget {
  private boolean check(String a){if(!Objects.equals(a,account)){cancel();return false;}return active;}
  void cancel(){active=false;account=null;remaining=0;deadline=0;seen.clear();}
  boolean isActive(){return active;}
+ boolean timed(){return active&&deadline>0;}
  String status(long now){return !active?"未启动":deadline>0?"剩余 "+Math.max(0,(deadline-now+999)/1000)+" 秒":"剩余 "+remaining+" 条";}
 }

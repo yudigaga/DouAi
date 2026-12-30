@@ -129,6 +129,9 @@ public final class AutoPlayHook implements Application.ActivityLifecycleCallback
         return aid == null || !aid.equals(selectedAid) ? null : paused;
     }
 
+    /** Only checks whether an already verified pause ended. Source matching still happens at capture. */
+    boolean stillPaused(Object token) { return token != null && pauseToken == token; }
+
     /** A player may resume and pause again between two background samples. */
     Object pausedFrameFor(View source) {
         if (pauseToken == null || activeRoot() == null || source == null) return null;

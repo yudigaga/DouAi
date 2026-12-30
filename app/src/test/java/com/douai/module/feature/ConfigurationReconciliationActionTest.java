@@ -71,6 +71,21 @@ public final class ConfigurationReconciliationActionTest {
         hook.close();
     }
 
+    @Test public void changingOnlyTheNativeAnalysisPromptSupersedesThePreviousRound() throws Exception {
+        CommentAiAnalysisHook hook = commentAi(new LocalOptions(Map.of()));
+        try {
+            java.util.concurrent.atomic.AtomicLong epoch = field(hook, "optionsEpoch");
+            LocalOptions next = new LocalOptions(Map.of(com.douai.module.config.CommentAiSettings.PROMPT, "解释画面"));
+            hook.prepareOptions(next).apply(() -> true);
+            ShadowLooper.idleMainLooper();
+            assertSame(next, field(hook, "options"));
+            assertEquals(1L, epoch.get());
+            hook.prepareOptions(next).apply(() -> true);
+            ShadowLooper.idleMainLooper();
+            assertEquals(1L, epoch.get());
+        } finally { hook.close(); }
+    }
+
     @Test public void commentAiUnknownCancellationFailureIsPermanentAndCannotBeReplayed() throws Exception {
         CommentAiAnalysisHook hook = commentAi(new LocalOptions(Map.of()));
         CommentAiAnalysisHook.Conversation owner = commentOwner();

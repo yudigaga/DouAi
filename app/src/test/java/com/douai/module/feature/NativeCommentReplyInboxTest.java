@@ -8,6 +8,7 @@ import com.douai.module.scan.HostAdaptation;
 import com.douai.module.scan.HostCandidate;
 import com.douai.module.scan.HostScanReport;
 import com.douai.module.scan.RuleScanResult;
+import com.douai.module.diagnostics.DebugLog;
 import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import org.junit.Before;
@@ -44,6 +45,38 @@ public final class NativeCommentReplyInboxTest {
         AccountFactory.service = new Account();
         AccountFactory.service.user = new User("100");
         inbox = new NativeCommentReplyInbox(report(), getClass().getClassLoader(), diagnostics::add);
+    }
+
+    @Test public void simpleSkipDiagnosticsCountInterleavedReasonsOncePerScanAcrossPages() throws Exception {
+        boolean previous = DebugLog.isEnabled();
+        DebugLog.setEnabled(false);
+        try {
+            Notice disabled = notice("private-disabled", "400", "200", "101", 255);
+            disabled.noticeDisable = true;
+            implementation.pages.add(page(true, 310, 250,
+                    notice("private-first", "410", "100", "101", 260), disabled));
+            implementation.pages.add(page(false, 0, 0,
+                    notice("private-second", "420", "100", "101", 240)));
+            assertTrue(inbox.scan(100, 200, () -> true).isEmpty());
+            implementation.pages.add(page(false, 0, 0, disabled));
+            assertTrue(inbox.scan(100, 200, () -> true).isEmpty());
+            assertEquals(List.of("Comment reply notice skipped; count=2; incoming comment is own message",
+                    "Comment reply notice skipped; count=1; disabled or invisible comment",
+                    "Comment reply notice skipped; count=1; disabled or invisible comment"),
+                    diagnostics.stream().filter(line -> line.startsWith("Comment reply notice skipped")).toList());
+            assertFalse(diagnostics.stream().anyMatch(line -> line.contains("private-")));
+        } finally { DebugLog.setEnabled(previous); }
+    }
+
+    @Test public void detailedSkipDiagnosticsRetainOneEntryPerNotice() throws Exception {
+        boolean previous = DebugLog.isEnabled();
+        DebugLog.setEnabled(true);
+        try {
+            implementation.pages.add(page(false, 0, 0,
+                    notice("n1", "410", "100", "101", 260), notice("n2", "420", "100", "101", 240)));
+            assertTrue(inbox.scan(100, 200, () -> true).isEmpty());
+            assertEquals(2, diagnostics.stream().filter(line -> line.startsWith("Comment reply notice skipped")).count());
+        } finally { DebugLog.setEnabled(previous); }
     }
 
     @Test public void douyin413KeepsProvenRepliesWhenContextLookupIsUnavailable() throws Exception {

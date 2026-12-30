@@ -746,6 +746,84 @@ public final class CommentReplyLedgerTest {
         assertEquals("", failed.publishedRoot(100, "work", "answer"));
     }
 
+    @Test public void inspectionKeepsPendingClaimsAndIgnoresUnsubmittedOrCrossAccountItems() {
+        Context context = RuntimeEnvironment.getApplication();
+        SharedPreferences data = context.getSharedPreferences("douai_danmaku_reply_ledger", Context.MODE_PRIVATE);
+        data.edit().clear().commit();
+        CommentReplyLedger sender = new CommentReplyLedger(context, true);
+        sender.initialize(100, 1000, List.of("ignored"));
+        assertTrue(sender.claim(100, "waiting", "parent", 0, "one"));
+        assertTrue(sender.claim(100, "unknown", "parent", 0, "two"));
+        assertTrue(sender.submitted(100, "unknown", "two"));
+        sender.finish(100, "unknown", "unknown", "two");
+        assertTrue(sender.claim(101, "other", "parent", 0));
+        assertTrue(sender.submitted(101, "other"));
+        var original = data.getAll();
+        var snapshot = CommentReplyLedger.forRecovery(context, true).inspect(100);
+        assertEquals(original, data.getAll());
+        assertEquals("pending", sender.diagnosticStatus(100, "waiting"));
+        assertEquals(1, snapshot.entries().size());
+        assertEquals("unknown", snapshot.entries().get(0).status);
+        assertEquals("two", snapshot.entries().get(0).attempt);
+        assertFalse(snapshot.entries().get(0).recoverable);
+    }
+
+    @Test public void onlyOldUnchangedSubmissionsFromAnotherProcessCanBeReconciled() throws Exception {
+        assertTrue(ledger.claim(100, "target", "parent", 1, "receipt"));
+        assertTrue(ledger.submitted(100, "target", "receipt"));
+        clock.advance(120_000L);
+        assertFalse(recreate().inspect(100).entries().get(0).recoverable);
+        String key = "incoming.100.target";
+        org.json.JSONObject value = new org.json.JSONObject(preferences.getString(key, ""));
+        preferences.edit().putString(key, value.put("session", "another").put("at", clock.millis()).toString()).commit();
+        clock.advance(119_999L);
+        assertFalse(ledger.inspect(100).entries().get(0).recoverable);
+        clock.advance(1L);
+        var entry = ledger.inspect(100).entries().get(0);
+        assertTrue(entry.recoverable);
+        assertFalse(ledger.reconcile(entry, 101, false, () -> true));
+        assertFalse(ledger.reconcile(entry, 100, false, () -> false));
+        assertTrue(ledger.threadExhausted(100, "parent", 1));
+        ledger.finish(100, "target", "sent", "receipt", "work", "parent", "published");
+        assertFalse(ledger.reconcile(entry, 100, false, () -> true));
+        assertTrue(ledger.threadExhausted(100, "parent", 1));
+        assertEquals("parent", ledger.publishedRoot(100, "work", "published"));
+    }
+
+    @Test public void legacyCorrectionKeepsWatermarkAndHonorsTheExactThreadQuota() {
+        ledger.initialize(100, 1234);
+        preferences.edit().putString("incoming.100.item",
+                "{\"root\":\"thread\",\"status\":\"unknown\",\"attempts\":2,\"at\":1000}").commit();
+        var index = ledger.scanIndex(100);
+        assertTrue(index.threadExhausted("thread", 1));
+        var entry = ledger.inspect(100).entries().get(0);
+        assertTrue(ledger.reconcile(entry, 100, false, () -> true));
+        assertFalse(ledger.contains(100, "item"));
+        assertFalse(index.threadExhausted("thread", 1));
+        assertEquals(1234L, ledger.watermark(100));
+        preferences.edit().putString("incoming.100.item",
+                "{\"root\":\"thread\",\"status\":\"submitted\",\"attempts\":1,\"at\":1001}").commit();
+        assertFalse(ledger.reconcile(entry, 100, true, () -> true));
+        assertTrue(ledger.reconcile(ledger.inspect(100).entries().get(0), 100, true, () -> true));
+        assertEquals("sent", index.blockingStatus("item"));
+        assertFalse(ledger.claim(100, "next", "thread", 1));
+        assertFalse(ledger.inspect(100).entries().get(0).recoverable);
+        assertEquals("", ledger.publishedRoot(100, "work", "item"));
+    }
+
+    @Test public void failedHumanReleaseCannotAuthorizeAnInMemoryResend() {
+        SharedPreferences data = RuntimeEnvironment.getApplication().getSharedPreferences(
+                "manual-failure-" + java.util.UUID.randomUUID(), Context.MODE_PRIVATE);
+        data.edit().putString("incoming.100.item",
+                "{\"root\":\"thread\",\"status\":\"unknown\",\"attempts\":1,\"at\":1000}").commit();
+        var active = new CommentReplyLedger(data, clock, SharedPreferences.Editor::commit);
+        var editor = new CommentReplyLedger(data, clock, change -> { change.commit(); return false; });
+        assertFalse(editor.reconcile(editor.inspect(100).entries().get(0), 100, false, () -> true));
+        assertFalse(active.claim(100, "item", "thread", 0));
+        assertTrue(active.inspect(100).storageFailed());
+        assertTrue(active.health().persistenceFailed);
+    }
+
     private CommentReplyLedger recreate() {
         return new CommentReplyLedger(preferences, clock, SharedPreferences.Editor::commit);
     }

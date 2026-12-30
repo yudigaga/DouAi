@@ -10,6 +10,40 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class LoadedCommentSummaryTest {
+    @Test public void previewCountsTheActualSampleAndDisclosesTruncatedLongComments() throws Exception {
+        var rows = new java.util.ArrayList<LoadedCommentIndex.Row>();
+        rows.add(new LoadedCommentIndex.Row("1", "", "长".repeat(LoadedCommentIndex.TEXT_LIMIT + 1), "", 0));
+        for (int id = 2; id <= 53; id++) {
+            rows.add(new LoadedCommentIndex.Row(String.valueOf(id), "1", "正文", "", id));
+        }
+        LoadedCommentSummary summary = new LoadedCommentSummary(rows);
+        String coverage = summary.coverage(rows.size());
+        assertTrue(coverage.contains("已查 53 条评论"));
+        assertTrue(coverage.contains("其中 50 条正文"));
+        assertTrue(coverage.contains("49 条已展开回复"));
+        assertTrue(coverage.contains("1 条长评论仅取开头部分"));
+    }
+
+    @Test public void modelAnswerRequiresNonemptyTextInsteadOfCoercingJsonValues() throws Exception {
+        LoadedCommentSummary summary = new LoadedCommentSummary(java.util.List.of());
+        for (String invalid : java.util.List.of("null", "true", "123", "[]", "{}", "\"   \"")) {
+            assertThrows(IllegalArgumentException.class, () -> summary.parse("{\"summary\":" + invalid + "}"));
+        }
+        assertEquals("取景建议", summary.parse("{\"summary\":\"取景建议\"}").getString("summary"));
+    }
+
+    @Test public void customPromptsPreserveTheTaskBoundariesAndReferenceContract() {
+        assertEquals(LoadedCommentSummary.QUESTION, LoadedCommentSummary.instruction(true, " \n "));
+        assertEquals(LoadedCommentSummary.INSTRUCTION, LoadedCommentSummary.instruction(false, ""));
+        String summary = LoadedCommentSummary.instruction(false, "列成表格");
+        String question = LoadedCommentSummary.instruction(true, "分三点回答");
+        assertTrue(summary.contains("列成表格"));
+        assertTrue(summary.endsWith(LoadedCommentSummary.INSTRUCTION));
+        assertTrue(question.contains("分三点回答"));
+        assertTrue(question.endsWith(LoadedCommentSummary.QUESTION));
+        assertTrue(summary.contains("references") && question.contains("references"));
+    }
+
     @Test public void summarySendsOnlyCurrentTextAndResolvesExactReferences() throws Exception {
         LoadedCommentSummary summary = new LoadedCommentSummary(java.util.List.of(
                 new LoadedCommentIndex.Row("123", "", "可发送评论", "转写", 0, 1, "111111", null, null, 7L, 20L),

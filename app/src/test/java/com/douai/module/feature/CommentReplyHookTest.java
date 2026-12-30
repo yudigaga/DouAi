@@ -803,6 +803,67 @@ public final class CommentReplyHookTest {
         internal.finish();
     }
 
+    @Test public void periodicTickSharesAQueuedReadWithoutDiscardingItsDeliveryRecheck() {
+        open();
+        advanceMillis(CommentReplyHook.POLL_MILLIS - 1_500);
+        scanner.paused = true;
+        hook.signal();
+        advanceMillis(1_500);
+        assertEquals(1, scanner.tasks.size());
+        scanner.paused = false;
+        pump();
+        assertEquals(1, source.scans.size());
+        advanceMillis(4_999);
+        assertEquals(1, source.scans.size());
+        source.events.put(100L, List.of(event("visible-later", "101", "200", 1001)));
+        advanceMillis(1);
+        assertEquals(2, source.scans.size());
+        advanceMillis(2_000);
+        assertEquals(List.of("visible-later"), sender.sent);
+    }
+
+    @Test public void periodicTickDuringAStartedReadStillChecksTheNewHead() {
+        open();
+        advanceMillis(CommentReplyHook.POLL_MILLIS - 500);
+        source.duringScan = () -> ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(500));
+        hook.requestScan();
+        pump();
+        assertEquals(1, source.scans.size());
+        advanceMillis(1_000);
+        assertEquals(2, source.scans.size());
+    }
+
+    @Test public void twentyForegroundAndAccountCyclesLeaveNoReplyTimersInTheBackground() throws Exception {
+        android.os.Handler main = ConfigurationReconciliationActionTest.field(hook, "main");
+        List<Runnable> timers = new ArrayList<>();
+        for (String name : List.of("scanSignal", "poll", "deliveryRecheck", "background")) {
+            timers.add(ConfigurationReconciliationActionTest.field(hook, name));
+        }
+        open();
+        for (int i = 0; i < 20; i++) {
+            hook.signal();
+            hook.onActivityPaused(activity);
+            advanceMillis(600);
+            int reads = source.scans.size() + source.baselines.size();
+            for (Runnable timer : timers) assertFalse(main.hasCallbacks(timer));
+            advanceMillis(CommentReplyHook.POLL_MILLIS);
+            assertEquals(reads, source.scans.size() + source.baselines.size());
+            account.set(101L + i);
+            hook.onActivityResumed(activity);
+            pump();
+            assertEquals(reads + 1, source.scans.size() + source.baselines.size());
+            configure(LocalOptions.COMMENT_REPLY_ENABLED, false);
+            for (Runnable timer : timers) assertFalse(main.hasCallbacks(timer));
+            configure(LocalOptions.COMMENT_REPLY_ENABLED, true);
+            advanceMillis(1_000);
+            assertEquals(101L + i, source.scans.get(source.scans.size() - 1).longValue());
+        }
+        hook.close();
+        hook.onActivityPaused(activity);
+        for (Runnable timer : timers) assertFalse(main.hasCallbacks(timer));
+        assertTrue(sender.sent.isEmpty());
+    }
+
     @Test public void busyScanMergesPushAndTimerSignalsWithoutStartingASecondWorker() {
         open();
         scanner.paused = true;

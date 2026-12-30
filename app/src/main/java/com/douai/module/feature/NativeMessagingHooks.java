@@ -935,7 +935,8 @@ public final class NativeMessagingHooks implements AutoCloseable {
                                         account, recipient, options));
                                 if (reservation.get() == null) { operation.reason = Reason.ALLOWANCE_EXHAUSTED; return false; }
                                 SubmissionLedger.ReserveResult reserved = replyLedger.reserve(operation.ledgerIdentity,
-                                        operation.attempt, System.currentTimeMillis(), SubmissionLedger.accountScope(Long.toString(account)));
+                                        operation.attempt, System.currentTimeMillis(), SubmissionLedger.accountScope(Long.toString(account)),
+                                        operation.incoming.group ? 1 : 0);
                                 if (reserved != SubmissionLedger.ReserveResult.RESERVED) {
                                     rateLimiter.release(reservation.get());
                                     reservation.set(null);

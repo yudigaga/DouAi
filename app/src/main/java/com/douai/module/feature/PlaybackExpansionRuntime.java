@@ -29,7 +29,12 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  private final ExecutorService io=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"DouAi-resume");t.setDaemon(true);return t;});
  private String account,aid;private long epoch,accountEpoch,lastSave=-5000;private boolean closed,loading,blocked;
  private ResumeProgressStore.Entry saved,lastVerified;private android.app.AlertDialog prompt;
- private final Runnable tick=new Runnable(){public void run(){if(closed)return;checkTimer();checkResume();if(budget.isActive()||resume.pending(account,aid,SystemClock.elapsedRealtime()))main.postDelayed(this,200);}};
+ private final Runnable tick=new Runnable(){public void run(){
+  if(closed)return;
+  checkTimer();checkResume();
+  // A count budget advances only on a verified completion.
+  if(budget.timed()||resume.pending(account,aid,SystemClock.elapsedRealtime()))main.postDelayed(this,200);
+ }};
  PlaybackExpansionRuntime(Host host,File dir){this.host=host;store=new ResumeProgressStore(dir);mixes=new MixWatchlist(host,dir,io);main.post(tick);}
  private volatile long stopVersion;
  private boolean pauseObserved,suspended;
@@ -37,7 +42,7 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  long stopGeneration(){return stopVersion;}
  void paused(long token){PlaybackPositionAccess.Snapshot s=host.snapshot();if(blocked&&token==stopVersion&&owns(s)&&host.paused(s))pauseObserved=true;}
  void playing(long token){PlaybackPositionAccess.Snapshot s=host.snapshot();if(blocked&&token==stopVersion&&pauseObserved&&owns(s)&&!host.paused(s)){blocked=false;pauseObserved=false;}}
- void suspend(){sample(true);resume.cancel();dismissPrompt();loop.suspend();epoch++;suspended=true;}
+ void suspend(){sample(null,true);resume.cancel();dismissPrompt();loop.suspend();epoch++;suspended=true;}
  void enter(String id){enter(id,null,null);}
  void enter(String id,Object holder,Object owner){
   // Consume an elapsed background deadline before this entry becomes eligible for pause.
@@ -62,7 +67,7 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  }
  void explicit(String id,long ms){epoch++;resume.cancel();dismissPrompt();loop.onExplicitSeek(PlaybackBookmarks.account(),id,ms);}
  void leave(){leave(true);}
- private void leave(boolean captureCurrent){if(captureCurrent)sample(true);else flush(true);resume.cancel();dismissPrompt();loop.cancel();epoch++;}
+ private void leave(boolean captureCurrent){if(captureCurrent)sample(null,true);else flush(true);resume.cancel();dismissPrompt();loop.cancel();epoch++;}
  void optionsChanged(){if("off".equals(host.mode())){resume.cancel();dismissPrompt();}}
  void configurationReplaced(){
   epoch++;loading=false;saved=null;resume.cancel();dismissPrompt();loop.cancel();budget.cancel();main.removeCallbacks(tick);
@@ -108,21 +113,22 @@ final class PlaybackExpansionRuntime implements AutoCloseable {
  }
  void progress(){
   if(closed||suspended)return;checkTimer();PlaybackPositionAccess.Snapshot s=host.snapshot();if(!owns(s))return;
-  sample(false);if(blocked)return;
+  sample(s,false);if(blocked)return;
   boolean active=loop.isActiveFor(account,aid,s.player);
-  long target=loop.target(account,s,host.paused(s),SystemClock.elapsedRealtime());
+  long target=loop.target(account,s,active&&host.paused(s),SystemClock.elapsedRealtime());
   if(target>=0&&!host.seek(s,target)){loop.cancel();host.notice("循环定位失败，已取消 A-B");}
   else if(active&&!loop.isActiveFor(account,aid,s.player))host.notice("未确认循环定位，已取消 A-B");
   checkResume();
  }
- private void sample(boolean force){
+ private void sample(PlaybackPositionAccess.Snapshot s,boolean force){
   boolean global=!"off".equals(host.mode());
   if((!global&&!mixes.tracking())||!PlaybackBookmarkStore.id(account))return;
-  PlaybackPositionAccess.Snapshot s=host.snapshot();
-  if(owns(s)){
-   if(global)lastVerified=new ResumeProgressStore.Entry(s.aid,s.millis,s.duration,System.currentTimeMillis(),epoch);
-   mixes.sample(s,force);
+  if(s==null){
+   s=host.snapshot();
+   if(!owns(s)){flush(force);return;}
   }
+  if(global)lastVerified=new ResumeProgressStore.Entry(s.aid,s.millis,s.duration,System.currentTimeMillis(),epoch);
+  mixes.sample(s,force);
   flush(force);
  }
  private void flush(boolean force){

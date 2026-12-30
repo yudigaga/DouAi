@@ -511,28 +511,52 @@ public final class ChatCompletionClient {
         synchronized (historyImageBudget) { return commentFrames; }
     }
 
-    /** Share sampled video input across comment turns, attaching it only to the current prompt. */
-    synchronized String replyCommentAnalysis(String conversation, String prompt, String document,
-            CommentAiAnalysisMedia.Result media, boolean retainFrames, AiModelSettings settings, DouyinSearch search,
+    record CommentAnswer(String text, Runnable accept) {}
+
+    /** Wait for the native finish event before remembering an answer or retaining sampled frames. */
+    synchronized CommentAnswer replyCommentAnalysis(String conversation, int rank, String prompt, String document,
+            CommentAiAnalysisMedia.Result media, boolean retainFrames, AiModelSettings settings, String instructions, DouyinSearch search,
             Consumer<String> partials, Runnable checkCurrent) throws Exception {
-        long epoch;
-        synchronized (requestLock) { epoch = historyEpoch; }
-        String context = document + "\n" + media.document;
-        String answer = replyWithSearch(conversation, prompt, media.images, settings, "", !media.videoFrames(),
-                context, search, partials);
-        checkCurrent.run();
-        if (media.videoFrames()) {
-            AiModelConfig config = settings.selected();
-            synchronized (requestLock) {
-                if (epoch != historyEpoch) throw cancelled();
-                if (config.contextRounds > 0) {
-                    rememberTurn(new HistoryTurn(historyKey(conversation, config), prompt, context,
-                            Collections.emptyList(), answer), config.contextRounds);
-                }
-                if (retainFrames) retainCommentFrames(media);
+        AiModelConfig config = settings.selected();
+        String key = historyKey(conversation, config);
+        final long epoch;
+        synchronized (requestLock) {
+            epoch = historyEpoch;
+            synchronized (historyImageBudget) {
+                ArrayDeque<HistoryTurn> turns = history.get(key);
+                // A native retry replaces the current turn instead of asking about its previous answer.
+                if (turns != null && turns.peekLast() != null && turns.peekLast().commentRank == rank)
+                    discardTurn(turns.peekLast());
             }
         }
-        return answer;
+        String context = document + "\n" + media.document;
+        String answer = replyWithSearch(conversation, prompt, media.images, settings, instructions, false,
+                context, search, partials);
+        checkCurrent.run();
+        synchronized (requestLock) { if (epoch != historyEpoch) throw cancelled(); }
+        return pendingCommentAnswer(key, rank, prompt, context, media.videoFrames() ? List.of() : media.images,
+                answer, config.contextRounds, retainFrames && media.videoFrames() ? media : null, epoch);
+    }
+
+    CommentAnswer commentTextFallback(String conversation, int rank, String prompt, String answer,
+                                      AiModelSettings settings) throws Exception {
+        AiModelConfig config = settings.selected();
+        String key = historyKey(conversation, config);
+        synchronized (requestLock) {
+            return pendingCommentAnswer(key, rank, prompt, "", List.of(), answer, config.contextRounds, null, historyEpoch);
+        }
+    }
+
+    private CommentAnswer pendingCommentAnswer(String key, int rank, String prompt, String document, List<ChatImage> images,
+                                               String answer, int rounds, CommentAiAnalysisMedia.Result frames, long epoch) {
+        HistoryTurn turn = rounds > 0 ? new HistoryTurn(key, prompt, document, images, answer, rank) : null;
+        return new CommentAnswer(answer, () -> {
+            synchronized (requestLock) {
+                if (epoch != historyEpoch) return;
+                if (turn != null) rememberTurn(turn, rounds);
+                if (frames != null) retainCommentFrames(frames);
+            }
+        });
     }
 
     private void retainCommentFrames(CommentAiAnalysisMedia.Result frames) {
@@ -1306,12 +1330,18 @@ public final class ChatCompletionClient {
         final String answer;
         final String document;
         final int imageBytes;
+        final int commentRank;
 
         HistoryTurn(String historyKey, String prompt, List<ChatImage> images, String answer) {
             this(historyKey, prompt, "", images, answer);
         }
 
         HistoryTurn(String historyKey, String prompt, String document, List<ChatImage> images, String answer) {
+            this(historyKey, prompt, document, images, answer, 0);
+        }
+
+        HistoryTurn(String historyKey, String prompt, String document, List<ChatImage> images, String answer, int commentRank) {
+            this.commentRank = commentRank;
             this.historyKey = historyKey;
             this.prompt = prompt;
             this.images = Collections.unmodifiableList(new ArrayList<>(images));

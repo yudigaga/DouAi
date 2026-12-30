@@ -109,7 +109,9 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     private final Object stateLock = new Object();
     private Task activeGeneratingTask;
     private final AtomicLong generation = new AtomicLong();
-    private boolean scanQueued, scanPending, signalQueued, verifyDelivery;
+    private enum ScanState { IDLE, QUEUED, READING }
+    private ScanState scanState = ScanState.IDLE;
+    private boolean scanPending, signalQueued, verifyDelivery;
     private final Map<String, Task> tasks = new ConcurrentHashMap<>();
     private volatile LocalOptions options;
     private volatile boolean foreground, closed;
@@ -360,7 +362,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
     private void scheduleScan() {
         synchronized (stateLock) {
             if (!enabled() || !foregroundSession) return;
-            if (scanQueued || !foreground) { scanPending = true; return; }
+            if (scanState != ScanState.IDLE || !foreground) { scanPending = true; return; }
             // Keep the first deadline even if more notifications arrive within the second.
             if (!signalQueued) signalQueued = main.postDelayed(scanSignal, 1_000);
         }
@@ -368,7 +370,7 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
 
     private void finishScan(long epoch, boolean recheck) {
         synchronized (stateLock) {
-            scanQueued = false;
+            scanState = ScanState.IDLE;
             if (scanPending || generation.get() != epoch) scheduleScan();
             else if (recheck && enabled() && foregroundSession) {
                 // A push or cold resume can precede the updated inbox by several seconds.
@@ -415,17 +417,22 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
             }
             // The native danmaku publisher permits one in-flight reply. Completion schedules the next scan.
             if (danmaku && !tasks.isEmpty()) return;
-            if (scanQueued) { scanPending = true; return; }
+            if (scanState != ScanState.IDLE) {
+                // A queued worker has yet to read the inbox head. A later push still needs its own check.
+                if (!periodic || scanState == ScanState.READING) scanPending = true;
+                return;
+            }
             // A poll that wins the debounce race already covers earlier notifications.
             main.removeCallbacks(deliveryRecheck);
             verify = verifyDelivery;
             verifyDelivery = false;
-            scanQueued = true;
+            scanState = ScanState.QUEUED;
             scanPending = false;
             epoch = generation.get();
         }
         try {
             scanner.execute(() -> {
+                synchronized (stateLock) { scanState = ScanState.READING; }
                 DouAiLog.Operation scanTrace = DouAiLog.begin(kind + "_inbox", "foreground_poll_or_push");
                 String stage = "baseline";
                 int admitted = 0;
@@ -911,6 +918,8 @@ public final class CommentReplyHook implements Application.ActivityLifecycleCall
         configurationActions.cancel();
         pendingConfigurationTimers = null;
         foreground = false;
+        foregroundSession = false;
+        resumed.clear();
         invalidate();
         main.removeCallbacksAndMessages(null);
         application.unregisterActivityLifecycleCallbacks(this);

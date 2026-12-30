@@ -79,6 +79,10 @@ public final class ConfigTransferTest {
         source.values.put(CommentAiSettings.TAKEOVER, true);
         source.values.put(CommentAiSettings.SEARCH, true);
         source.values.put(CommentAiSettings.MODEL_ID, "comment-model-only");
+        source.values.put(CommentAiSettings.PROMPT, "结合画面列出操作步骤");
+        source.values.put(LoadedCommentAiSettings.MODEL_ID, "global-model");
+        source.values.put(LoadedCommentAiSettings.SUMMARY_PROMPT, "分类总结");
+        source.values.put(LoadedCommentAiSettings.QUESTION_PROMPT, "优先列出例证");
         source.values.put(AiModelSettings.KEY, new AiModelSettings(java.util.List.of(
                 AiModelConfig.fromJson(new JSONObject().put("id", "global-model").put("name", "全局")
                         .put("apiEndpoint", "https://global.invalid/v1").put("modelName", "global")),
@@ -98,10 +102,48 @@ public final class ConfigTransferTest {
         assertEquals(true, target.values.get(CommentAiSettings.TAKEOVER));
         assertEquals(true, target.values.get(CommentAiSettings.SEARCH));
         assertEquals("comment-model-only", target.values.get(CommentAiSettings.MODEL_ID));
+        assertEquals("结合画面列出操作步骤", target.values.get(CommentAiSettings.PROMPT));
+        assertEquals("global-model", target.values.get(LoadedCommentAiSettings.MODEL_ID));
+        assertEquals("分类总结", target.values.get(LoadedCommentAiSettings.SUMMARY_PROMPT));
+        assertEquals("优先列出例证", target.values.get(LoadedCommentAiSettings.QUESTION_PROMPT));
         AiModelSettings restored = AiModelSettings.read(target);
         assertEquals("global-model", restored.activeId);
         assertEquals("reply-model", target.values.get(AiModelSettings.REPLY_MODEL_ID));
         assertEquals("automatic-comment-model", target.values.get(AiModelSettings.COMMENT_MODEL_ID));
+    }
+
+    @Test public void loadedCommentPreviewTracksTheChosenModelAndOnlyItsOwnPrompt() throws Exception {
+        MemoryStore store = new MemoryStore();
+        AiModelConfig first = AiModelConfig.fromJson(new JSONObject().put("id", "first").put("name", "全局")
+                .put("apiEndpoint", "https://first.invalid/v1").put("modelName", "a"));
+        AiModelConfig second = AiModelConfig.fromJson(new JSONObject().put("id", "second").put("name", "独立")
+                .put("apiEndpoint", "https://second.invalid/v1").put("modelName", "b"));
+        AiModelSettings catalog = new AiModelSettings(java.util.List.of(first, second), first.id);
+        catalog.save(store);
+        LoadedCommentAiSettings following = new LoadedCommentAiSettings(store, false);
+        assertEquals("first", following.models.selected().id);
+        store.putString(LoadedCommentAiSettings.MODEL_ID, "second");
+        assertFalse(following.current());
+        store.putString(LoadedCommentAiSettings.SUMMARY_PROMPT, "中文总结");
+        store.putString(LoadedCommentAiSettings.QUESTION_PROMPT, "列出关键词");
+        LoadedCommentAiSettings question = new LoadedCommentAiSettings(store, true);
+        LoadedCommentAiSettings summary = new LoadedCommentAiSettings(store, false);
+        assertEquals("second", question.models.selected().id);
+        assertEquals("second", summary.models.selected().id);
+        assertEquals("中文总结", summary.prompt);
+        assertEquals("列出关键词", question.prompt);
+        assertEquals("first", AiModelSettings.read(store).activeId);
+        catalog.activate("").save(store);
+        assertTrue(question.current());
+        assertTrue(summary.current());
+        store.putString(LoadedCommentAiSettings.QUESTION_PROMPT, "列出证据");
+        assertFalse(question.current());
+        assertTrue(summary.current());
+        catalog.upsert(AiModelConfig.fromJson(second.toJson().put("apiEndpoint", "https://changed.invalid/v1")), false).save(store);
+        assertFalse(summary.current());
+        catalog.delete(second.id).save(store);
+        assertThrows(IllegalArgumentException.class, () -> new LoadedCommentAiSettings(store, true));
+        assertEquals("first", AiModelSettings.read(store).activeId);
     }
 
     @Test public void invalidImportedRandomSourceRangesAreRejectedWithoutPublication() throws Exception {

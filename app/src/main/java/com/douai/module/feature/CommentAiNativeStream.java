@@ -4,7 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Protocol writer for the 41.0 comment panel's existing native text card. */
+/** Protocol writer for the comment panel's existing native text card. */
 final class CommentAiNativeStream {
     static final int CARD_TYPE = 737614;
     static final int DATA_TYPE = 999670;
@@ -39,6 +39,10 @@ final class CommentAiNativeStream {
         if (terminal) return null;
         if (!started) throw new IllegalStateException("Create the native card before appending text");
         String next = cumulative == null ? "" : cumulative;
+        // Two adjacent provider deltas can contain the two halves of one supplementary character.
+        if (!next.isEmpty() && Character.isHighSurrogate(next.charAt(next.length() - 1))) {
+            next = next.substring(0, next.length() - 1) + (complete ? "\uFFFD" : "");
+        }
         if (next.equals(emitted) && !complete) return null;
         JSONObject result;
         if (!next.startsWith(emitted)) {

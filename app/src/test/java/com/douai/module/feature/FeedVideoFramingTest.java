@@ -618,6 +618,40 @@ public class FeedVideoFramingTest {
         }
     }
 
+    @Test public void everyCropModeSurvivesRepeatedCommentTransitionsAndReleasesOnDisable() throws Throwable {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        try {
+            for(HostAdaptation.Profile profile:List.of(HostAdaptation.PROFILE_413,HostAdaptation.PROFILE_417)){
+                HostAdaptation.setCurrentProfile(profile);
+                try(FramingFixture f=new FramingFixture(true)){
+                    f.select();
+                    ViewTreeObserver tree=f.holder.w.getViewTreeObserver();
+                    for(int round=0;round<20;round++){
+                        for(Mode mode:List.of(Mode.AUTO,Mode.CROP_10,Mode.CROP_12_5)){
+                            f.framing.setCropSettings(new VideoCropSettings(true,mode,Mode.OFF));
+                            tree.dispatchOnPreDraw();
+                            float scale=mode==Mode.CROP_12_5?4f/3f:1.25f;
+                            assertEquals(scale,f.surface.getScaleX(),0f);
+                            f.comments(true);
+                            tree.dispatchOnPreDraw();
+                            assertEquals(scale,f.surface.getScaleY(),0f);
+                            f.comments(false);
+                            tree.dispatchOnPreDraw();
+                            assertEquals(scale,f.surface.getScaleY(),0f);
+                            tree.dispatchOnGlobalLayout();
+                            f.framing.setEnabled(false);
+                            int reads=f.holder.workReads;
+                            tree.dispatchOnGlobalLayout();
+                            tree.dispatchOnPreDraw();
+                            assertEquals(reads,f.holder.workReads);
+                            assertEquals(1f,f.surface.getScaleY(),0f);
+                        }
+                    }
+                }
+            }
+        } finally {HostAdaptation.setCurrentProfile(previous);}
+    }
+
     @Test public void commentsKeepTheCurrentCropThroughNativeAnimationAndReframeOnClose() throws Throwable {
         HostAdaptation.Profile previous=HostAdaptation.currentProfile();
         try {
@@ -932,6 +966,35 @@ public class FeedVideoFramingTest {
             float top=480+(1-surface.getScaleY())*surface.getPivotY()+surface.getTranslationY();
             assertEquals(480f,top,.01f);
             assertEquals(top,2400-(top+1920*surface.getScaleY()),.01f);
+        } finally {a.finish();}
+    }
+
+    @Test public void promotedLayerKeepsThePictureCenteredWhenItsNestedViewportScrolls() {
+        Activity a=Robolectric.buildActivity(Activity.class).setup().get();
+        try {
+            FrameLayout card=new FrameLayout(a),media=new FrameLayout(a),inner=new FrameLayout(a);
+            SurfaceView surface=new SurfaceView(a);
+            card.addView(media,new FrameLayout.LayoutParams(294,514));
+            media.addView(inner,new FrameLayout.LayoutParams(274,486));
+            inner.addView(surface,new FrameLayout.LayoutParams(270,480));
+            a.setContentView(card);
+            card.layout(0,0,300,600);
+            media.layout(3,70,297,584);
+            inner.layout(9,13,283,499);
+            surface.layout(2,3,272,483);
+            media.setPivotX(13);media.setPivotY(17);
+            media.scrollTo(2,3);
+            FeedVideoFraming.Geometry g=new FeedVideoFraming.Geometry();
+            for(int offset:new int[]{0,1,2,0}){
+                inner.scrollTo(offset,offset);
+                assertTrue(g.frame(surface,card,270,480));
+                assertEquals(1.25f,media.getScaleX(),0f);
+                assertEquals(1f,inner.getScaleY(),0f);
+                assertEquals(1f,surface.getScaleY(),0f);
+                float cx=3+9-2+2-offset+135,cy=70+13-3+3-offset+240;
+                assertEquals(150f,cx+.25f*(cx-3-13)+media.getTranslationX(),.001f);
+                assertEquals(300f,cy+.25f*(cy-70-17)+media.getTranslationY(),.001f);
+            }
         } finally {a.finish();}
     }
 

@@ -1907,6 +1907,13 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
         return true;
     }
 
+    private void enterPlayback(Object holder, View root, Activity activity, String aid) {
+        if (expansion == null) return;
+        // Only 41.0 installs the seek observer during selection. Later players bind on demand.
+        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410) playbackSnapshot(holder, root);
+        expansion.enter(aid, holder, activity);
+    }
+
     private void onSelected(Object holder) {
         onMain(() -> {
             if (closed) return;
@@ -1936,7 +1943,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 pausedHolder.clear();
                 recoverForeground(root, activity);
                 if (selectedHolder.get() == holder && selectedRoot.get() == root) {
-                    if(expansion!=null){playbackSnapshot(holder,root);expansion.enter(selectedAid,holder,activity);}
+                    enterPlayback(holder, root, activity, selectedAid);
                     updateCommentAuthor(holder,selectedAid);
                     applyPersistentSpeed();
                     return;
@@ -1946,7 +1953,7 @@ public final class FeedGestureToolsHook implements Application.ActivityLifecycle
                 selectedHolder = new WeakReference<>(holder);
                 selectedRoot = new WeakReference<>(root);
                 expansionEpoch++;
-                if(expansion!=null){playbackSnapshot(holder,root);expansion.enter(selectedAid,holder,activity);}
+                enterPlayback(holder, root, activity, selectedAid);
                 updateCommentAuthor(holder,selectedAid);
                 if (DebugLog.isEnabled()) {
                     safeLog("Feed gesture holder selected: foreground=" + (resumed.get() == activity)

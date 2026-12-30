@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.douai.module.config.AiModelConfig
 import com.douai.module.config.AiModelSettings
+import com.douai.module.config.LoadedCommentAiSettings
 import com.douai.module.config.AnalyticsAiSettings
 import com.douai.module.config.BreezeSpeechSettings
 import com.douai.module.config.FishSpeechSettings
@@ -98,7 +99,8 @@ class GestureQuickDialogInteractionTest {
         val first = model("profile-one", "One", "model-one")
         val second = model("profile-two", "Two", "model-two")
         val targets = listOf(1 to AiModelSettings.REPLY_MODEL_ID,
-            2 to AiModelSettings.COMMENT_MODEL_ID, 3 to AnalyticsAiSettings.MODEL_ID)
+            2 to AiModelSettings.COMMENT_MODEL_ID, 3 to AnalyticsAiSettings.MODEL_ID,
+            4 to LoadedCommentAiSettings.MODEL_ID)
         for ((targetIndex, targetKey) in targets) {
             var beforeSelection = emptyMap<String, Any?>()
             compose.runOnUiThread {

@@ -12,6 +12,15 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public final class CommentAiNativeStreamTest {
+    @Test public void cumulativeChunksDoNotSplitEmojiBetweenNativeMessages() throws Exception {
+        CommentAiNativeStream stream = stream();
+        stream.firstFrame();
+        assertEquals("回答", text(stream.update("回答\uD83D", false)));
+        assertNull(stream.update("回答\uD83D", false));
+        assertEquals("😀", text(stream.update("回答😀", false)));
+        assertEquals("！", text(stream.update("回答😀！", true)));
+    }
+
     @Test public void firstFrameCreatesAnOwnedNativeCardWithMatchingStructLinks() throws Exception {
         JSONObject frame = stream().firstFrame();
         assertNotNull("A fresh conversation needs a native card before appending text", frame);

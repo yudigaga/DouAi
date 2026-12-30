@@ -20,7 +20,7 @@ public final class SubmissionLedger {
     private static final Map<SharedPreferences, Boolean> FAILED = new WeakHashMap<>();
     private static final String PREFIX = "send.";
     private static final String SESSION = java.util.UUID.randomUUID().toString();
-    private static final long RECOVERY_DELAY_MILLIS = 120_000;
+    public static final long RECOVERY_DELAY_MILLIS = 120_000;
     public static final String COMMENT_FILE = "douai_comment_submissions";
     public static final String REPLY_FILE = "douai_reply_submissions";
     public static final int DEFAULT_CAPACITY = 1000;
@@ -67,7 +67,12 @@ public final class SubmissionLedger {
     }
 
     public ReserveResult reserve(String identity, String attempt, long now, String scope) {
+        return reserve(identity, attempt, now, scope, -1);
+    }
+
+    public ReserveResult reserve(String identity, String attempt, long now, String scope, int conversationType) {
         if (!validIdentity(identity) || !validAttempt(attempt) || now < 0
+                || conversationType < -1 || conversationType > 1
                 || scope == null || !scope.isEmpty() && !validIdentity(scope)) return ReserveResult.INVALID;
         synchronized (LOCK) {
             if (failed()) return ReserveResult.STORAGE_FAILED;
@@ -95,7 +100,7 @@ public final class SubmissionLedger {
                 if (count >= capacity && (oldest == null || count > capacity)) return ReserveResult.FULL;
                 SharedPreferences.Editor editor = preferences.edit();
                 if (count >= capacity) editor.remove(oldest);
-                return commit(editor.putString(PREFIX + identity, encode(attempt, "submitted", now, scope, SESSION)))
+                return commit(editor.putString(PREFIX + identity, encode(attempt, "submitted", now, scope, SESSION, conversationType)))
                         ? ReserveResult.RESERVED : ReserveResult.STORAGE_FAILED;
             } catch (RuntimeException failure) { fail(); return ReserveResult.STORAGE_FAILED; }
         }
@@ -130,7 +135,7 @@ public final class SubmissionLedger {
             try {
                 SharedPreferences.Editor editor = preferences.edit();
                 return commit("failed".equals(outcome) ? editor.remove(PREFIX + identity)
-                        : editor.putString(PREFIX + identity, encode(attempt, outcome, now, previous.scope, previous.session)));
+                        : editor.putString(PREFIX + identity, encode(attempt, outcome, now, previous.scope, previous.session, previous.conversationType)));
             } catch (RuntimeException failure) { fail(); return false; }
         }
     }
@@ -149,6 +154,8 @@ public final class SubmissionLedger {
     public Snapshot inspect(String scope, Set<String> legacyIdentities, long now) {
         if (!validIdentity(scope) || legacyIdentities == null) throw new IllegalArgumentException("Missing scope");
         synchronized (LOCK) {
+            // A failed commit can leave a locally confirmed status in memory without a durable change.
+            if (failed()) return new Snapshot(Collections.emptyList(), 0, capacity, 0, 0, 0, true);
             List<Entry> entries = new ArrayList<>();
             int total = 0, uncertain = 0, corrupt = 0, unassigned = 0;
             try {
@@ -166,7 +173,7 @@ public final class SubmissionLedger {
                             recoverable(record, now)));
                 }
                 entries.sort((a, b) -> Long.compare(b.timestamp, a.timestamp));
-                return new Snapshot(entries, total, capacity, uncertain, corrupt, unassigned, failed());
+                return new Snapshot(entries, total, capacity, uncertain, corrupt, unassigned, false);
             } catch (RuntimeException failure) {
                 fail();
                 return new Snapshot(Collections.emptyList(), total, capacity, uncertain, corrupt, unassigned, true);
@@ -192,7 +199,7 @@ public final class SubmissionLedger {
                 if (beforeChange == null || !beforeChange.getAsBoolean()) return false;
                 return commit(confirmedSent
                         ? preferences.edit().putString(PREFIX + expected.identity,
-                        encode(record.attempt, "sent", now, scope, record.session))
+                        encode(record.attempt, "sent", now, scope, record.session, record.conversationType))
                         : preferences.edit().remove(PREFIX + expected.identity));
             } catch (RuntimeException failure) { fail(); return false; }
         }
@@ -205,6 +212,7 @@ public final class SubmissionLedger {
 
     public static final class Entry {
         public final String identity, status;
+        public final int conversationType;
         public final long timestamp;
         public final boolean recoverable;
         private final String encoded, scope;
@@ -212,6 +220,7 @@ public final class SubmissionLedger {
         private Entry(SharedPreferences owner, String identity, Record record, String encoded, String scope, boolean recoverable) {
             this.owner = owner;
             this.identity = identity; this.status = record.status; this.timestamp = record.timestamp;
+            this.conversationType = record.conversationType;
             this.encoded = encoded; this.scope = scope; this.recoverable = recoverable;
         }
     }
@@ -255,9 +264,10 @@ public final class SubmissionLedger {
         return value != null && value.matches("[A-Za-z0-9_-]{1,100}");
     }
 
-    private static String encode(String attempt, String status, long timestamp, String scope, String session) {
+    private static String encode(String attempt, String status, long timestamp, String scope, String session, int conversationType) {
         try { return new JSONObject().put("version", 2).put("attempt", attempt)
                 .put("status", status).put("timestamp", timestamp).put("scope", scope)
+                .put("conversationType", conversationType < 0 ? null : Integer.valueOf(conversationType))
                 .put("session", session.isEmpty() ? SESSION : session).toString(); }
         catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
     }
@@ -274,15 +284,19 @@ public final class SubmissionLedger {
             if ((version != 1 && version != 2) || !validAttempt(attempt) || timestamp < 0
                     || !scope.isEmpty() && !validIdentity(scope) || version == 2 && !validAttempt(session)
                     || !("sent".equals(status) || "submitted".equals(status) || "unknown".equals(status))) return null;
-            return new Record(attempt, status, timestamp, scope, session);
+            Object channel = json.opt("conversationType");
+            int type = Integer.valueOf(0).equals(channel) ? 0 : Integer.valueOf(1).equals(channel) ? 1 : -1;
+            return new Record(attempt, status, timestamp, scope, session, type);
         } catch (org.json.JSONException | RuntimeException ignored) { return null; }
     }
 
     private static final class Record {
         final String attempt, status, scope, session;
+        final int conversationType;
         final long timestamp;
-        Record(String attempt, String status, long timestamp, String scope, String session) {
+        Record(String attempt, String status, long timestamp, String scope, String session, int conversationType) {
             this.attempt = attempt; this.status = status; this.timestamp = timestamp;
+            this.conversationType = conversationType;
             this.scope = scope; this.session = session;
         }
     }

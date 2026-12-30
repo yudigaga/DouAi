@@ -14,7 +14,7 @@ import com.douai.module.ui.miuix.MiuixCommentQuestion;
 import com.douai.module.ui.miuix.MiuixCommentSearch;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.config.ConfigurationApplyAction;
-import com.douai.module.config.AiModelSettings;
+import com.douai.module.config.LoadedCommentAiSettings;
 import com.douai.module.config.HostSettingsStore;
 import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
@@ -69,7 +69,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private AlertDialog summaryDialog;
     private Future<?> summaryTask;
     private ChatCompletionClient summaryClient;
-    private QuestionModel questionModel;
+    private LoadedCommentAiSettings previewSettings;
     private Runnable redraw;
     private MiuixCommentSearch search;
     private List<LoadedCommentIndex.Row> displayedMatches = Collections.emptyList();
@@ -89,7 +89,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(dialog==null)return;
         try {
             if(!valid()){clear();return;}
-            checkQuestionModel();
+            if (previewSettings != null && !previewSettings.current()) invalidatePreview();
             List<?> displayed=current.displayed(panel.get());
             boolean changed=displayed!=null && displayed.size()!=sampledAdapterCount;
             if (native413 && search != null && (sampledDuration <= 0 || search.activeSegmentMillis() != -1)) {
@@ -844,7 +844,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         // The host worker can replace this panel while its render callback or a Compose input callback is queued.
         redraw=()->{synchronized(this){
             if(token!=index.token()||search!=view||dialog!=d)return;
-            String q=view.query().trim();
+            String q=view.query().trim().toLowerCase(Locale.ROOT);
             List<LoadedCommentIndex.Row> matches=index.find(q,view.mediaMask(),view.authorOnly(),view.diggedOnly(),view.sortOrder());
             displayedMatches=Collections.unmodifiableList(matches);
             Set<String> roots = new HashSet<>();
@@ -911,7 +911,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
 
     private static void renderThread(MiuixCommentSearch view, List<LoadedCommentIndex.Row> loaded, String id) {
         List<MiuixCommentSearch.ThreadRow> rows = new ArrayList<>();
-        String query = view.query().trim();
+        String query = view.query().trim().toLowerCase(Locale.ROOT);
         for (LoadedCommentThread.Item item : LoadedCommentThread.build(loaded, id)) {
             LoadedCommentIndex.Row row = item.row();
             String title = row.author.isEmpty() ? "第 " + (rows.size() + 1) + " 条" : row.author;
@@ -950,15 +950,17 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         d.dismiss();
     }
 
-    private record QuestionModel(HostSettingsStore store, String raw) {
-        boolean current() { return raw.equals(store.getString(AiModelSettings.KEY, "")); }
+    private void invalidatePreview() {
+        Context ctx = summaryDialog.getContext();
+        closeSummary();
+        toast(ctx, "模型或提示词已变化，请重新预览");
     }
 
-    private void checkQuestionModel() {
-        if (questionModel != null && !questionModel.current()) {
-            Context ctx = summaryDialog.getContext();
-            closeSummary();
-            toast(ctx, "模型配置已变化，请重新预览");
+    private static LoadedCommentAiSettings previewSettings(Context ctx, boolean question) {
+        try { return new LoadedCommentAiSettings(new HostSettingsStore(ctx), question); }
+        catch (IllegalArgumentException | IllegalStateException unavailable) {
+            toast(ctx, "请在“评论相关”中选择可用的评论总结与提问模型");
+            return null;
         }
     }
 
@@ -984,24 +986,15 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             toast(ctx, "没有可提问的评论正文。" + selection.coverage());
             return;
         }
-        HostSettingsStore store = new HostSettingsStore(ctx);
-        QuestionModel guard = new QuestionModel(store, store.getString(AiModelSettings.KEY, ""));
-        AiModelSettings models;
-        String name;
-        try {
-            models = AiModelSettings.parse(guard.raw);
-            name = models.selected().name;
-        } catch (IllegalArgumentException | IllegalStateException unavailable) {
-            toast(ctx, "请先配置可用的默认 AI 模型");
-            return;
-        }
+        LoadedCommentAiSettings guard = previewSettings(ctx, true);
+        if (guard == null) return;
         List<String> texts = new ArrayList<>();
         Set<Integer> clipped = new HashSet<>();
         for (LoadedCommentIndex.Row row : selection.candidates) {
             if (row.clipped()) clipped.add(texts.size());
             texts.add(row.text);
         }
-        MiuixCommentQuestion view = new MiuixCommentQuestion(ctx, name, selection.scope.label(), texts,
+        MiuixCommentQuestion view = new MiuixCommentQuestion(ctx, guard.profileName, selection.scope.label(), texts,
                 selection.initialLimit, questionPreview(selection), clipped, at -> {
                     try {
                         if (!selection.toggle(at)) toast(ctx, "超过单次上限，请先取消勾选部分正文");
@@ -1014,7 +1007,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         AlertDialog preview = new MiuixDialogBuilder(ctx, true).setTitle("问这些评论").setView(view.getView())
                 .setNegativeButton("取消", null).setPositiveButton("确认发送", null).show();
         summaryDialog = preview;
-        questionModel = guard;
+        previewSettings = guard;
         preview.setOnDismissListener(ignored -> {
             synchronized (this) { if (summaryDialog == preview) closeSummary(); }
         });
@@ -1028,10 +1021,10 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                         || !sample(false) || !selection.stillValid(questionScope(), index)) {
                     closeSummary();
                     if (redraw != null) redraw.run();
-                    toast(ctx, "评论、筛选或模型已变化，请重新预览");
+                    toast(ctx, "评论、筛选或 AI 设置已变化，请重新预览");
                     return;
                 }
-                requestSummary(ctx, token, parentDialog, selection.snapshot(), models, selection.coverage(), question, guard);
+                requestSummary(ctx, token, parentDialog, selection.snapshot(), selection.coverage(), question, guard);
             }
         });
     }
@@ -1041,31 +1034,33 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         try {
             LoadedCommentSummary snapshot = new LoadedCommentSummary(index.find(""));
             if (snapshot.sample.isEmpty()) { toast(ctx, "没有可总结的评论正文"); return; }
-            HostSettingsStore store = new HostSettingsStore(ctx);
-            String raw = store.getString(AiModelSettings.KEY, "");
-            AiModelSettings models = AiModelSettings.parse(raw);
-            String name = models.selected().name;
-            String coverage = "基于当前已加载的 " + snapshot.sample.size() + " 条评论。"
-                    + (snapshot.replyCount == 0 ? "未包含楼中楼回复。"
-                    : "含 " + snapshot.replyCount + " 条已展开回复。");
+            LoadedCommentAiSettings guard = previewSettings(ctx, false);
+            if (guard == null) return;
+            String coverage = snapshot.coverage(index.size());
             closeSummary();
-            summaryDialog = new MiuixDialogBuilder(ctx, true).setTitle("发送评论正文给模型？")
-                    .setMessage(coverage + "\n将发送正文给 " + name + "。每条评论只附临时编号。")
+            AlertDialog preview = new MiuixDialogBuilder(ctx, true).setTitle("发送评论正文给模型？")
+                    .setMessage(coverage + "\n将发送正文给 " + guard.profileName + "。每条评论只附临时编号。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("生成总结", (d, which) -> {
                         synchronized (this) {
-                            if (!ownsSummary(token, parentDialog) || !raw.equals(store.getString(AiModelSettings.KEY, ""))) {
-                                toast(ctx, "评论面板或模型已变化，请重新预览");
+                            if (summaryDialog != d || !ownsSummary(token, parentDialog) || !guard.current()
+                                    || !sample(false) || !snapshot.sample.values().stream().allMatch(index::stillVisible)) {
+                                toast(ctx, "评论或 AI 设置已变化，请重新预览");
                                 return;
                             }
-                            requestSummary(ctx, token, parentDialog, snapshot, models, coverage, null, null);
+                            requestSummary(ctx, token, parentDialog, snapshot, coverage, null, guard);
                         }
                     }).show();
-        } catch (Exception unavailable) { toast(ctx, "请先配置可用的默认 AI 模型"); }
+            summaryDialog = preview;
+            previewSettings = guard;
+            preview.setOnDismissListener(ignored -> {
+                synchronized (this) { if (summaryDialog == preview) closeSummary(); }
+            });
+        } catch (org.json.JSONException invalid) { toast(ctx, "评论正文无法生成预览"); }
     }
 
     private void requestSummary(Context ctx, long token, AlertDialog parentDialog, LoadedCommentSummary snapshot,
-                                AiModelSettings models, String coverage, String question, QuestionModel guard) {
+                                String coverage, String question, LoadedCommentAiSettings guard) {
         closeSummary();
         boolean asking = question != null;
         ChatCompletionClient client = new ChatCompletionClient();
@@ -1073,7 +1068,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         AlertDialog waiting = new MiuixDialogBuilder(ctx, true).setTitle(asking ? "正在回答问题" : "正在总结评论")
                 .setMessage(coverage).setNegativeButton("取消", null).show();
         summaryDialog = waiting;
-        questionModel = guard;
+        previewSettings = guard;
         waiting.setOnDismissListener(ignored -> {
             synchronized (this) { if (summaryDialog == waiting) closeSummary(); }
         });
@@ -1081,17 +1076,17 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             summaryTask = summaries.submit(() -> {
                 try {
                     if (Thread.currentThread().isInterrupted()) return;
-                    if (guard != null && !guard.current()) {
-                        main.post(() -> { synchronized (this) { if (summaryDialog == waiting) checkQuestionModel(); } });
+                    if (!guard.current()) {
+                        main.post(() -> { synchronized (this) { if (summaryDialog == waiting) invalidatePreview(); } });
                         return;
                     }
                     var result = snapshot.parse(client.reply("loaded-comment-summary", asking ? question : "总结这批评论",
-                            Collections.emptyList(), models, asking ? LoadedCommentSummary.QUESTION : LoadedCommentSummary.INSTRUCTION,
+                            Collections.emptyList(), guard.models, LoadedCommentSummary.instruction(asking, guard.prompt),
                             false, snapshot.evidence));
                     main.post(() -> {
                         synchronized (this) {
                             if (summaryDialog != waiting || !waiting.isShowing() || !ownsSummary(token, parentDialog)) return;
-                            if (guard != null && !guard.current()) { checkQuestionModel(); return; }
+                            if (!guard.current()) { invalidatePreview(); return; }
                             closeSummary();
                             Map<String, String> links = snapshot.links(result.optJSONArray("references"));
                             List<String> ids = new ArrayList<>(links.keySet());
@@ -1138,7 +1133,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         ChatCompletionClient client = summaryClient;
         Future<?> task = summaryTask;
         AlertDialog child = summaryDialog;
-        questionModel = null;
+        previewSettings = null;
         summaryClient = null;
         summaryTask = null;
         summaryDialog = null;
@@ -1173,7 +1168,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                 return;
             }
             for(LoadedCommentIndex.Row r:loaded) if(r.id.equals(wanted)){
-                if(expected!=null && (r.position<0 || !expected.sameBody(r))){
+                if(expected!=null && !index.stillVisible(expected)){
                     toast(ctx,"原评论已变化，请重新查找");return;
                 }
                 if(r.position>=0 && current.jump(panel.get(),r.position)){

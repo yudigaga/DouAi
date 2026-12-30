@@ -88,20 +88,21 @@ public final class CommentAiVideoReuseTest {
                     String question = "question-" + round;
                     server.enqueue(reply());
                     server.enqueue(reply());
-                    client.replyCommentAnalysis("thread", question, "description", media, !read.reused,
-                            settings, search, ignored -> { }, () -> { });
+                    client.replyCommentAnalysis("thread", round, question, "description", media, !read.reused,
+                        settings, "分步骤解析", search, ignored -> { }, () -> { }).accept().run();
                     assertSame(media, client.commentFrames());
                     RecordedRequest current = request(server);
                     JSONArray messages = new JSONObject(current.getBody().readUtf8()).getJSONArray("messages");
                     assertEquals(5, imageCount(messages));
                     assertTrue(messages.toString().contains("its answer"));
                     assertTrue(messages.toString().contains("question-1"));
+                assertTrue(messages.getJSONObject(messages.length() - 1).toString().contains("分步骤解析"));
                     assertEquals(4, imageCount(new JSONArray().put(messages.getJSONObject(messages.length() - 1))));
                     if (round > 1) {
                         assertTrue(messages.getJSONObject(messages.length() - 3).getString("content").contains("description"));
                         assertEquals("answer", messages.getJSONObject(messages.length() - 2).getString("content"));
                     }
-                    ordinary.replyWithSearch("thread", question, media.images, settings, "", true,
+                ordinary.replyWithSearch("thread", question, media.images, settings, "分步骤解析", true,
                             "description\n" + media.document, search, ignored -> { });
                     RecordedRequest previous = request(server);
                     assertEquals(1 + round * 4, imageCount(new JSONObject(previous.getBody().readUtf8()).getJSONArray("messages")));
@@ -120,6 +121,39 @@ public final class CommentAiVideoReuseTest {
         }
     }
 
+    @Test public void onlyDisplayedAnswersBecomeContextAndRetryReplacesItsOwnRank() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            var settings = settings(server);
+            var client = new ChatCompletionClient();
+            var media = CommentAiAnalysisMedia.load(RuntimeEnvironment.getApplication(), null, new MediaReadCancellation());
+            for (int i = 0; i < 5; i++) server.enqueue(reply());
+            var first = client.replyCommentAnalysis("thread", 1, "first", "doc", media, false,
+                    settings, "", null, ignored -> {}, () -> {});
+            request(server);
+            first.accept().run();
+            client.replyCommentAnalysis("thread", 2, "discarded", "doc", media, false,
+                    settings, "", null, ignored -> {}, () -> {});
+            request(server);
+            client.replyCommentAnalysis("thread", 3, "original", "doc", media, false,
+                    settings, "", null, ignored -> {}, () -> {}).accept().run();
+            String body = request(server).getBody().readUtf8();
+            assertTrue(body.contains("first"));
+            assertFalse(body.contains("discarded"));
+            client.replyCommentAnalysis("thread", 3, "replacement", "doc", media, false,
+                    settings, "", null, ignored -> {}, () -> {}).accept().run();
+            String retry = request(server).getBody().readUtf8();
+            assertTrue(retry.contains("first"));
+            assertFalse(retry.contains("original"));
+            client.replyCommentAnalysis("thread", 4, "follow-up", "doc", media, false,
+                    settings, "", null, ignored -> {}, () -> {});
+            String followup = request(server).getBody().readUtf8();
+            assertTrue(followup.contains("replacement"));
+            assertFalse(followup.contains("original"));
+            assertFalse(followup.contains("discarded"));
+        }
+    }
+
     @Test public void budgetEvictionRequiresFreshFramesWithoutDiscardingTheConversationText() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
@@ -128,7 +162,7 @@ public final class CommentAiVideoReuseTest {
             ChatCompletionClient client = new ChatCompletionClient(null, null, budget);
             CommentAiAnalysisMedia.Result first = load(client, new CommentAiAnalysisMedia.Read());
             server.enqueue(reply());
-            client.replyCommentAnalysis("thread", "first", "document", first, true, settings, null, ignored -> { }, () -> { });
+            client.replyCommentAnalysis("thread", 1, "first", "document", first, true, settings, "", null, ignored -> { }, () -> { }).accept().run();
             request(server);
             assertSame(first, client.commentFrames());
             ChatCompletionClient other = new ChatCompletionClient(null, null, budget);
@@ -138,7 +172,7 @@ public final class CommentAiVideoReuseTest {
             assertNotSame(first, next);
             assertEquals(2, downloads.get());
             server.enqueue(reply());
-            client.replyCommentAnalysis("thread", "second", "document", next, true, settings, null, ignored -> { }, () -> { });
+            client.replyCommentAnalysis("thread", 2, "second", "document", next, true, settings, "", null, ignored -> { }, () -> { }).accept().run();
             String body = request(server).getBody().readUtf8();
             assertTrue(body.contains("first"));
             assertEquals(4, imageCount(new JSONObject(body).getJSONArray("messages")));
@@ -156,12 +190,12 @@ public final class CommentAiVideoReuseTest {
             CommentAiAnalysisMedia.Result media = load(client, new CommentAiAnalysisMedia.Read());
             server.enqueue(reply());
             server.enqueue(reply());
-            assertThrows(CancellationException.class, () -> client.replyCommentAnalysis("thread", "cancelled", "doc",
-                    media, true, settings, null, ignored -> { }, () -> { throw new CancellationException(); }));
+            assertThrows(CancellationException.class, () -> client.replyCommentAnalysis("thread", 1, "cancelled", "doc",
+                    media, true, settings, "", null, ignored -> { }, () -> { throw new CancellationException(); }));
             request(server);
             assertNull(client.commentFrames());
-            assertThrows(CancellationException.class, () -> client.replyCommentAnalysis("thread", "cleared", "doc",
-                    media, true, settings, null, ignored -> client.clearHistory(), () -> { }));
+            assertThrows(CancellationException.class, () -> client.replyCommentAnalysis("thread", 1, "cleared", "doc",
+                    media, true, settings, "", null, ignored -> client.clearHistory(), () -> { }));
             assertFalse(request(server).getBody().readUtf8().contains("cancelled"));
             assertNull(client.commentFrames());
             assertEquals(0, budget.usedBytes());

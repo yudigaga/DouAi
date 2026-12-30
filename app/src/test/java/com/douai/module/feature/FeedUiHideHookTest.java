@@ -232,6 +232,87 @@ public final class FeedUiHideHookTest {
     }
 
     @Test
+    public void pairedSelectionAndResumeShareOneSearchOnlyUntilTheUiReadsTheCard() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout page = new FrameLayout(activity);
+        activity.setContentView(page);
+        SharedPreferences prefs = componentPreferences();
+        prefs.edit().putString(Component.LIKE.key, "-2").commit();
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        FeedUiHideHook hook = install(hooks, ExtendedSettings.readFrom(prefs));
+        try {
+            for (int i = 0; i < 15; i++) {
+                FrameLayout card = new FrameLayout(activity);
+                page.addView(card);
+                FeedHolderFixture selected = holder(card);
+                selected.aid = "work" + i;
+                intercept(hooks.get("DouAi.FeedUi.HideVideoActions"), selected);
+                View action = new View(activity);
+                action.setId(2131374347);
+                action.setClickable(true);
+                card.addView(action);
+                intercept(hooks.get("DouAi.FeedUi.VideoResume"), selected);
+                idleMainLooper();
+                assertEquals(i + 1, hook.getViewSearches());
+                assertEquals(View.GONE, action.getVisibility());
+                assertFalse(action.isClickable());
+                action.setVisibility(View.VISIBLE);
+                card.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(View.GONE, action.getVisibility());
+                intercept(hooks.get("DouAi.FeedUi.VideoPause"), selected);
+                idleMainLooper();
+                assertEquals(View.VISIBLE, action.getVisibility());
+                assertTrue(action.isClickable());
+                page.removeView(card);
+            }
+            assertEquals(45, hook.getSelectedCallbacks());
+            assertEquals(15, hook.getCardScans());
+        } finally { hook.close(); idleMainLooper(); activity.finish(); }
+    }
+
+    @Test
+    public void pauseAndCardReuseKeepLifecycleOrderingAndDisableStopsDrawCallbacks() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout card = new FrameLayout(activity);
+        View action = new View(activity);
+        action.setId(2131374327);
+        card.addView(action);
+        activity.setContentView(card);
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        ExtendedSettings enabled = enabledSettings(), disabled = settings(false, 100);
+        FeedUiHideHook hook = install(hooks, enabled);
+        FeedHolderFixture first = holder(card), next = holder(card);
+        next.aid = "next";
+        try {
+            intercept(hooks.get("DouAi.FeedUi.HideVideoActions"), first);
+            intercept(hooks.get("DouAi.FeedUi.VideoPause"), first);
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), first);
+            intercept(hooks.get("DouAi.FeedUi.HideVideoActions"), next);
+            intercept(hooks.get("DouAi.FeedUi.VideoPause"), first);
+            idleMainLooper();
+            assertEquals(3, hook.getCardScans());
+            assertEquals(View.INVISIBLE, action.getVisibility());
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), next);
+            idleMainLooper();
+            assertEquals(4, hook.getCardScans());
+            for (int round = 0; round < 20; round++) {
+                hook.setSettings(disabled);
+                idleMainLooper();
+                int checks = hook.getPreDrawRechecks();
+                card.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(checks, hook.getPreDrawRechecks());
+                assertEquals(View.VISIBLE, action.getVisibility());
+                hook.setSettings(enabled);
+                idleMainLooper();
+                checks = hook.getPreDrawRechecks();
+                card.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(checks + 1, hook.getPreDrawRechecks());
+                assertEquals(View.INVISIBLE, action.getVisibility());
+            }
+        } finally { hook.close(); idleMainLooper(); activity.finish(); }
+    }
+
+    @Test
     public void hidesVideoAndImageActionsAgainAfterHostRebindAndRestoresOnClose() throws Throwable {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         FrameLayout root = new FrameLayout(activity);
@@ -267,6 +348,37 @@ public final class FeedUiHideHookTest {
         idleMainLooper();
         assertEquals(View.VISIBLE, digg.getVisibility());
         activity.finish();
+    }
+
+    @Test
+    public void opacityFallbackHonorsAnonymousActionsAuthorsAndTheBoundRightRegion() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout card = new FrameLayout(activity);
+        View like = new View(activity), author = new View(activity);
+        like.setContentDescription("点赞");
+        author.setContentDescription("作者头像");
+        card.addView(like);
+        card.addView(author);
+        activity.setContentView(card);
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        FeedUiHideHook hook = install(hooks, settings(false, 40));
+        try {
+            intercept(hooks.get("DouAi.FeedUi.HideVideoActions"), holder(card));
+            idleMainLooper();
+            assertEquals(.4f, like.getAlpha(), .001f);
+            assertEquals(1f, author.getAlpha(), 0f);
+            FrameLayout right = new FrameLayout(activity);
+            right.setId(2131402182);
+            card.addView(right);
+            card.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(.4f, right.getAlpha(), .001f);
+            assertEquals(1f, like.getAlpha(), 0f);
+            assertEquals(1f, author.getAlpha(), 0f);
+            card.removeView(right);
+            card.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(.4f, like.getAlpha(), .001f);
+            assertEquals(1f, author.getAlpha(), 0f);
+        } finally { hook.close(); idleMainLooper(); activity.finish(); }
     }
 
     @Test

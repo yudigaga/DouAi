@@ -269,6 +269,34 @@ public class LiquidGlassControllerTest {
             assertEquals(1,observations.stream().filter(line->line.contains("backdrop=compat_api")).count());
         } finally {activity.finish();}
     }
+    @Test public void disablingOrPausingReleasesEachWindowsCaptureAndScanCallbacks() throws Exception {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root=new FrameLayout(activity);
+        MainTitleBar navigation=new MainTitleBar(activity);
+        root.addView(navigation,new FrameLayout.LayoutParams(-1,48));
+        root.addView(new TextureView(activity),new FrameLayout.LayoutParams(-1,-1));
+        activity.setContentView(root);
+        View decor=activity.getWindow().getDecorView();
+        try(LiquidGlassController controller=new LiquidGlassController(activity,options(true),null)){
+            android.os.Handler handler=(android.os.Handler)monitorField(controller,"main");
+            for(int i=0;i<20;i++){
+                layout(decor);
+                controller.onActivityResumed(activity);
+                controller.setOptions(options(true));
+                Object monitor=monitor(controller,decor);
+                invokeMonitor(monitor,"onScrollChanged");
+                Runnable scan=(Runnable)monitorField(monitor,"scan");
+                Runnable capture=(Runnable)monitorField(monitor,"capture");
+                assertTrue(handler.hasCallbacks(scan));
+                assertTrue(handler.hasCallbacks(capture));
+                if(i%2==0)controller.setOptions(options(false));
+                else controller.onActivityPaused(activity);
+                assertNull(monitor(controller,decor));
+                assertFalse(handler.hasCallbacks(capture));
+                assertFalse(handler.hasCallbacks(scan));
+            }
+        } finally {activity.finish();}
+    }
     @Test public void anIncompleteWindowSnapshotKeepsOwnedNavigationButReleasesDetachedMedia() throws Exception {
         Activity a=Robolectric.buildActivity(Activity.class).setup().get();
         FrameLayout root=new FrameLayout(a);MainTitleBar navigation=new MainTitleBar(a);

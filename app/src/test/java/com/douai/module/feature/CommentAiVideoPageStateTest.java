@@ -40,6 +40,24 @@ public final class CommentAiVideoPageStateTest {
         assertFalse(state.hasMore());
         assertNull(state.begin());
     }
+    @Test public void nativeLoadingIsBorrowedOnlyForAnOpenCursorOrBufferedVideos() {
+        CommentAiVideoPageState state = new CommentAiVideoPageState();
+        assertFalse(state.needsPaging(false));
+        state.seed(page(5, false));
+        assertFalse(state.needsPaging(false));
+        assertTrue(state.needsPaging(true));
+        state.seed(page(5, true));
+        assertTrue(state.needsPaging(false));
+        var first = state.begin();
+        state.failed(first);
+        assertTrue(state.needsPaging(false));
+        assertTrue(state.complete(state.begin(), page(10, false), 3));
+        assertTrue(state.needsPaging(true));
+        assertFalse(state.needsPaging(false));
+        state.close();
+        assertFalse(state.needsPaging(true));
+    }
+
     @Test public void cancelledOrExhaustedPagesNeverRestart() {
         CommentAiVideoPageState state = new CommentAiVideoPageState();
         state.seed(page(5, false));

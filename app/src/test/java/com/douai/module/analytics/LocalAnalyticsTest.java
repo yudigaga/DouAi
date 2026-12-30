@@ -87,6 +87,28 @@ public final class LocalAnalyticsTest {
         assertEquals(0,analytics.snapshot(7).portrait.queueDropped);
     }
 
+    @Test public void writesArrivingWhileStorageIsBusyShareTheFirstTransaction() throws Exception {
+        analytics.setEnabled(true);
+        Field pool=LocalAnalytics.class.getDeclaredField("writer");
+        pool.setAccessible(true);
+        Thread worker=((ThreadPoolExecutor)pool.get(analytics)).submit(Thread::currentThread).get(5,TimeUnit.SECONDS);
+        Field lock=LocalAnalytics.class.getDeclaredField("databaseLock");
+        lock.setAccessible(true);
+        long before=analytics.writeTransactionCount();
+        synchronized(lock.get(analytics)) {
+            analytics.recordFeature("copy_text","复制文案");
+            long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while(worker.getState()!=Thread.State.BLOCKED && System.nanoTime()<until)Thread.yield();
+            assertEquals(Thread.State.BLOCKED,worker.getState());
+            for(int i=1;i<16;i++)analytics.recordFeature("copy_text","复制文案");
+        }
+        assertEquals(16,analytics.snapshot(1).totalFeatureUses);
+        assertEquals(1,analytics.writeTransactionCount()-before);
+        analytics.recordFeature("copy_text","复制文案");
+        assertEquals(17,analytics.snapshot(1).totalFeatureUses);
+        assertEquals(2,analytics.writeTransactionCount()-before);
+    }
+
     @Test public void queuedBurstUsesFourTransactionsWithoutLosingAnyOfItsSixtyFourEvents() throws Exception {
         analytics.setEnabled(true);
         CountDownLatch release = blockWriter();
@@ -264,6 +286,19 @@ public final class LocalAnalyticsTest {
         analytics = new LocalAnalytics(directory, clock);
         assertFalse(analytics.isEnabled());
         assertEquals(1, analytics.snapshot(1).totalViews);
+    }
+
+    @Test public void repeatedlyReenabledCollectionIgnoresObservationsFromEveryPreviousGeneration() {
+        for(int i=0;i<20;i++){
+            analytics.setEnabled(true);
+            long epoch=analytics.generation();
+            view("current-"+i);
+            assertEquals(i+1,analytics.snapshot(1).totalViews);
+            analytics.setEnabled(false);
+            analytics.setEnabled(true);
+            analytics.recordView(epoch,"stale-"+i,"image","author","作者",List.of(),false,0);
+            assertEquals(i+1,analytics.snapshot(1).totalViews);
+        }
     }
 
     @Test public void queuedEventsCannotSurviveDisableAndReenable() throws Exception {

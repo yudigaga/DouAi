@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.douai.module.config.AutomationHistoryStore;
 import com.douai.module.config.LocalOptions;
+import com.douai.module.diagnostics.DebugLog;
 import com.douai.module.diagnostics.DouAiLog;
 
 import com.douai.module.scan.HostAdaptation;
@@ -346,6 +347,19 @@ final class NativeCommentReplyInbox implements AutoCloseable {
     synchronized List<CommentReplyEvent> scan(long account, long sinceSeconds, BooleanSupplier valid,
                                                boolean periodic) throws Exception {
         if (sinceSeconds <= 0) throw new IllegalArgumentException("Comment reply scan requires an established baseline");
+        Map<String, Integer> skipped = danmaku == null && !DebugLog.isEnabled() ? new LinkedHashMap<>() : null;
+        try {
+            return scanPages(account, sinceSeconds, valid, periodic, skipped);
+        } finally {
+            if (skipped != null) skipped.forEach((reason, count) -> {
+                DouAiLog.event("comment_reply_inbox", "notice_skipped", reason.replace(' ', '_'), "count=" + count);
+                safeLog("Comment reply notice skipped; count=" + count + "; " + reason);
+            });
+        }
+    }
+
+    private List<CommentReplyEvent> scanPages(long account, long sinceSeconds, BooleanSupplier valid,
+                                               boolean periodic, Map<String, Integer> skipped) throws Exception {
         int group = resolveReceivedGroup(account, valid);
         Continuation previous = continuation;
         if (previous != null && (previous.account != account || previous.group != group || previous.since != sinceSeconds)) {
@@ -389,7 +403,7 @@ final class NativeCommentReplyInbox implements AutoCloseable {
                     // A pending claim may still be deferred by a foreground transition.
                     if (status != null && !"pending".equals(status) && !"submitted".equals(status)) continue;
                 }
-                CommentReplyEvent event = extract(notice, account, model);
+                CommentReplyEvent event = extract(notice, account, model, skipped);
                 if (event != null) {
                     if (event.createdAt >= sinceSeconds) events.putIfAbsent(event.incomingId, event);
                     else beforeStart++;
@@ -542,14 +556,15 @@ final class NativeCommentReplyInbox implements AutoCloseable {
 
     CommentReplyEvent extract(Object notice, long account) throws Exception {
         if (!noticeClass.isInstance(notice)) throw new ScanFailure(FailureReason.NOTICE_MODEL);
-        return extract(notice, account, readModels(notice));
+        return extract(notice, account, readModels(notice), null);
     }
 
-    private CommentReplyEvent extract(Object notice, long account, NoticeModels models) throws Exception {
+    private CommentReplyEvent extract(Object notice, long account, NoticeModels models,
+                                      Map<String, Integer> skipped) throws Exception {
         String nid = string(noticeId.get(notice));
         Object model = models.payload;
         Object target = models.target;
-        if (target == null) return skip(nid, "unsupported or missing comment notice payload");
+        if (target == null) return skip(skipped, nid, "unsupported or missing comment notice payload");
         Object legacyTarget = model == null ? null : incoming.get(model);
         String targetId = id(cid.get(target));
         boolean legacyContext = legacyTarget != null && (legacyTarget == target
@@ -557,12 +572,12 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         if (noticeDisabled.getBoolean(notice) || itemDisabled.getBoolean(notice)
                 || models.detailSelected && detailInvisible.getInt(models.detail) != 0
                 || legacyContext && invisible.getInt(model) != 0) {
-            return skip(nid, "disabled or invisible comment");
+            return skip(skipped, nid, "disabled or invisible comment");
         }
         // 0dN5 uses the unified incoming resolver; its 0dN2 parent binds the general work.
         Object work = models.general == null ? null : invoke(generalWork, models.general);
         if (work == null && legacyContext) work = noticeWork.get(model);
-        if (work == null) return skip(nid, "missing incoming comment or work");
+        if (work == null) return skip(skipped, nid, "missing incoming comment or work");
         String incomingId = id(cid.get(target));
         String aid = id(workAid.get(work));
         String originAid = string(commentAid.get(target));
@@ -571,13 +586,13 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         boolean nativeWorkBound = models.detailSelected || models.payload != models.legacy;
         if (incomingId.isEmpty() || aid.isEmpty() || senderId.isEmpty()
                 || (originAid.isEmpty() ? !nativeWorkBound : !aid.equals(originAid))) {
-            return skip(nid, "incomplete or inconsistent incoming identity");
+            return skip(skipped, nid, "incomplete or inconsistent incoming identity");
         }
         String me = Long.toString(account);
-        if (me.equals(senderId)) return skip(nid, "incoming comment is own message");
+        if (me.equals(senderId)) return skip(skipped, nid, "incoming comment is own message");
         String recipient = id(replyToUserId.get(target));
         if (!recipient.isEmpty() && !me.equals(recipient)) {
-            return skip(nid, "incoming reply explicitly addresses another account");
+            return skip(skipped, nid, "incoming reply explicitly addresses another account");
         }
         String direct = id(replyToReplyId.get(target));
         String root = id(replyId.get(target));
@@ -592,16 +607,16 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         String sentRoot = ledger == null || reference.isEmpty() || reference.equals(aid)
                 ? "" : ledger.publishedRoot(account, aid, reference);
         if (!sentRoot.isEmpty()) {
-            if (!root.isEmpty() && !root.equals(sentRoot)) return skip(nid, "published reply root mismatch");
+            if (!root.isEmpty() && !root.equals(sentRoot)) return skip(skipped, nid, "published reply root mismatch");
             root = sentRoot;
             parent = reference;
         }
-        if (parent.equals(incomingId) || root.equals(incomingId)) return skip(nid, "self referencing comment");
+        if (parent.equals(incomingId) || root.equals(incomingId)) return skip(skipped, nid, "self referencing comment");
         Object original = null;
         boolean parentless = parent.isEmpty();
         if (parentless) {
             original = parentlessOriginal(models, me, aid, incomingId, recipient);
-            if (original == null) return skip(nid, "missing reply parent and verified own recipient context");
+            if (original == null) return skip(skipped, nid, "missing reply parent and verified own recipient context");
             root = parent = id(cid.get(original));
         }
         List<Object> originals = new ArrayList<>();
@@ -614,29 +629,29 @@ final class NativeCommentReplyInbox implements AutoCloseable {
             if (candidate == null || !parent.equals(id(cid.get(candidate)))) continue;
             Object author = commentAuthor(candidate);
             if (author == null || !me.equals(id(uid.get(author)))) {
-                return skip(nid, "referenced comment author is not current account");
+                return skip(skipped, nid, "referenced comment author is not current account");
             }
             String candidateAid = id(commentAid.get(candidate));
-            if (!candidateAid.isEmpty() && !aid.equals(candidateAid)) return skip(nid, "referenced work differs");
+            if (!candidateAid.isEmpty() && !aid.equals(candidateAid)) return skip(skipped, nid, "referenced work differs");
             String candidateRoot = id(replyId.get(candidate));
             if (!candidateRoot.isEmpty() && !root.isEmpty() && !root.equals(candidateRoot)) {
-                return skip(nid, "referenced root differs");
+                return skip(skipped, nid, "referenced root differs");
             }
             if (root.isEmpty() && !candidateRoot.isEmpty() && !candidateRoot.equals(parent)) root = candidateRoot;
             original = candidate;
         }
-        if (original == null && sentRoot.isEmpty()) return skip(nid, "cannot prove reply references own comment");
-        if (root.isEmpty() || root.equals(incomingId)) return skip(nid, "missing or conflicting reply root");
+        if (original == null && sentRoot.isEmpty()) return skip(skipped, nid, "cannot prove reply references own comment");
+        if (root.isEmpty() || root.equals(incomingId)) return skip(skipped, nid, "missing or conflicting reply root");
         String text = string(commentText.get(target)).trim();
         String originalText = originalText(original, account, aid, root, parent, !sentRoot.isEmpty());
         if (originalText.isEmpty() || text.isEmpty() && !AutomationReplyMedia.hasCommentImages(target)) {
-            return skip(nid, "missing reply content or own comment context");
+            return skip(skipped, nid, "missing reply content or own comment context");
         }
         long created = eventTime(notice, target);
-        if (created <= 0) return skip(nid, "incoming reply lacks timestamp");
+        if (created <= 0) return skip(skipped, nid, "incoming reply lacks timestamp");
         if (missingRoot) {
             target = copyWithParent(target, root, parent);
-            if (target == null) return skip(nid, "cannot copy verified reply target");
+            if (target == null) return skip(skipped, nid, "cannot copy verified reply target");
             safeLog("Comment reply parent context restored: evidence=" + (parentless ? "own_recipient_and_level1"
                     : sentRoot.isEmpty() ? "verified_child" : "publish_receipt"));
         }
@@ -970,7 +985,16 @@ final class NativeCommentReplyInbox implements AutoCloseable {
         }
     }
 
-    private CommentReplyEvent skip(String nid, String reason) { DouAiLog.event("comment_reply_inbox", "notice_skipped", reason.replace(' ', '_'), "notice_ref=" + DouAiLog.reference(nid)); safeLog("Comment reply notice skipped; nid=" + nid + "; " + reason); return null; }
+    private CommentReplyEvent skip(Map<String, Integer> skipped, String nid, String reason) {
+        if (skipped != null) {
+            skipped.merge(reason, 1, Integer::sum);
+        } else {
+            String reference = DouAiLog.reference(nid);
+            DouAiLog.event("comment_reply_inbox", "notice_skipped", reason.replace(' ', '_'), "notice_ref=" + reference);
+            safeLog("Comment reply notice skipped; notice_ref=" + reference + "; " + reason);
+        }
+        return null;
+    }
     private void safeLog(String message) { try { log.accept(message); } catch (RuntimeException ignored) { } }
     private static String string(Object value) { return value instanceof String ? (String) value : ""; }
     private static String id(Object value) { String text = string(value); return "0".equals(text) ? "" : text; }

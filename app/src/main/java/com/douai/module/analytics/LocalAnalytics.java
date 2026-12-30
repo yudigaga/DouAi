@@ -952,22 +952,22 @@ public final class LocalAnalytics implements AutoCloseable {
             if (parent == null) action.run(); else parent.wrap(action).run();
         }
         @Override public void run() {
-            List<WriteTask> batch = new ArrayList<>(); batch.add(this);
-            while (batch.size() < 16 && writer.getQueue().peek() instanceof WriteTask) {
-                batch.add((WriteTask) writer.getQueue().poll());
-            }
-            writeBatch(batch);
+            writeBatch(this);
         }
     }
 
-    /** Only adjacent writes are drained; queued reads and backup tasks remain ordering barriers. */
-    private void writeBatch(List<WriteTask> batch) {
+    /** Drain after acquiring storage so writes arriving during contention can share the transaction.
+     * The single writer stops at the first read or backup task in the queue. */
+    private void writeBatch(WriteTask first) {
         synchronized (databaseLock) {
-            List<WriteTask> accepted = new ArrayList<>();
+            List<WriteTask> accepted = new ArrayList<>(writer.getQueue().peek() instanceof WriteTask ? 16 : 1);
             LocalDate today = today();
-            for (WriteTask task : batch) {
+            LocalDate cutoff = today.minusDays(RETENTION_DAYS - 1L);
+            for (int i=0; i<16; i++) {
+                if (i>0 && !(writer.getQueue().peek() instanceof WriteTask)) break;
+                WriteTask task = i==0 ? first : (WriteTask)writer.getQueue().poll();
                 task.inContext(() -> task.operation = DouAiLog.begin("local_analytics_write", "queued_mutation"));
-                if (closed || !enabled || generation != task.token || task.day.isBefore(today.minusDays(RETENTION_DAYS - 1L))) {
+                if (closed || !enabled || generation != task.token || task.day.isBefore(cutoff)) {
                     task.operation.finish(DouAiLog.Outcome.SKIPPED, closed ? "store_closed" : !enabled ? "collection_disabled"
                             : generation != task.token ? "stale_generation" : "outside_retention", "transaction_started=false");
                 } else accepted.add(task);

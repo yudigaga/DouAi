@@ -18,6 +18,7 @@ import com.douai.module.config.FeatureSettings;
 import com.douai.module.config.AiModelConfig;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.CommentAiSettings;
+import com.douai.module.config.LoadedCommentAiSettings;
 import com.douai.module.config.SidebarSettings;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.SettingsStore;
@@ -147,7 +148,8 @@ public final class ModuleSettingsReferenceTest {
                 {"AUTO_COMMENT", "开启自动评论", "评论模式", "评论内容", "语音评论", "作品范围", "素材识别",
                         "每日最大评论数", "同一作者评论间隔（分钟）", "发送与记录"},
                 {"COMMENT", "评论自动添加后缀", "后缀内容", "替换语音文件", "评论语音文件",
-                        "评论转语音", "文本转语音设置", "#长按发送转语音（全局）", "长按操作", "彩色评论", "彩色评论类型"},
+                        "评论转语音", "文本转语音设置", "#长按发送转语音（全局）", "长按操作", "彩色评论", "彩色评论类型",
+                        "接管评论 AI 解析", "评论解析模型", "作品解析提示词", "评论总结与提问模型", "评论总结提示词", "评论提问提示词"},
                 {"STREAK", "自动续火花", "选择用户", "续火花内容", "续火花成功弹出Tip",
                         "续火花限制时间", "内容Api", "重试结果未知的续火花", "清空续火花记录"},
                 {"MESSAGE", "消息防撤回", "自己撤回的消息", "对方撤回的消息", "撤回的背景色", "替换私聊语音",
@@ -173,7 +175,9 @@ public final class ModuleSettingsReferenceTest {
         Map<String, Object> saved = new HashMap<>(store.values);
         EditText search = home.findViewWithTag("settings.search");
         String[][] cases = {{"API Key", "ai", "扩展功能 > AI 模型设置", "settings.option.添加模型配置"},
-                {"评论 AI 解析", "comment-ai", "扩展功能 > AI 模型设置", "settings.toggle.接管评论 AI 解析"},
+                {"评论 AI 解析", "comment-ai", "评论相关 > 作品 AI 解析", "settings.toggle.接管评论 AI 解析"},
+                {"评论总结提示词", "loaded-comment-summary-prompt", "评论相关 > 评论总结与提问", "settings.option.评论总结提示词"},
+                {"允许 AI 使用抖音搜索", "manual-ai-search", "扩展功能 > AI 模型设置", "settings.toggle.允许 AI 使用抖音搜索"},
                 {"minimax", "speech", "扩展功能 > 文本转语音设置", "settings.option.语音来源"},
                 {"保存目录", "download-directory", "下载相关 > 保存位置", "settings.option.保存位置"},
                 {"去水印", "download-watermark", "下载相关 > 无水印下载图集或者视频", "settings.toggle.无水印下载图集或者视频"},
@@ -1650,8 +1654,7 @@ public final class ModuleSettingsReferenceTest {
         Dialog ai = ShadowDialog.getLatestDialog();
         assertTrue(ai.isShowing());
         View page = ai.getWindow().getDecorView();
-        assertEquals(Arrays.asList("添加模型配置", "测试当前配置", "接管评论 AI 解析",
-                        "评论解析模型", "允许 AI 使用抖音搜索", "模型用量"),
+        assertEquals(Arrays.asList("添加模型配置", "测试当前配置", "允许 AI 使用抖音搜索", "模型用量"),
                 settingTitles(page));
         assertNotNull(page.findViewWithTag("settings.option.添加模型配置"));
         assertNotNull(page.findViewWithTag("settings.option.测试当前配置"));
@@ -1664,6 +1667,92 @@ public final class ModuleSettingsReferenceTest {
         assertFalse(ai.isShowing());
     }
 
+    @Test public void commentAiFavoritesAndSearchOpenTheStoredSettingsWithoutChangingThem() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            new AiModelSettings(Arrays.asList(testAiProfile("parse", "作品模型", "video-model"),
+                    testAiProfile("discussion", "阅读模型", "reading-model")), "").save(store);
+            store.putString("settings_favorites", "comment-ai");
+            store.putBoolean(CommentAiSettings.TAKEOVER, true);
+            store.putString(CommentAiSettings.MODEL_ID, "parse");
+            store.putString(LoadedCommentAiSettings.MODEL_ID, "discussion");
+            store.putString(CommentAiSettings.PROMPT, "分析光线");
+            store.putString(LoadedCommentAiSettings.SUMMARY_PROMPT, "提炼三点");
+            store.putString(LoadedCommentAiSettings.QUESTION_PROMPT, "请附依据");
+            Map<String,Object> before = new HashMap<>(store.values);
+            home = screen.createView();
+            activity.setContentView(home);
+            assertTrue(home.findViewWithTag("settings.favorite.result.comment-ai").performClick());
+            View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+            assertTrue(toggle(page, "接管评论 AI 解析").isChecked());
+            assertTrue(containsText(option(page, "评论解析模型"), "作品模型"));
+            assertTrue(containsText(option(page, "评论总结与提问模型"), "阅读模型"));
+            for (String title : List.of("作品解析提示词", "评论总结提示词", "评论提问提示词"))
+                assertTrue(containsText(option(page, title), "已自定义"));
+            assertEquals(before, store.values);
+            screen.dismissChildPages();
+            searchSetting("评论解析模型", "comment-ai-model", "settings.option.评论解析模型", "comment-ai-model", null);
+            searchSetting("作品解析提示词", "comment-ai-prompt", "settings.option.作品解析提示词", "comment-ai-prompt", null);
+            searchSetting("问这些评论", "loaded-comment-model", "settings.option.评论总结与提问模型", "loaded-comment-model", null);
+            searchSetting("评论提问提示词", "loaded-comment-question-prompt", "settings.option.评论提问提示词", "loaded-comment-question-prompt", null);
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
+            searchSetting("接管评论", "comment-ai", "settings.toggle.接管评论 AI 解析", "comment-ai", "未适配");
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void deletedAnalysisProfileCannotBeSavedFromAnOpenPicker() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            AiModelSettings profiles = new AiModelSettings(List.of(testAiProfile("stored", "待删除", "model")), "");
+            profiles.save(store);
+            option(openCategory("COMMENT"), "评论解析模型").performClick();
+            AlertDialog choices = (AlertDialog) ShadowDialog.getLatestDialog();
+            profiles.delete("stored").save(store);
+            choices.getListView().performItemClick(null, 1, 1);
+            assertEquals("", store.getString(CommentAiSettings.MODEL_ID, ""));
+            assertTrue(ShadowToast.getTextOfLatestToast().contains("所选模型不可用"));
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    @Test public void loadedCommentsCanBindTheirOwnModelAndEditBothPrompts() throws Exception {
+        AiModelConfig global = testAiProfile("global", "全局模型", "global-model");
+        AiModelConfig reading = testAiProfile("reading", "阅读模型", "reading-model");
+        new AiModelSettings(Arrays.asList(global, reading), global.id).save(store);
+        store.putString(CommentAiSettings.MODEL_ID, "native-analysis");
+        View panel = openCategory("COMMENT");
+        View row = option(panel, "评论总结与提问模型");
+        assertTrue(containsText(row, "跟随全局 · 全局模型"));
+        row.performClick();
+        AlertDialog choices = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertEquals(Arrays.asList("跟随全局模型", "全局模型 · global-model", "阅读模型 · reading-model"),
+                listLabels(choices.getListView()));
+        choices.getListView().performItemClick(null, 2, 2);
+        assertEquals("reading", store.getString(LoadedCommentAiSettings.MODEL_ID, ""));
+        assertEquals("native-analysis", store.getString(CommentAiSettings.MODEL_ID, ""));
+        assertEquals("global", AiModelSettings.read(store).activeId);
+        assertTrue(containsText(row, "阅读模型"));
+        for (String title : Arrays.asList("评论总结提示词", "评论提问提示词")) {
+            option(panel, title).performClick();
+            PromptEditorDialog editor = (PromptEditorDialog) ShadowDialog.getLatestDialog();
+            EditText input = editor.getWindow().getDecorView().findViewWithTag("settings.input." + title);
+            input.setText(title + "内容");
+            editor.getButton(Dialog.BUTTON_POSITIVE).performClick();
+            assertTrue(containsText(option(panel, title), "已自定义"));
+        }
+        assertEquals("评论总结提示词内容", store.getString(LoadedCommentAiSettings.SUMMARY_PROMPT, ""));
+        assertEquals("评论提问提示词内容", store.getString(LoadedCommentAiSettings.QUESTION_PROMPT, ""));
+        option(panel, "评论总结提示词").performClick();
+        PromptEditorDialog editor = (PromptEditorDialog) ShadowDialog.getLatestDialog();
+        EditText input = editor.getWindow().getDecorView().findViewWithTag("settings.input.评论总结提示词");
+        assertEquals("评论总结提示词内容", input.getText().toString());
+        input.setText("  ");
+        editor.getButton(Dialog.BUTTON_POSITIVE).performClick();
+        assertEquals("", store.getString(LoadedCommentAiSettings.SUMMARY_PROMPT, "missing"));
+        assertTrue(containsText(option(panel, "评论总结提示词"), "默认"));
+    }
+
     @Test public void manualCommentAiAndSearchAreOptInAndModelBindingDoesNotChangeGlobalOrAutomation() throws Exception {
         HostAdaptation.Profile previous = HostAdaptation.currentProfile();
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
@@ -1674,7 +1763,23 @@ public final class ModuleSettingsReferenceTest {
         }
     }
 
-    private void verifyCommentAiConfiguration() throws Exception {
+    @Test public void douyin417ProvidesNativeAnalysisWithItsOwnTaskInstructions() throws Exception {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        try {
+            HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+            store.putString(LoadedCommentAiSettings.SUMMARY_PROMPT, "归纳讨论");
+            View page = verifyCommentAiConfiguration();
+            option(page, "作品解析提示词").performClick();
+            PromptEditorDialog editor = (PromptEditorDialog) ShadowDialog.getLatestDialog();
+            EditText input = editor.getWindow().getDecorView().findViewWithTag("settings.input.作品解析提示词");
+            input.setText("分步骤解析");
+            editor.getButton(Dialog.BUTTON_POSITIVE).performClick();
+            assertEquals("分步骤解析", store.getString(CommentAiSettings.PROMPT, ""));
+            assertEquals("归纳讨论", store.getString(LoadedCommentAiSettings.SUMMARY_PROMPT, ""));
+        } finally { HostAdaptation.setCurrentProfile(previous); }
+    }
+
+    private View verifyCommentAiConfiguration() throws Exception {
         AiModelConfig global = testAiProfile("global", "全局模型", "global-model");
         AiModelConfig comment = testAiProfile("comment", "评论模型", "comment-model");
         new AiModelSettings(Arrays.asList(global, comment), global.id).save(store);
@@ -1682,16 +1787,20 @@ public final class ModuleSettingsReferenceTest {
         store.putString(AiModelSettings.COMMENT_MODEL_ID, "automatic-comment-bound");
 
         option(openCategory("EXTENSION"), "AI 模型设置").performClick();
-        View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
-        Switch takeover = toggle(page, "接管评论 AI 解析");
-        Switch search = toggle(page, "允许 AI 使用抖音搜索");
-        assertFalse(takeover.isChecked());
+        Switch search = toggle(ShadowDialog.getLatestDialog().getWindow().getDecorView(), "允许 AI 使用抖音搜索");
         assertFalse(search.isChecked());
+        search.setChecked(true);
+        screen.dismissChildPages();
+
+        View page = openCategory("COMMENT");
+        Switch takeover = toggle(page, "接管评论 AI 解析");
+        assertTrue(takeover.isEnabled());
+        assertFalse(takeover.isChecked());
         assertTrue(containsText(option(page, "评论解析模型"), "全局模型"));
 
         option(page, "评论解析模型").performClick();
         AlertDialog choices = (AlertDialog) ShadowDialog.getLatestDialog();
-        assertEquals(Arrays.asList("跟随全局模型", "全局模型", "评论模型"),
+        assertEquals(Arrays.asList("跟随全局模型", "全局模型 · global-model", "评论模型 · comment-model"),
                 listLabels(choices.getListView()));
         choices.getListView().performItemClick(null, 2, 2);
         assertEquals("comment", store.getString(CommentAiSettings.MODEL_ID, ""));
@@ -1707,10 +1816,10 @@ public final class ModuleSettingsReferenceTest {
         assertTrue(containsText(option(page, "评论解析模型"), "全局模型"));
 
         takeover.setChecked(true);
-        search.setChecked(true);
         assertTrue(store.getBoolean(CommentAiSettings.TAKEOVER, false));
         assertTrue(store.getBoolean(CommentAiSettings.SEARCH, false));
         assertEquals("global", AiModelSettings.read(store).activeId);
+        return page;
     }
 
     @Test public void onDouyin413CommentTakeoverIsUnavailableButManualSearchIsEditable() {
@@ -1719,13 +1828,16 @@ public final class ModuleSettingsReferenceTest {
             HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
             store.putBoolean(CommentAiSettings.TAKEOVER, true);
             store.putString(CommentAiSettings.MODEL_ID, "previous-model");
-            option(openCategory("EXTENSION"), "AI 模型设置").performClick();
-            View page = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+            View page = openCategory("COMMENT");
             assertTrue(toggle(page, "接管评论 AI 解析").isChecked());
             assertFalse(toggle(page, "接管评论 AI 解析").isEnabled());
             assertFalse(option(page, "评论解析模型").isEnabled());
+            assertFalse(option(page, "作品解析提示词").isEnabled());
             assertTrue(containsText(page, "支持抖音 41.0.0"));
-            Switch search = toggle(page, "允许 AI 使用抖音搜索");
+            assertTrue(option(page, "评论总结与提问模型").isEnabled());
+            screen.dismissChildPages();
+            option(openCategory("EXTENSION"), "AI 模型设置").performClick();
+            Switch search = toggle(ShadowDialog.getLatestDialog().getWindow().getDecorView(), "允许 AI 使用抖音搜索");
             assertTrue(search.isEnabled());
             search.setChecked(true);
             assertTrue(store.getBoolean(CommentAiSettings.SEARCH, false));

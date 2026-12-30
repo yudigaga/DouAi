@@ -6,6 +6,47 @@ import java.util.Collections;
 import org.junit.Test;
 
 public class LoadedCommentIndexTest {
+    @Test public void identifiersUseOnlyCanonicalAsciiDigitsWithinTheLimit() {
+        assertTrue(LoadedCommentIndex.id("1"));
+        assertTrue(LoadedCommentIndex.id("9".repeat(80)));
+        for(String value:Arrays.asList(null,"","0","01","-1","２","2\n","1".repeat(81)))
+            assertFalse(LoadedCommentIndex.id(value));
+    }
+
+    @Test public void repeatedSearchReusesOnlyUnchangedRowsAndKeepsTheLatestPanelOrder() {
+        var ix=new LoadedCommentIndex();
+        long token=ix.open("11","21");
+        var first=translated("1","","Cold","蓝调");
+        var second=translated("2","","Warm","晴天");
+        ix.update(token,Arrays.asList(first,second),false);
+        assertSame(first,ix.find("COLD").get(0));
+        assertTrue(first.translationHit("蓝调"));
+        ix.update(token,Arrays.asList(translated("2","","Wind","晴天"),translated("1","","Cold","蓝调")),false);
+        assertSame(first,ix.find("").get(1));
+        assertTrue(ix.find("WARM").isEmpty());
+        assertEquals("Wind",ix.find("wind").get(0).match("WIND"));
+        ix.update(token,Collections.singletonList(translated("1","","Cold","黄昏")),false);
+        assertTrue(ix.find("蓝调").isEmpty());
+        assertEquals("黄昏",ix.find("黄昏").get(0).match("黄昏"));
+        ix.update(token,Collections.singletonList(translated("1","","Cold","")),false);
+        assertTrue(ix.find("黄昏").isEmpty());
+    }
+
+    @Test public void identicalExcerptsDoNotHideEditsOrChangedTimestamps() {
+        var ix=new LoadedCommentIndex();
+        long token=ix.open("11","21");
+        String longBody="a".repeat(LoadedCommentIndex.TEXT_LIMIT);
+        var before=translated("1","",longBody+"x","");
+        ix.update(token,Collections.singletonList(before),false);
+        ix.update(token,Collections.singletonList(translated("1","",longBody+"y","")),false);
+        var edited=ix.find("a").get(0);
+        assertFalse(edited.sameBody(before));
+        var changed=new LoadedCommentIndex.Row("1","",longBody+"y","",0,0,"7",true,false,2L,60L,
+                new long[]{42000},"","林野","");
+        ix.update(token,Collections.singletonList(changed),false);
+        assertArrayEquals(new long[]{42000},ix.find("A").get(0).times);
+    }
+
     private static LoadedCommentIndex.Row translated(String id, String root, String original, String translation) {
         return new LoadedCommentIndex.Row(id,root,original,"",0,0,"7",true,false,2L,60L,
                 CommentSegments.NONE,root,"林野",translation);

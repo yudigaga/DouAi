@@ -118,7 +118,9 @@ public final class ConfigurationCatalog {
                 + "tts_minimax_speed tts_minimax_volume tts_minimax_pitch");
         add(keys, "string", AiModelSettings.REPLY_MODEL_ID + " " + AiModelSettings.COMMENT_MODEL_ID);
         add(keys, "string", AnalyticsAiSettings.MODEL_ID + " " + AnalyticsAiSettings.SECONDARY_PROMPT);
-        add(keys, "string", CommentAiSettings.MODEL_ID);
+        add(keys, "string", LoadedCommentAiSettings.MODEL_ID + " " + LoadedCommentAiSettings.SUMMARY_PROMPT
+                + " " + LoadedCommentAiSettings.QUESTION_PROMPT);
+        add(keys, "string", CommentAiSettings.MODEL_ID + " " + CommentAiSettings.PROMPT);
         for (String key : MiniMaxSpeechOptions.KEYS) keys.put(key, "string");
         for (String key : BreezeSpeechSettings.KEYS) keys.put(key, "string");
         for (String key : FishSpeechSettings.KEYS) {
@@ -174,7 +176,7 @@ public final class ConfigurationCatalog {
 
         depend(Feature.DIAGNOSTICS, LocalOptions.DEBUG_LOGGING, "");
         depend(Feature.MANUAL_AI, CommentAiSettings.TAKEOVER + " " + CommentAiSettings.SEARCH
-                + " " + CommentAiSettings.MODEL_ID + " " + AiModelSettings.KEY, "");
+                + " " + CommentAiSettings.MODEL_ID + " " + CommentAiSettings.PROMPT + " " + AiModelSettings.KEY, "");
         depend(Feature.SIDEBAR, SidebarSettings.ENABLED + " " + SidebarSettings.ITEMS + " "
                 + SidebarSettings.ITEMS_ENABLED + " " + SidebarSettings.KEEP_COMMON + " " + SidebarSettings.COMMON_ITEMS
                 + " " + LiquidGlassSettings.STYLE + " " + LiquidGlassSettings.GRAVITY, "");
@@ -193,6 +195,7 @@ public final class ConfigurationCatalog {
         defaults.put(CommentAiSettings.TAKEOVER, false);
         defaults.put(CommentAiSettings.SEARCH, false);
         defaults.put(CommentAiSettings.MODEL_ID, "");
+        defaults.put(CommentAiSettings.PROMPT, "");
         defaults.put(SidebarSettings.ENABLED, false);
         defaults.put(SidebarSettings.ITEMS, SidebarSettings.DEFAULT_ITEMS);
         defaults.put(SidebarSettings.ITEMS_ENABLED, true);
@@ -223,6 +226,9 @@ public final class ConfigurationCatalog {
         defaults.put(AiModelSettings.COMMENT_MODEL_ID, "");
         defaults.put(AnalyticsAiSettings.MODEL_ID, "");
         defaults.put(AnalyticsAiSettings.SECONDARY_PROMPT, "");
+        defaults.put(LoadedCommentAiSettings.MODEL_ID, "");
+        defaults.put(LoadedCommentAiSettings.SUMMARY_PROMPT, "");
+        defaults.put(LoadedCommentAiSettings.QUESTION_PROMPT, "");
         Map<String, Setting> definitions = new LinkedHashMap<>();
         for (String key : keys.keySet()) definitions.put(key, setting(key, keys.get(key), defaults.get(key)));
         for (Dependencies group : DEPENDENCIES.values()) {

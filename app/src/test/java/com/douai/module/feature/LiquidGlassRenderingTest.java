@@ -66,16 +66,23 @@ public final class LiquidGlassRenderingTest {
             assertEquals(375, f.copy.requests.size());
             f.now += 80;
             backdrop.refresh(view -> paused);
+            assertEquals(80,backdrop.nextPollMillis());
             f.copy.complete(375, PixelCopy.SUCCESS);
             Bitmap held = backdrop.frame();
-            for (int i = 0; i < 375; i++) {
-                f.now += 80;
+            int checks=0;
+            long end=f.now+30_000;
+            while(f.now<end){
+                assertEquals(240,backdrop.nextPollMillis());
+                f.now+=backdrop.nextPollMillis();
                 backdrop.prepareForDraw();
                 backdrop.refresh(view -> paused);
+                checks++;
             }
+            assertEquals(125,checks);
             assertEquals(376, f.copy.requests.size());
             assertSame(held, backdrop.frame());
             backdrop.refresh(view -> null);
+            assertEquals(80,backdrop.nextPollMillis());
             f.copy.complete(376, PixelCopy.SUCCESS);
             assertTrue(held.isRecycled());
             f.now += 80;
@@ -360,6 +367,10 @@ public final class LiquidGlassRenderingTest {
             Bitmap original = backdrop.frame();
             assertNotNull(original);
             assertTrue(backdrop.isDecorativeSample());
+            assertEquals(640,backdrop.nextPollMillis());
+            f.now=110;
+            backdrop.refresh();
+            assertEquals(560,backdrop.nextPollMillis());
             cover.setTranslationY(16);
 
             f.now = 900;
@@ -370,6 +381,7 @@ public final class LiquidGlassRenderingTest {
             ProfileBannerLayout nativeBanner=f.root.findViewById(0x7f0a938b);
             nativeBanner.bind(null);
             assertNull("A reused photo drawable cannot carry across an unbound profile", backdrop.frame());
+            assertEquals(80,backdrop.nextPollMillis());
             assertTrue(original.isRecycled());
         } finally {
             artwork.recycle();

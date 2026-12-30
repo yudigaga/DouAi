@@ -18,6 +18,51 @@ public class PlaybackExpansionRuntimeTest {
  }
  @After public void close()throws Exception{runtime.close();accounts.close();HostTargets.field(NativeFollowLists.class,"active").set(null,null);}
  void loop(){host.position=30000;runtime.action("loop_a");host.position=60000;runtime.action("loop_b");}
+ @Test public void countBudgetNeedsNoRecurringTickAndShutdownReleasesTimedWork() throws Exception {
+  var main=(android.os.Handler)HostTargets.field(PlaybackExpansionRuntime.class,"main").get(runtime);
+  var tick=(Runnable)HostTargets.field(PlaybackExpansionRuntime.class,"tick").get(runtime);
+  for(int i=0;i<20;i++){
+   accountId=String.valueOf(i+1);
+   runtime.enter("2",new Object(),host.owner);
+   runtime.budget.startCount(accountId,2);
+   org.robolectric.shadows.ShadowLooper.idleMainLooper();
+   assertFalse(main.hasCallbacks(tick));
+   assertTrue(runtime.budget.isActive());
+   assertFalse(runtime.completion("2",i));
+   assertEquals("剩余 1 条",runtime.budget.status(0));
+   runtime.suspend();
+   runtime.configurationReplaced();
+   assertFalse(runtime.budget.isActive());
+   assertFalse(main.hasCallbacks(tick));
+  }
+  runtime.enter("2",new Object(),host.owner);
+  runtime.budget.startTimer(accountId,15,android.os.SystemClock.elapsedRealtime());
+  org.robolectric.shadows.ShadowLooper.idleMainLooper();
+  assertTrue(main.hasCallbacks(tick));
+  runtime.close();
+  assertFalse(main.hasCallbacks(tick));
+ }
+ @Test public void stablePlaybackUsesOneFreshSnapshotPerProgressWithoutPollingPause(){
+  host.mode="auto";
+  for(int i=0;i<1000;i++){
+   host.position=10000+i;
+   runtime.progress();
+  }
+  assertEquals(1000,host.snapshots);
+  assertEquals(0,host.pauseReads);
+  assertEquals(0,host.seeks);
+  runtime.suspend();
+  assertEquals(1001,host.snapshots);
+ }
+ @Test public void replacingPlayerStillCancelsLoopWithoutQueryingItsPauseState(){
+  loop();
+  host.player=new Object();
+  int before=host.pauseReads;
+  runtime.progress();
+  assertFalse(runtime.loop.configured());
+  assertEquals(before,host.pauseReads);
+  assertEquals(0,host.seeks);
+ }
  @Test public void subtitleUsesExactCueBoundariesAndDoesNotAdvanceOrConsumeTheBudget(){
   runtime.budget.startCount("1",1);
   assertTrue(runtime.repeatSubtitle(host.owner,"1","2",12075,13555));
@@ -218,8 +263,9 @@ public class PlaybackExpansionRuntimeTest {
  static class Fake implements PlaybackExpansionRuntime.Host {
   Activity owner=Robolectric.buildActivity(Activity.class).setup().get();Object player=new Object();long position=10000,target;int seeks,pauseCalls;boolean paused,ended;boolean foreground=true,pauseStateKnown=true;String mode="off",aid="2",bookmarkAid;
   boolean missingPosition;
-  public PlaybackPositionAccess.Snapshot snapshot(){return foreground&&!missingPosition?new PlaybackPositionAccess.Snapshot(aid,position,60000,player):null;}
-  public Activity owner(){return foreground?owner:null;}public String mode(){return mode;}public boolean paused(PlaybackPositionAccess.Snapshot s){return paused||ended;}
+  int snapshots,pauseReads;
+  public PlaybackPositionAccess.Snapshot snapshot(){snapshots++;return foreground&&!missingPosition?new PlaybackPositionAccess.Snapshot(aid,position,60000,player):null;}
+  public Activity owner(){return foreground?owner:null;}public String mode(){return mode;}public boolean paused(PlaybackPositionAccess.Snapshot s){pauseReads++;return paused||ended;}
   public boolean explicitlyPaused(PlaybackPositionAccess.Snapshot s){return paused||!pauseStateKnown;}
   public boolean pendingBookmark(Activity owner,String account,String aid){return this.owner==owner&&"1".equals(account)&&aid.equals(bookmarkAid);}
   public boolean seek(PlaybackPositionAccess.Snapshot s,long ms){seeks++;target=ms;return true;}

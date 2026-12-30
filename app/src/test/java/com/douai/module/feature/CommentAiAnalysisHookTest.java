@@ -141,6 +141,9 @@ public final class CommentAiAnalysisHookTest {
 
     @Test public void hostGuardUsesTheOriginalVerifiedProfileInsteadOfASpoofableDisplayVersion() {
         assertTrue(CommentAiAnalysisHook.supportsHost("com.ss.android.ugc.aweme", HostAdaptation.PROFILE_410));
+        assertTrue(CommentAiAnalysisHook.supportsHost("com.ss.android.ugc.aweme", HostAdaptation.PROFILE_417));
+        assertFalse(CommentAiAnalysisHook.supportsHost("com.ss.android.ugc.aweme", HostAdaptation.PROFILE_413));
+        assertFalse(CommentAiAnalysisHook.supportsHost("com.example.app", HostAdaptation.PROFILE_417));
         assertEquals(41009900L, HostAdaptation.PROFILE_410.updateVersionCode);
         assertFalse(CommentAiAnalysisHook.supportsHost("com.ss.android.ugc.aweme", HostAdaptation.PROFILE_408));
         assertFalse(CommentAiAnalysisHook.supportsHost("com.ss.android.ugc.aweme", HostAdaptation.PROFILE_406));

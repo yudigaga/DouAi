@@ -20,7 +20,7 @@ public final class ManualAiConfigurationTest {
     }
 
     @Test public void searchAndTakeoverChangesOnlyInvalidateManualAiConsumers() {
-        for (String key : new String[]{"comment_ai_takeover", "manual_ai_douyin_search", "comment_ai_takeover_model_id"}) {
+        for (String key : new String[]{"comment_ai_takeover", "manual_ai_douyin_search", "comment_ai_takeover_model_id", CommentAiSettings.PROMPT}) {
             ConfigurationCatalog.Setting setting = ConfigurationCatalog.settings().get(key);
             assertNotNull(key, setting);
             Set<String> consumers = setting.consumers.stream().map(Enum::name).collect(Collectors.toSet());

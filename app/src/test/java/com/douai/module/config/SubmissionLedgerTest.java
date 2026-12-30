@@ -36,6 +36,23 @@ public final class SubmissionLedgerTest {
         assertTrue(recreated.reserve(second, "account-2", 20));
     }
 
+    @Test public void replyChannelSurvivesCompletionAndHumanConfirmationWithoutHistory() throws Exception {
+        String scope = SubmissionLedger.accountScope("1");
+        assertEquals(SubmissionLedger.ReserveResult.INVALID, ledger.reserve(first, "invalid", 10, scope, 3));
+        assertEquals(SubmissionLedger.ReserveResult.RESERVED, ledger.reserve(first, "private", 10, scope, 0));
+        assertEquals(SubmissionLedger.ReserveResult.RESERVED, ledger.reserve(second, "group", 20, scope, 1));
+        assertTrue(ledger.complete(first, "private", "sent", 30));
+        assertTrue(ledger.complete(second, "group", "unknown", 40));
+        previousProcess(second);
+        SubmissionLedger.Snapshot before = ledger.inspect(scope, Collections.emptySet(), 300_000);
+        assertEquals(1, before.entries.get(0).conversationType);
+        assertEquals(0, before.entries.get(1).conversationType);
+        assertTrue(ledger.reconcile(before.entries.get(0), scope, true, 300_001));
+        SubmissionLedger.Entry confirmed = ledger.inspect(scope, Collections.emptySet(), 300_002).entries.get(0);
+        assertEquals("sent", confirmed.status);
+        assertEquals(1, confirmed.conversationType);
+    }
+
     @Test public void checkingAndCompletingOneReservationNeverCopiesTheWholeLedger() {
         assertTrue(ledger.reserve(first, "one", 10));
         java.util.concurrent.atomic.AtomicInteger snapshots = new java.util.concurrent.atomic.AtomicInteger();
@@ -49,6 +66,18 @@ public final class SubmissionLedgerTest {
         for (int i = 0; i < 100; i++) assertTrue(observed.isReserved(first, "one"));
         assertTrue(observed.complete(first, "one", "sent", 20));
         assertEquals(0, snapshots.get());
+    }
+
+    @Test public void malformedConversationTypeCannotChooseAChannelOrReleaseTheReservation() throws Exception {
+        String scope = SubmissionLedger.accountScope("1");
+        ledger.reserve(first, "one", 10, scope, 0);
+        JSONObject record = new JSONObject(preferences.getString("send." + first, ""));
+        for (Object type : new Object[]{0.5, "1", 4294967297L}) {
+            preferences.edit().putString("send." + first, record.put("conversationType", type).toString()).commit();
+            SubmissionLedger.Entry entry = ledger.inspect(scope, Collections.emptySet(), 300_000L).entries.get(0);
+            assertEquals(-1, entry.conversationType);
+            assertTrue(ledger.contains(first));
+        }
     }
 
     @Test public void malformedSingleRecordKeepsOtherReservationsUsable() {
@@ -109,6 +138,19 @@ public final class SubmissionLedgerTest {
         assertTrue(ledger.contains(first));
         assertFalse(ledger.reserve(second, "two", 30));
         assertFalse(new SubmissionLedger(preferences, 2).reserve(first, "again", 40));
+    }
+
+    @Test public void failedManualConfirmationDoesNotExposeTheUncommittedResultAsSent() throws Exception {
+        String scope = SubmissionLedger.accountScope("1");
+        ledger.reserve(first, "one", 10, scope, 1);
+        previousProcess(first);
+        SubmissionLedger failing = new SubmissionLedger(preferences, 2, editor -> { editor.apply(); return false; });
+        var entry = failing.inspect(scope, Collections.emptySet(), 300_000).entries.get(0);
+        assertFalse(failing.reconcile(entry, scope, true, 300_000));
+        var current = ledger.inspect(scope, Collections.emptySet(), 300_001);
+        assertTrue(current.storageFailed);
+        assertTrue(current.entries.isEmpty());
+        assertTrue(ledger.contains(first));
     }
 
     @Test public void malformedIdsOrOutcomesAreRejectedAndRawIdentityIsNotStored() {

@@ -8,13 +8,16 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Pattern;
+import java.util.Objects;
 
 /** Ephemeral snapshot of the current panel. Only previously displayed replies survive a fold. */
 final class LoadedCommentIndex {
     static final int LIMIT=500, TEXT_LIMIT=1024, SCAN_LIMIT=1200;
-    private static final Pattern ID=Pattern.compile("[1-9][0-9]{0,79}");
-    static boolean id(String value) { return value!=null && ID.matcher(value).matches(); }
+    static boolean id(String value) {
+        if(value==null || value.isEmpty() || value.length()>80 || value.charAt(0)=='0')return false;
+        for(int i=0;i<value.length();i++)if(value.charAt(i)<'0' || value.charAt(i)>'9')return false;
+        return true;
+    }
     static Long timestamp(Object value){return value instanceof Number&&((Number)value).longValue()>0?((Number)value).longValue():null;}
     static final class Row {
         final String id,root,text,asr,direct,author,translation;
@@ -25,6 +28,7 @@ final class LoadedCommentIndex {
         final Long likes,created;
         final long[] times;
         private final byte[] clippedBodyDigest;
+        private String searchText,searchAsr,searchTranslation;
         Row(String id,String root,String text,String asr,int position) {
             this(id,root,text,asr,position,0,"",null,null,null,null);
         }
@@ -63,32 +67,60 @@ final class LoadedCommentIndex {
         boolean sameBody(Row other) {
             return text.equals(other.text) && Arrays.equals(clippedBodyDigest, other.clippedBodyDigest);
         }
+        private boolean sameRow(Row other) {
+            return position==other.position && media==other.media && sameBody(other)
+                    && asr.equals(other.asr) && translation.equals(other.translation)
+                    && Objects.equals(root,other.root) && Objects.equals(direct,other.direct)
+                    && author.equals(other.author) && Objects.equals(authorUid,other.authorUid)
+                    && Objects.equals(authorPublished,other.authorPublished) && Objects.equals(authorDigged,other.authorDigged)
+                    && Objects.equals(likes,other.likes) && Objects.equals(created,other.created) && Arrays.equals(times,other.times);
+        }
+        private String textKey() {
+            if(searchText==null)searchText=text.toLowerCase(Locale.ROOT);
+            return searchText;
+        }
+        private String asrKey() {
+            if(searchAsr==null)searchAsr=asr.toLowerCase(Locale.ROOT);
+            return searchAsr;
+        }
+        private String translationKey() {
+            if(searchTranslation==null)searchTranslation=translation.toLowerCase(Locale.ROOT);
+            return searchTranslation;
+        }
+        private boolean contains(String key) {
+            return textKey().contains(key) || asrKey().contains(key) || translationKey().contains(key);
+        }
         boolean translationHit(String query) {
             if (translation.isEmpty()) return false;
             if (query.isEmpty()) return text.isEmpty() && asr.isEmpty();
             String key = query.toLowerCase(Locale.ROOT);
-            return !text.toLowerCase(Locale.ROOT).contains(key) && !asr.toLowerCase(Locale.ROOT).contains(key)
-                    && translation.toLowerCase(Locale.ROOT).contains(key);
+            return !textKey().contains(key) && !asrKey().contains(key) && translationKey().contains(key);
         }
         String match(String query) {
             String q=query.toLowerCase(Locale.ROOT);
-            for(String s:new String[]{text,asr,translation}) {
-                int at=s.toLowerCase(Locale.ROOT).indexOf(q);
-                if(at>=0 && !s.isEmpty()) {
-                    int from=Math.max(0,Math.min(s.length(),at)-24), end=Math.min(s.length(),from+110);
-                    return (from>0?"…":"")+s.substring(from,end)+(end<s.length()?"…":"");
-                }
-            }
+            int at;
+            if(!text.isEmpty() && (at=textKey().indexOf(q))>=0)return excerpt(text,at);
+            if(!asr.isEmpty() && (at=asrKey().indexOf(q))>=0)return excerpt(asr,at);
+            if(!translation.isEmpty() && (at=translationKey().indexOf(q))>=0)return excerpt(translation,at);
             return "";
         }
+        private static String excerpt(String s,int at) {
+            if(s.length()<=110 && at<=24)return s;
+            int from=Math.max(0,Math.min(s.length(),at)-24), end=Math.min(s.length(),from+110);
+            return (from>0?"…":"")+s.substring(from,end)+(end<s.length()?"…":"");
+        }
     }
-    private final LinkedHashMap<String,Row> rows=new LinkedHashMap<>();
+    private LinkedHashMap<String,Row> rows=new LinkedHashMap<>();
     private long generation;
     private boolean active,limited;
     long open(String account,String work) { close(); active=id(account)&&id(work); return generation; }
     void close() { generation++;active=false;rows.clear();limited=false; }
     void refresh(long token) { if(active && token==generation) {rows.clear();limited=false;} }
     long token() {return generation;}
+    boolean stillVisible(Row original) {
+        Row current=rows.get(original.id);
+        return current!=null && current.position>=0 && current.root.equals(original.root) && current.sameBody(original);
+    }
     void update(long token,List<Row> visible,boolean incomplete) {
         if(!active || generation!=token)return;
         LinkedHashMap<String,Row> next=new LinkedHashMap<>();
@@ -97,23 +129,27 @@ final class LoadedCommentIndex {
             if(!id(row.id))continue;
             if(next.containsKey(row.id))continue;
             if(next.size()>=LIMIT){limited=true;break;}
-            next.put(row.id,row);
+            Row old=rows.get(row.id);
+            next.put(row.id,old!=null && old.sameRow(row)?old:row);
         }
         for(Row old:rows.values()) {
             if(old.root.isEmpty() || !next.containsKey(old.root) || next.containsKey(old.id))continue;
             if(next.size()>=LIMIT){limited=true;break;}
-            next.put(old.id,old.folded());
+            next.put(old.id,old.position<0?old:old.folded());
         }
-        rows.clear(); rows.putAll(next);
+        rows=next;
     }
     List<Row> find(String query) {
-        List<Row> result=new ArrayList<>();
-        for(Row row:rows.values()) if(query.isEmpty() || !row.match(query).isEmpty())result.add(row);
-        return result;
+        return find(query,0,false,false,0);
     }
     List<Row> find(String query,int media,boolean author,boolean digged,int sort){
-        List<Row> result=find(query);
-        result.removeIf(r->media!=0&&(r.media&media)==0 || author&&!Boolean.TRUE.equals(r.authorPublished) || digged&&!Boolean.TRUE.equals(r.authorDigged));
+        String key=query.toLowerCase(Locale.ROOT);
+        List<Row> result=new ArrayList<>();
+        for(Row row:rows.values()){
+            if(media!=0&&(row.media&media)==0 || author&&!Boolean.TRUE.equals(row.authorPublished)
+                    || digged&&!Boolean.TRUE.equals(row.authorDigged))continue;
+            if(key.isEmpty() || row.contains(key))result.add(row);
+        }
         if(sort!=0)result.sort((a,b)->{
             Long x=sort==1?a.likes:a.created,y=sort==1?b.likes:b.created;
             if(x==null)return y==null?0:1;

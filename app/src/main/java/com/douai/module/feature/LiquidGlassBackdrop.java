@@ -36,6 +36,8 @@ import java.util.function.LongSupplier;
 public final class LiquidGlassBackdrop implements AutoCloseable {
     private static final Map<View, Object> IN_FLIGHT = new WeakHashMap<>();
     private static final long FRAME_INTERVAL_MS = 67;
+    static final long POLL_MS = 80;
+    private static final long PAUSED_POLL_MS = 240;
     private static final long IMAGE_INTERVAL_MS = 600;
     private static final long MEDIA_RETENTION_MS = 350;
     private final View windowRoot;
@@ -47,6 +49,9 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     private final ArrayList<Runnable> observers = new ArrayList<>();
     private final Map<View,String> lastDraw = new WeakHashMap<>();
     private final float[] transformValues = new float[9];
+    private final Matrix textureTransform = new Matrix();
+    private final int[] sourceLocation = new int[2], rootLocation = new int[2];
+    private final Point globalOffset = new Point();
     private final View.OnAttachStateChangeListener sourceAttachment = new View.OnAttachStateChangeListener() {
         @Override public void onViewAttachedToWindow(View view) { }
         @Override public void onViewDetachedFromWindow(View view) { if (source == view) setSource(null); }
@@ -128,11 +133,12 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         return source==view;
     }
 
-    void setProfilePhoto(View photo) {
-        if(profilePhoto==photo)return;
+    boolean setProfilePhoto(View photo) {
+        if(profilePhoto==photo)return false;
         profilePhoto=photo;
         lastAttempt=Long.MIN_VALUE;
         preparedForDraw=false;
+        return true;
     }
 
     private void invalidateSurface(SurfaceHolder holder) {
@@ -148,6 +154,18 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
         // A seek can start and finish while PixelCopy still owns the pre-seek frame.
         displayedPause = null;
         if (pausedCopyPending) generation++;
+    }
+
+    Object pausedSample() { return displayedPause; }
+
+    long nextPollMillis() {
+        if (displayedPause != null) return PAUSED_POLL_MS;
+        if (isDecorativeSample() && lastAttempt != Long.MIN_VALUE) {
+            // Skip the intervening polls without increasing the rate of image allocations.
+            long remaining = IMAGE_INTERVAL_MS - (clock.getAsLong() - lastAttempt);
+            return Math.max(1L, (remaining + POLL_MS - 1) / POLL_MS) * POLL_MS;
+        }
+        return POLL_MS;
     }
 
     public void refresh() {
@@ -335,10 +353,9 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     }
 
     void anchorOffset(View anchor, int[] out) {
-        int[] root = new int[2];
         anchor.getLocationOnScreen(out);
-        windowRoot.getLocationOnScreen(root);
-        out[0] -= root[0]; out[1] -= root[1];
+        windowRoot.getLocationOnScreen(rootLocation);
+        out[0] -= rootLocation[0]; out[1] -= rootLocation[1];
     }
 
     void addObserver(Runnable observer) { if (!closed) observers.add(observer); }
@@ -403,7 +420,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
             }else if(view instanceof TextureView){
                 TextureView texture = (TextureView) view;
                 canCopy=texture.isAvailable();
-                if (canCopy && !texture.getTransform(new Matrix()).isIdentity()) {
+                if (canCopy && !texture.getTransform(textureTransform).isIdentity()) {
                     report("compat_texture_transform"); return null;
                 }
             }else if(decorative){
@@ -424,22 +441,20 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
                 buffer.set((gradient==null?image:gradient).getBounds());
             }
             if(!canCopy && work==null)return null;
-            int[] location = new int[2], root = new int[2];
-            view.getLocationOnScreen(location); windowRoot.getLocationOnScreen(root);
+            view.getLocationOnScreen(sourceLocation); windowRoot.getLocationOnScreen(rootLocation);
             Rect visible = new Rect();
             Rect bounds=new Rect();
             if(!decorative){
-                Point globalOffset=new Point();
                 if(!view.getGlobalVisibleRect(visible,globalOffset) || visible.isEmpty())return null;
                 if(scale>0){
-                    int x=location[0]-root[0],y=location[1]-root[1];
+                    int x=sourceLocation[0]-rootLocation[0],y=sourceLocation[1]-rootLocation[1];
                     visible.offset(x-globalOffset.x,y-globalOffset.y);
                     bounds.set(x,y,x+Math.round(scale*view.getWidth()),y+Math.round(scale*view.getHeight()));
                     if(!visible.intersect(bounds))return null;
                 }else visible.setEmpty();
             }
             return new Snapshot(view,profile,work,outerSurface,captureSurface,canCopy,view.getWindowToken(),windowRoot.getWindowToken(),bounds,visible,buffer,
-                    root[0], root[1], view.getWidth(), view.getHeight());
+                    rootLocation[0], rootLocation[1], view.getWidth(), view.getHeight());
         } catch (RuntimeException | LinkageError unavailable) { report("compat_source_unavailable"); return null; }
     }
 

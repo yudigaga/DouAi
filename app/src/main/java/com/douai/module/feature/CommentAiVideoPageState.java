@@ -37,5 +37,6 @@ final class CommentAiVideoPageState implements AutoCloseable {
     }
     synchronized void failed(Next request) { if (active == request) active = null; }
     synchronized boolean hasMore() { return !closed && more; }
+    synchronized boolean needsPaging(boolean buffered) { return !closed && (buffered || more); }
     @Override public synchronized void close() { closed = true; more = false; active = null; }
 }

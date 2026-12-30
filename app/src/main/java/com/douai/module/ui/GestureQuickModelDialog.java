@@ -7,6 +7,7 @@ import android.widget.Toast;
 import com.douai.module.config.AiModelConfig;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.AnalyticsAiSettings;
+import com.douai.module.config.LoadedCommentAiSettings;
 import com.douai.module.config.SettingsStore;
 import com.douai.module.ui.miuix.MiuixDialogBuilder;
 
@@ -21,7 +22,8 @@ public final class GestureQuickModelDialog {
         GLOBAL("全局默认", null),
         REPLY("自动回复（私聊、群聊、评论回复、弹幕回复）", AiModelSettings.REPLY_MODEL_ID),
         COMMENT("自动评论", AiModelSettings.COMMENT_MODEL_ID),
-        ANALYSIS("本地数据分析", AnalyticsAiSettings.MODEL_ID);
+        ANALYSIS("本地数据分析", AnalyticsAiSettings.MODEL_ID),
+        LOADED_COMMENTS("评论总结与提问", LoadedCommentAiSettings.MODEL_ID);
 
         final String label;
         final String key;

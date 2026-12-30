@@ -2,21 +2,26 @@ package com.douai.module.feature;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import com.douai.module.config.SubmissionLedger;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.WeakHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /** Durable, account-scoped claims for incoming comment IDs. Never evicts uncertain sends. */
-final class CommentReplyLedger {
+public final class CommentReplyLedger {
     private static final String FILE = "douai_comment_reply_ledger";
     private static final String PREFIX = "incoming.";
     private static final String PUBLISHED = "published.";
@@ -29,6 +34,8 @@ final class CommentReplyLedger {
     static final int INBOX_MODEL_VERSION = 4;
     static final long RETRY_DELAY_MILLIS = 60_000L;
     private static final Object LOCK = new Object();
+    private static final String SESSION = UUID.randomUUID().toString();
+    private static final Set<SharedPreferences> FAILED_RECONCILIATIONS = Collections.newSetFromMap(new WeakHashMap<>());
     private static long writeRevision;
     private final SharedPreferences preferences;
     private final Clock clock;
@@ -42,15 +49,27 @@ final class CommentReplyLedger {
     }
 
     CommentReplyLedger(Context context, boolean danmaku) {
-        this(context.getSharedPreferences(danmaku ? "douai_danmaku_reply_ledger" : FILE, Context.MODE_PRIVATE), Clock.systemUTC(),
-                SharedPreferences.Editor::commit);
+        this(preferences(context, danmaku), Clock.systemUTC(), SharedPreferences.Editor::commit);
+    }
+
+    private static SharedPreferences preferences(Context context, boolean danmaku) {
+        return context.getSharedPreferences(danmaku ? "douai_danmaku_reply_ledger" : FILE, Context.MODE_PRIVATE);
+    }
+
+    /** A status reader must never run startup recovery against a live pending claim. */
+    public static CommentReplyLedger forRecovery(Context context, boolean danmaku) {
+        return new CommentReplyLedger(preferences(context, danmaku), Clock.systemUTC(), SharedPreferences.Editor::commit, false);
     }
 
     CommentReplyLedger(SharedPreferences preferences, Clock clock, Committer committer) {
+        this(preferences, clock, committer, true);
+    }
+
+    private CommentReplyLedger(SharedPreferences preferences, Clock clock, Committer committer, boolean startup) {
         this.preferences = preferences;
         this.clock = clock;
         this.committer = committer;
-        recoverPending();
+        if (startup) recoverPending();
     }
 
     boolean initialized(long account) {
@@ -143,7 +162,7 @@ final class CommentReplyLedger {
         if (account <= 0 || !validId(incomingId) || !validId(rootId)) return false;
         if (attempt == null || !attempt.matches("[A-Za-z0-9_-]{0,100}")) return false;
         synchronized (LOCK) {
-            if (persistenceFailed) return false;
+            if (failed()) return false;
             Map<String, ?> all = preferences.getAll();
             String key = key(account, incomingId);
             Record previous = record(all.get(key));
@@ -375,7 +394,89 @@ final class CommentReplyLedger {
                 else if (retryable(stored.status) && stored.attempts < MAX_ATTEMPTS || "deferred".equals(stored.status)) retryable++;
                 else confirmed++;
             }
-            return new Health(total, submitted, unknown, corrupt, confirmed, pending, retryable, persistenceFailed);
+            return new Health(total, submitted, unknown, corrupt, confirmed, pending, retryable, failed());
+        }
+    }
+
+    public static final class Submission {
+        public final String incomingId, attempt, status;
+        public final long timestamp;
+        public final boolean recoverable;
+        private final SharedPreferences owner;
+        private final long account;
+        private final String encoded;
+
+        private Submission(SharedPreferences owner, long account, String incomingId, String encoded, Record value, long now) {
+            this.owner = owner;
+            this.account = account;
+            this.incomingId = incomingId;
+            this.encoded = encoded;
+            attempt = value.attempt;
+            status = value.status;
+            timestamp = value.timestamp;
+            recoverable = canReconcile(value, now);
+        }
+    }
+
+    public record Snapshot(List<Submission> entries, int total, int capacity, int corrupt, boolean storageFailed) {}
+
+    public Snapshot inspect(long account) {
+        if (account <= 0) throw new IllegalArgumentException("Missing account");
+        List<Submission> records = new ArrayList<>();
+        String prefix = PREFIX + account + ".";
+        synchronized (LOCK) {
+            int total = 0, corrupt = 0;
+            long now = clock.millis();
+            if (failed()) return new Snapshot(List.of(), 0, MAX_ENTRIES, 0, true);
+            try {
+                for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
+                    if (!entry.getKey().startsWith(PREFIX)) continue;
+                    total++;
+                    if (!entry.getKey().startsWith(prefix)) continue;
+                    String incoming = entry.getKey().substring(prefix.length());
+                    Record value = record(entry.getValue());
+                    if (value == null || !validId(incoming) || "corrupt".equals(diagnosticStatus(value))) {
+                        corrupt++;
+                        continue;
+                    }
+                    if (!"submitted".equals(value.status) && !"unknown".equals(value.status) && !"sent".equals(value.status)) continue;
+                    records.add(new Submission(preferences, account, incoming, (String)entry.getValue(), value, now));
+                }
+            } catch (RuntimeException unavailable) {
+                return new Snapshot(List.of(), total, MAX_ENTRIES, corrupt, true);
+            }
+            return new Snapshot(Collections.unmodifiableList(records), total, MAX_ENTRIES, corrupt, false);
+        }
+    }
+
+    private static boolean canReconcile(Record value, long now) {
+        return value != null && ("submitted".equals(value.status) || "unknown".equals(value.status))
+                && !value.rootId.isEmpty() && !SESSION.equals(value.session)
+                && now >= value.timestamp && now - value.timestamp >= SubmissionLedger.RECOVERY_DELAY_MILLIS;
+    }
+
+    /** A local success consumes the thread quota but cannot invent a native published ID. */
+    public boolean reconcile(Submission expected, long account, boolean sent, BooleanSupplier current) {
+        if (expected == null || !expected.recoverable || expected.owner != preferences || expected.account != account) return false;
+        synchronized (LOCK) {
+            if (failed()) return false;
+            String key = key(account, expected.incomingId);
+            try {
+                Object raw = preferences.getAll().get(key);
+                if (!expected.encoded.equals(raw)) return false;
+                Record value = record(raw);
+                long now = clock.millis();
+                if (!canReconcile(value, now) || !current.getAsBoolean()) return false;
+                SharedPreferences.Editor editor = preferences.edit();
+                if (sent) editor.putString(key, encode(new Record(value.rootId, "sent", value.attempts, now, value.attempt)));
+                else editor.remove(key);
+                if (commit(editor)) return true;
+                // A failed removal can still be visible in memory to the live scanner.
+                FAILED_RECONCILIATIONS.add(preferences);
+                return false;
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
         }
     }
 
@@ -402,8 +503,10 @@ final class CommentReplyLedger {
 
     private static String encode(Record record) {
         try {
-            return new JSONObject().put("root", record.rootId).put("status", record.status)
-                    .put("attempts", record.attempts).put("at", record.timestamp).put("attempt", record.attempt).toString();
+            JSONObject json = new JSONObject().put("root", record.rootId).put("status", record.status)
+                    .put("attempts", record.attempts).put("at", record.timestamp).put("attempt", record.attempt);
+            if ("submitted".equals(record.status) || "unknown".equals(record.status)) json.put("session", SESSION);
+            return json.toString();
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
     }
 
@@ -424,8 +527,12 @@ final class CommentReplyLedger {
         }
     }
 
+    private boolean failed() {
+        return persistenceFailed || FAILED_RECONCILIATIONS.contains(preferences);
+    }
+
     private boolean commit(SharedPreferences.Editor editor) {
-        if (persistenceFailed) return false;
+        if (failed()) return false;
         // SharedPreferences can update its in-memory map even when disk persistence fails.
         writeRevision++;
         try {
@@ -456,12 +563,14 @@ final class CommentReplyLedger {
                 int attempts = json.getInt("attempts");
                 long at = json.getLong("at");
                 String attempt = json.optString("attempt", "");
+                String session = json.has("session") ? json.optString("session", "") : null;
                 if ((validId(root) || (root.isEmpty() && "ignored".equals(status))) && attempts > 0 && at >= 0
+                        && (session == null || json.opt("session") instanceof String && session.matches("[A-Za-z0-9_-]{1,100}"))
                         && attempt.matches("[A-Za-z0-9_-]{0,100}")
                         && ("pending".equals(status) || "submitted".equals(status) || "sent".equals(status)
                         || "unknown".equals(status) || "cancelled".equals(status) || "ignored".equals(status)
                         || retryable(status))) {
-                    return new Record(root, status, attempts, at, attempt);
+                    return new Record(root, status, attempts, at, attempt, session);
                 }
             } catch (JSONException ignored) { }
         }
@@ -474,17 +583,23 @@ final class CommentReplyLedger {
         final int attempts;
         final long timestamp;
         final String attempt;
+        final String session;
 
         Record(String rootId, String status, int attempts, long timestamp) {
             this(rootId, status, attempts, timestamp, "");
         }
 
         Record(String rootId, String status, int attempts, long timestamp, String attempt) {
+            this(rootId, status, attempts, timestamp, attempt, null);
+        }
+
+        Record(String rootId, String status, int attempts, long timestamp, String attempt, String session) {
             this.rootId = rootId;
             this.status = status;
             this.attempts = attempts;
             this.timestamp = timestamp;
             this.attempt = attempt;
+            this.session = session;
         }
     }
 }

@@ -32,11 +32,11 @@ public final class StartupHostCache {
     }
 
     static boolean matchesRules(HostScanReport cached, HostRuleSet rules) {
-        if (cached == null || cached.getRuleResults().size() != rules.getRules().size()) return false;
+        if (cached == null || cached.getResults().size() != rules.getRules().size()) return false;
         Set<String> expected = new HashSet<>();
         for (HostRule rule : rules.getRules()) expected.add(rule.getId());
-        for (RuleScanResult result : cached.getRuleResults()) {
-            if (!expected.remove(result.getRuleId())) return false;
+        for (String id : cached.getResults().keySet()) {
+            if (!expected.remove(id)) return false;
         }
         return expected.isEmpty();
     }

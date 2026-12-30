@@ -40,6 +40,7 @@ import com.douai.module.scan.HostAdaptation;
 import com.douai.module.config.LiquidGlassSettings;
 import com.douai.module.config.HomeUiCustomizationSettings;
 import com.douai.module.config.CommentAiSettings;
+import com.douai.module.config.LoadedCommentAiSettings;
 import com.douai.module.config.SidebarSettings;
 import com.douai.module.config.PlaybackSpeedPresets;
 import com.douai.module.config.ThirdPartyDownloadSettings;
@@ -122,6 +123,7 @@ public final class ModuleSettingsScreen {
             new SearchEntry("home-icons", "首页图标", "界面相关 > 首页图标", "WebP 静态 图标 替换 导入 恢复 点赞 收藏 评论 分享 上导航 下导航", SearchDestination.GESTURES, "settings.option.首页图标"),
             new SearchEntry("navigation-labels", "隐藏导航文字", "界面相关 > 隐藏导航文字", "上导航 下导航 文字 图标 胶囊", SearchDestination.GESTURES, "settings.toggle.隐藏导航文字"),
             new SearchEntry("ai", "AI 模型与接口", "扩展功能 > AI 模型设置", "模型 API Key 密钥 提示词 OpenAI Claude Gemini DeepSeek 流式 推理", SearchDestination.AI),
+            new SearchEntry("manual-ai-search", "允许 AI 使用抖音搜索", "扩展功能 > AI 模型设置", "AI 搜索 抖音搜索 联网 工具调用", SearchDestination.AI),
             new SearchEntry("speech", "文本转语音与 MiniMax", "扩展功能 > 文本转语音设置", "TTS MiniMax 语音 音色 合成 语速 音量 音调 发音字典", SearchDestination.SPEECH),
             new SearchEntry("download-mode", "下载方式", "下载相关 > 下载方式", "下载 官方 第三方 解析 API", SearchDestination.DOWNLOAD, "settings.option.下载方式"),
             new SearchEntry("download-directory", "保存位置", "下载相关 > 保存位置", "下载 保存目录 保存路径 文件夹 SAF", SearchDestination.DOWNLOAD, "settings.option.保存位置"),
@@ -158,7 +160,12 @@ public final class ModuleSettingsScreen {
             new SearchEntry("message-voice-file", "私聊语音文件", "消息管理 > 私聊语音文件", "私信 替换语音 音频 文件路径 选择文件", SearchDestination.MESSAGE, "settings.option.私聊语音文件"),
             new SearchEntry("comment-speech", "评论转语音", "评论相关 > 评论转语音", "语音 TTS # 单击发送 评论", SearchDestination.COMMENT, "settings.option.评论转语音"),
             new SearchEntry("hash-long-press-voice", "#长按发送转语音（全局）", "评论相关 > #长按发送转语音（全局）", "语音 TTS #长按 长按发送 全局 私信 群聊 评论", SearchDestination.COMMENT, "settings.toggle.#长按发送转语音（全局）"),
-            new SearchEntry("comment-ai", "评论 AI 解析与抖音搜索", "扩展功能 > AI 模型设置", "AI 解析 接管 评论 分析 搜索 抖音 联网 工具调用", SearchDestination.AI),
+            new SearchEntry("comment-ai", "接管评论 AI 解析", "评论相关 > 作品 AI 解析", "AI 解析 接管 评论区 AI 解析 作品分析", SearchDestination.COMMENT, "settings.toggle.接管评论 AI 解析"),
+            new SearchEntry("comment-ai-model", "评论解析模型", "评论相关 > 作品 AI 解析", "作品解析模型 评论 AI 模型", SearchDestination.COMMENT, "settings.option.评论解析模型"),
+            new SearchEntry("comment-ai-prompt", "作品解析提示词", "评论相关 > 作品 AI 解析", "评论解析提示词", SearchDestination.COMMENT, "settings.option.作品解析提示词"),
+            new SearchEntry("loaded-comment-model", "评论总结与提问模型", "评论相关 > 评论总结与提问", "评论 AI 模型 总结已加载评论 问这些评论 精准 AI 提问", SearchDestination.COMMENT, "settings.option.评论总结与提问模型"),
+            new SearchEntry("loaded-comment-summary-prompt", "评论总结提示词", "评论相关 > 评论总结与提问", "总结已加载评论", SearchDestination.COMMENT, "settings.option.评论总结提示词"),
+            new SearchEntry("loaded-comment-question-prompt", "评论提问提示词", "评论相关 > 评论总结与提问", "问这些评论 精准 AI 提问", SearchDestination.COMMENT, "settings.option.评论提问提示词"),
             new SearchEntry("sidebar", "首页右滑侧边栏与模块快捷入口", "界面相关 > 首页右滑打开侧边栏", "侧边栏 右滑 商城 常用功能 评论历史 回复历史 快捷入口", SearchDestination.GESTURES, "settings.toggle.首页右滑打开侧边栏")
     };
 
@@ -461,6 +468,13 @@ public final class ModuleSettingsScreen {
             case "author-speed":
                 feature = "author_speed";
                 if (!AuthorSpeedRules.supports(profile)) hint = "当前版本未适配“" + entry.title + "”。";
+                break;
+            case "comment-ai":
+            case "comment-ai-model":
+            case "comment-ai-prompt":
+                feature = "comment_ai";
+                if (!CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile))
+                    hint = "当前版本未适配作品 AI 解析接管。";
                 break;
             case "comment-transcript":
             case "comment-search":
@@ -821,6 +835,7 @@ public final class ModuleSettingsScreen {
                         value -> repository.putBoolean("colored_comment", value),
                         () -> addChoiceOption("彩色评论类型", "colored_comment_type", new String[]{"类型 0", "类型 33"},
                                 new String[]{"0", "33"}, "0"));
+                addCommentAiSettings();
                 break;
             case STREAK:
                 addDependentSwitch("自动续火花", "",
@@ -1648,6 +1663,24 @@ public final class ModuleSettingsScreen {
         row.setContentDescription(title + "（未适配）");
     }
 
+    private void addCommentAiSettings() {
+        HostAdaptation.Profile profile = HostAdaptation.currentProfile();
+        boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile);
+        String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0、41.7.0");
+        AiModelSettings models = aiSettings();
+        addSectionLabel("作品 AI 解析 · " + commentSummary);
+        addSwitch("接管评论 AI 解析", "", repository.getBoolean(CommentAiSettings.TAKEOVER, false),
+                commentSupported, value -> {
+                    if (commentSupported) repository.putBoolean(CommentAiSettings.TAKEOVER, value);
+                });
+        addCommentModel("评论解析模型", CommentAiSettings.MODEL_ID, models, commentSupported);
+        addAiTaskPrompt("作品解析提示词", CommentAiSettings.PROMPT, commentSupported);
+        addSectionLabel("评论总结与提问");
+        addCommentModel("评论总结与提问模型", LoadedCommentAiSettings.MODEL_ID, models, true);
+        addAiTaskPrompt("评论总结提示词", LoadedCommentAiSettings.SUMMARY_PROMPT, true);
+        addAiTaskPrompt("评论提问提示词", LoadedCommentAiSettings.QUESTION_PROMPT, true);
+    }
+
     private void showAiModelSettings() {
         LinearLayout previous = content;
         LinearLayout panel = new LinearLayout(context);
@@ -1657,36 +1690,6 @@ public final class ModuleSettingsScreen {
         addOption("添加模型配置", "", null, true, this::showAiPresetPicker);
         addOption("测试当前配置", "", null, true, () -> showAiChat(null));
         HostAdaptation.Profile profile = HostAdaptation.currentProfile();
-        boolean commentSupported = CommentAiAnalysisHook.supportsHost(HostAdaptation.TARGET_PACKAGE, profile);
-        String commentSummary = featureSummary("comment_ai", commentSupported, "抖音 41.0.0");
-        addSwitch("接管评论 AI 解析", commentSummary, repository.getBoolean(CommentAiSettings.TAKEOVER, false),
-                commentSupported, value -> {
-                    if (commentSupported) repository.putBoolean(CommentAiSettings.TAKEOVER, value);
-                });
-        AiModelSettings commentModels = aiSettings();
-        String commentModelId = repository.getString(CommentAiSettings.MODEL_ID, "");
-        String commentModelName = commentModelId.isEmpty() ? "跟随全局模型" : "请选择模型";
-        for (AiModelConfig model : commentModels.configs) if (model.id.equals(
-                commentModelId.isEmpty() ? commentModels.activeId : commentModelId)) commentModelName = model.name;
-        OptionRow[] commentModelRow = new OptionRow[1];
-        commentModelRow[0] = addOption("评论解析模型", commentSupported ? "接管评论解析需要可用的模型配置。" : commentSummary,
-                commentModelName, commentSupported, () -> {
-                    AiModelSettings current = aiSettings();
-                    String[] names = new String[current.configs.size() + 1];
-                    names[0] = "跟随全局模型";
-                    for (int i = 0; i < current.configs.size(); i++) names[i + 1] = current.configs.get(i).name;
-                    showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null)
-                            .setTitle("评论解析模型").setItems(names, (dialog, index) -> {
-                                if (index == 0) {
-                                    repository.putString(CommentAiSettings.MODEL_ID, "");
-                                    commentModelRow[0].setValue("跟随全局模型");
-                                } else {
-                                    AiModelConfig chosen = current.configs.get(index - 1);
-                                    repository.putString(CommentAiSettings.MODEL_ID, chosen.id);
-                                    commentModelRow[0].setValue(chosen.name);
-                                }
-                            }).setNegativeButton("取消", null).create());
-                });
         boolean searchSupported = HostDouyinSearch.supports(profile);
         addSwitch("允许 AI 使用抖音搜索", featureSummary("manual_ai_search", searchSupported, "抖音 41.0.0、41.3.0 和 41.7.0"),
                 repository.getBoolean(CommentAiSettings.SEARCH, false), searchSupported, value -> {
@@ -1729,6 +1732,53 @@ public final class ModuleSettingsScreen {
         scroll.addView(panel);
         showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null).setTitle("AI 模型设置")
                 .setView(scroll).setNegativeButton("返回", null).create());
+    }
+
+    private String commentModelLabel(AiModelSettings models, String key) {
+        String binding = repository.getString(key, "");
+        String id = binding.isEmpty() ? models.activeId : binding;
+        for (AiModelConfig model : models.configs) if (model.id.equals(id))
+            return (binding.isEmpty() ? "跟随全局 · " : "") + model.name;
+        return binding.isEmpty() ? "跟随全局（未选择模型）" : "所选模型已不存在，请重新选择";
+    }
+
+    private void addCommentModel(String title, String key, AiModelSettings models, boolean supported) {
+        OptionRow[] row = new OptionRow[1];
+        row[0] = addOption(title, "", commentModelLabel(models, key), supported, () -> {
+            AiModelSettings current = aiSettings();
+            String binding = repository.getString(key, "");
+            String[] labels = new String[current.configs.size() + 1];
+            labels[0] = "跟随全局模型";
+            int selected = binding.isEmpty() ? 0 : -1;
+            for (int i = 0; i < current.configs.size(); i++) {
+                AiModelConfig model = current.configs.get(i);
+                labels[i + 1] = model.name + " · " + model.modelName;
+                if (model.id.equals(binding)) selected = i + 1;
+            }
+            showOptionDialog(new MiuixDialogBuilder(context, miuixHome != null).setTitle(title)
+                    .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                        String id = which == 0 ? "" : current.configs.get(which - 1).id;
+                        try {
+                            if (!id.isEmpty()) AiModelSettings.read(repository).activate(id);
+                            repository.putString(key, id);
+                            row[0].setValue(commentModelLabel(aiSettings(), key));
+                            dialog.dismiss();
+                        } catch (IllegalArgumentException | IllegalStateException invalid) {
+                            toast("所选模型不可用，请检查配置");
+                        }
+                    }).setNegativeButton("取消", null).create());
+        });
+    }
+
+    private void addAiTaskPrompt(String title, String key, boolean supported) {
+        OptionRow[] row = new OptionRow[1];
+        String label = repository.getString(key, "").trim().isEmpty() ? "默认" : "已自定义";
+        row[0] = addOption(title, "", label, supported, () -> showOptionDialog(
+                new PromptEditorDialog(context, title, repository.getString(key, ""), value -> {
+                    boolean reset = value.trim().isEmpty();
+                    repository.putString(key, reset ? "" : value);
+                    row[0].setValue(reset ? "默认" : "已自定义");
+                }, miuixHome != null)));
     }
 
     private AiModelSettings aiSettings() {
@@ -2763,6 +2813,7 @@ public final class ModuleSettingsScreen {
 
         String searchText() {
             if (this == ABOUT) return title + " 调试 日志 LSPosed";
+            if (this == COMMENT) return title + " 作品 AI 解析 评论解析模型 作品解析提示词 评论总结与提问 评论总结提示词 评论提问提示词";
             return this == EXTENSION ? title + " AI 模型设置 AI Skills 技能 在线 MCP 子代理 委派 文本转语音设置 数据备份 配置备份" : title;
         }
     }

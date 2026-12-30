@@ -113,6 +113,8 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
     private WeakReference<View> selectedRoot = new WeakReference<>(null);
     private WeakReference<Object> selectedHolder = new WeakReference<>(null);
     private String selectedAid;
+    private record PendingSelection(Object holder, View root) { }
+    private PendingSelection pendingSelection;
     // A dispatcher notification can precede the detail holder's selection or first attached frame.
     // Keep only a short hand-off, never a playback history. Reconcile only against the actual card.
     private String pendingPlaybackAid;
@@ -634,9 +636,17 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         Object holder = chain.getThisObject();
         try {
             Object itemView = itemViewField.get(holder);
-            if (itemView instanceof View) {
-                View root = (View) itemView;
-                mainHandler.post(() -> {
+            if (!(itemView instanceof View root)) return result;
+            synchronized (this) {
+                // Page selection and resume can queue the same scan before the UI thread reads the binding.
+                if (!paused && pendingSelection != null && pendingSelection.holder == holder
+                        && pendingSelection.root == root) return result;
+                PendingSelection queued = paused ? null : new PendingSelection(holder, root);
+                pendingSelection = queued;
+                if (!mainHandler.post(() -> {
+                    synchronized (FeedUiHideHook.this) {
+                        if (pendingSelection == queued) pendingSelection = null;
+                    }
                     if (closed) return;
                     if (paused) {
                         if (selectedRoot.get() == root && selectedHolder.get() != holder) return;
@@ -686,7 +696,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
                     safeLog("Feed UI card scan: callbacks=" + selectedCallbacks.get()
                             + ", scanned=" + cardScans.get() + ", matched=" + hiddenViews.get()
                             + ", reapplied=" + hostStateResets.get());
-                });
+                })) pendingSelection = null;
             }
         } catch (ReflectiveOperationException | RuntimeException failure) {
             safeLog("Could not inspect feed card views: " + failure.getMessage());
@@ -771,7 +781,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
             for (View region : widgetRegions) addTarget(targets, region, 100);
         }
         for (View region : rightRegions) addTarget(targets, region, actionAlphaPercent);
-        collectFallbackTargets(root, root, targets, rightRegions.isEmpty());
+        if (enabled || rightRegions.isEmpty()) collectFallbackTargets(root, root, targets, new int[]{MAX_TREE_NODES}, 0);
         Map<View, TargetStyle> styles = new WeakHashMap<>();
         for (Map.Entry<View, Integer> target : targets.entrySet()) {
             styles.put(target.getKey(), new TargetStyle(target.getValue(), false, target.getKey()));
@@ -1227,12 +1237,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
     }
 
     private void collectFallbackTargets(View view, View root, Map<View, Integer> targets,
-                                        boolean actionFallback) {
-        collectFallbackTargets(view, root, targets, actionFallback, new int[]{MAX_TREE_NODES}, 0);
-    }
-
-    private void collectFallbackTargets(View view, View root, Map<View, Integer> targets,
-                                        boolean actionFallback, int[] remaining, int depth) {
+                                        int[] remaining, int depth) {
         if (view == null || remaining[0]-- <= 0 || depth > MAX_TREE_DEPTH || isFinderView(view)) return;
         boolean match = false;
         if (view.getId() != View.NO_ID) {
@@ -1251,15 +1256,14 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         }
         if (!match) match = matchesDescription(view.getContentDescription());
         if (!match && view instanceof TextView) match = matchesDescription(((TextView) view).getText());
-        boolean author = isAuthor(view);
-        if (view != root && match && (enabled || (actionFallback && !author))) {
-            addTarget(targets, view, author ? 100 : actionAlphaPercent);
+        if (view != root && match) {
+            boolean author = isAuthor(view);
+            if (enabled || !author) addTarget(targets, view, author ? 100 : actionAlphaPercent);
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int index = 0; index < group.getChildCount(); index++) {
-                collectFallbackTargets(group.getChildAt(index), root, targets, actionFallback,
-                        remaining, depth + 1);
+                collectFallbackTargets(group.getChildAt(index), root, targets, remaining, depth + 1);
             }
         }
     }
@@ -1273,6 +1277,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
             String text = description.toString().toLowerCase(java.util.Locale.ROOT);
             if (text.contains("avatar") || text.contains("作者") || text.contains("用户头像")) return true;
         }
+        if (view.getId() == View.NO_ID) return false;
         try {
             String name = view.getResources().getResourceEntryName(view.getId()).toLowerCase(java.util.Locale.ROOT);
             return name.contains("author") || name.contains("avatar");

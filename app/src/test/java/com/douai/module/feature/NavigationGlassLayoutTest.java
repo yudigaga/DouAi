@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
+import android.text.SpannableString;
+import android.text.TextPaint;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -28,6 +30,50 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(manifest=Config.NONE,sdk=35,qualifiers="mdpi")
 public class NavigationGlassLayoutTest {
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void stablePlainLabelsReuseTextMetricsButMutableTextAndIconsStayLive() {
+        try(Fixture f=new Fixture(false); NavigationGlassLayout state=new NavigationGlassLayout(f.owner,false)){
+            class Meter extends TextPaint {
+                int reads;
+                @Override public int getFontMetricsInt(FontMetricsInt metrics){
+                    reads++;
+                    return super.getFontMetricsInt(metrics);
+                }
+            }
+            Meter meter=new Meter();
+            TextView title=new TextView(f.activity){
+                @Override public TextPaint getPaint(){return meter;}
+            };
+            title.setText("首页");
+            f.owner.addView(title,new FrameLayout.LayoutParams(-2,-2));
+            List<TextView> labels=List.of(title);
+            state.refresh(labels);
+            int warm=meter.reads;
+            assertTrue(warm>0);
+            for(int frame=0;frame<300;frame++)state.refresh(labels);
+            assertEquals(warm,meter.reads);
+            title.setText("推荐");state.refresh(labels);
+            assertEquals(warm+1,meter.reads);
+            meter.setTextSize(24f);state.refresh(labels);
+            assertEquals(warm+2,meter.reads);
+            title.setSelected(true);state.refresh(labels);
+            assertEquals(warm+3,meter.reads);
+            meter.setFakeBoldText(true);state.refresh(labels);
+            assertEquals(warm+4,meter.reads);
+            ColorDrawable icon=new ColorDrawable(0xff444444);icon.setBounds(0,0,80,16);
+            title.setCompoundDrawables(null,icon,null,null);
+            state.refresh(labels);
+            assertEquals(360,f.params.width);
+            icon.setBounds(0,0,10,16);state.refresh(labels);
+            assertTrue(f.params.width<360);
+            title.setPadding(64,0,0,0);state.refresh(labels);
+            assertEquals(360,f.params.width);
+            title.setText(new SpannableString("关注"),TextView.BufferType.SPANNABLE);
+            state.refresh(labels);int first=meter.reads;state.refresh(labels);
+            assertEquals(first+1,meter.reads);
+        }
+    }
+
     @Test public void bottomRestingInsetLeavesSixteenDpBeyondItsMotionEnvelopeAndRestoresOnClose() {
         try(Fixture f=new Fixture(false)) {
             NavigationGlassLayout state=new NavigationGlassLayout(f.owner,false);

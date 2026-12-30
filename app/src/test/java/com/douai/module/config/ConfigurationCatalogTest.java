@@ -92,8 +92,9 @@ public final class ConfigurationCatalogTest {
                 BreezeSpeechSettings.MODEL_SOURCE}) assertFalse(ConfigKeys.TYPES.containsKey(runtime));
     }
 
-    @Test public void explicitAnalyticsSettingsTransferWithoutRestartingAutomaticFeatures() {
-        for (String key : new String[]{AnalyticsAiSettings.MODEL_ID, AnalyticsAiSettings.SECONDARY_PROMPT}) {
+    @Test public void explicitAnalysisSettingsTransferWithoutRestartingAutomaticFeatures() {
+        for (String key : new String[]{AnalyticsAiSettings.MODEL_ID, AnalyticsAiSettings.SECONDARY_PROMPT,
+                LoadedCommentAiSettings.MODEL_ID, LoadedCommentAiSettings.SUMMARY_PROMPT, LoadedCommentAiSettings.QUESTION_PROMPT}) {
             assertEquals("string", ConfigKeys.TYPES.get(key));
             assertEquals("", ConfigurationCatalog.settings().get(key).defaultValue);
             assertConsumers(key, Collections.emptySet());

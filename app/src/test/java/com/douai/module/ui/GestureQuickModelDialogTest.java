@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import com.douai.module.config.AiModelConfig;
 import com.douai.module.config.AiModelSettings;
 import com.douai.module.config.AnalyticsAiSettings;
+import com.douai.module.config.LoadedCommentAiSettings;
 import com.douai.module.config.HostSettingsStore;
 
 import org.json.JSONObject;
@@ -33,12 +34,13 @@ public final class GestureQuickModelDialogTest {
         AlertDialog dialog = GestureQuickModelDialog.create(activity, store, () -> { });
         try {
             dialog.show();
-            assertEquals("The first step must choose the feature, independently of profile count", 4,
+            assertEquals("The first step must choose the feature, independently of profile count", 5,
                     dialog.getListView().getCount());
             assertEquals("全局默认", dialog.getListView().getAdapter().getItem(0));
             assertEquals("自动回复（私聊、群聊、评论回复、弹幕回复）", dialog.getListView().getAdapter().getItem(1));
             assertEquals("自动评论", dialog.getListView().getAdapter().getItem(2));
             assertEquals("本地数据分析", dialog.getListView().getAdapter().getItem(3));
+            assertEquals("评论总结与提问", dialog.getListView().getAdapter().getItem(4));
             assertEquals(first.id, AiModelSettings.read(store).activeId);
         } finally {
             dialog.dismiss();
@@ -70,7 +72,8 @@ public final class GestureQuickModelDialogTest {
 
     @Test public void eachFeatureCanFollowGlobalWithoutChangingTheOtherSelections() throws Exception {
         try (Fixture f = new Fixture()) {
-            String[] keys = {AiModelSettings.REPLY_MODEL_ID, AiModelSettings.COMMENT_MODEL_ID, AnalyticsAiSettings.MODEL_ID};
+            String[] keys = {AiModelSettings.REPLY_MODEL_ID, AiModelSettings.COMMENT_MODEL_ID,
+                    AnalyticsAiSettings.MODEL_ID, LoadedCommentAiSettings.MODEL_ID};
             for (String key : keys) f.store.putString(key, "second");
             String catalog = f.store.getString(AiModelSettings.KEY, "");
             for (int target = 0; target < keys.length; target++) {
@@ -90,7 +93,8 @@ public final class GestureQuickModelDialogTest {
     @Test public void independentProfilesCanBeChosenWithoutAGlobalDefault() throws Exception {
         try (Fixture f = new Fixture()) {
             new AiModelSettings(AiModelSettings.read(f.store).configs, "").save(f.store);
-            String[] keys = {AiModelSettings.REPLY_MODEL_ID, AiModelSettings.COMMENT_MODEL_ID, AnalyticsAiSettings.MODEL_ID};
+            String[] keys = {AiModelSettings.REPLY_MODEL_ID, AiModelSettings.COMMENT_MODEL_ID,
+                    AnalyticsAiSettings.MODEL_ID, LoadedCommentAiSettings.MODEL_ID};
             for (int i = 0; i < keys.length; i++) {
                 f.openTarget(i + 1); f.choose(2);
                 assertEquals("second", f.store.getString(keys[i], ""));
@@ -127,7 +131,7 @@ public final class GestureQuickModelDialogTest {
             ShadowLooper.idleMainLooper();
             assertSame(original, f.dialog);
             assertTrue(f.dialog.isShowing());
-            assertEquals(4, f.dialog.getListView().getCount());
+            assertEquals(5, f.dialog.getListView().getCount());
             assertEquals("全局默认", f.dialog.getListView().getAdapter().getItem(0));
             f.choose(3);
             assertEquals("跟随全局默认", f.dialog.getListView().getAdapter().getItem(0));

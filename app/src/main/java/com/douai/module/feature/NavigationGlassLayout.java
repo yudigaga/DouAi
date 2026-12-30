@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 
@@ -38,6 +39,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
     private final boolean top;
     private final Value left,up,right,down,minimumHeight;
     private final Map<View,Height> titleHeights=new IdentityHashMap<>();
+    private final Map<TextView,LabelSize> labelSizes=new WeakHashMap<>();
     private final SparseBooleanArray topTabIds=new SparseBooleanArray();
     private final SparseIntArray topTabsByAnchor=new SparseIntArray();
     private Height titleContainer;
@@ -78,8 +80,11 @@ public final class NavigationGlassLayout implements AutoCloseable {
         if(labels!=null)for(TextView label:labels) {
             if(label==null || label.getVisibility()!=View.VISIBLE || !descendant(label))continue;
             if(top && !visibleThroughOwner(label))continue;
-            int[] size=naturalSize(label);contentWidth=Math.max(contentWidth,size[0]);
-            contentHeight=Math.max(contentHeight,size[1]);labelCount++;
+            LabelSize size=labelSizes.get(label);
+            if(size==null){size=new LabelSize();labelSizes.put(label,size);}
+            size.measure(label);
+            contentWidth=Math.max(contentWidth,size.width);
+            contentHeight=Math.max(contentHeight,size.height);labelCount++;
         }
         int contentMinimum=top?dp(44):0;
         boolean changed=false;
@@ -593,20 +598,36 @@ public final class NavigationGlassLayout implements AutoCloseable {
         return changed;
     }
 
-    private static int[] naturalSize(TextView label) {
-        CharSequence text=label.getText();TransformationMethod transformation=label.getTransformationMethod();
-        if(transformation!=null)text=transformation.getTransformation(text,label);
-        int textWidth=text==null || text.length()==0?0:ceil(Layout.getDesiredWidth(text,label.getPaint()));
-        Paint.FontMetricsInt metrics=label.getPaint().getFontMetricsInt();
-        int textHeight=label.getIncludeFontPadding()?metrics.bottom-metrics.top:metrics.descent-metrics.ascent;
-        Layout layout=label.getLayout();
-        if(layout!=null)textHeight=Math.max(textHeight,layout.getHeight());
-        Drawable[] icons=label.getCompoundDrawables();
-        int width=saturatedSum(textWidth,label.getCompoundPaddingLeft(),label.getCompoundPaddingRight());
-        width=Math.max(width,saturatedSum(Math.max(drawableWidth(icons[1]),drawableWidth(icons[3])),label.getPaddingLeft(),label.getPaddingRight()));
-        int lineHeight=Math.max(textHeight,Math.max(drawableHeight(icons[0]),drawableHeight(icons[2])));
-        int height=saturatedSum(lineHeight,label.getCompoundPaddingTop(),label.getCompoundPaddingBottom());
-        return new int[]{width,height};
+    private static final class LabelSize {
+        final Paint measured=new Paint();
+        final Paint.FontMetricsInt metrics=new Paint.FontMetricsInt();
+        String plain;
+        boolean selected;
+        int textWidth,width,height;
+
+        void measure(TextView label) {
+            CharSequence text=label.getText();
+            TransformationMethod transformation=label.getTransformationMethod();
+            if(transformation!=null)text=transformation.getTransformation(text,label);
+            android.text.TextPaint paint=label.getPaint();
+            // Spans may change without replacing the text. Icon bounds and layout are also mutable.
+            if(!(text instanceof String value) || !value.equals(plain) || selected!=label.isSelected()
+                    || !paint.equalsForTextMeasurement(measured)){
+                textWidth=text==null || text.length()==0?0:ceil(Layout.getDesiredWidth(text,paint));
+                paint.getFontMetricsInt(metrics);
+                plain=text instanceof String value?value:null;
+                selected=label.isSelected();
+                measured.set(paint);
+            }
+            int textHeight=label.getIncludeFontPadding()?metrics.bottom-metrics.top:metrics.descent-metrics.ascent;
+            Layout layout=label.getLayout();
+            if(layout!=null)textHeight=Math.max(textHeight,layout.getHeight());
+            Drawable[] icons=label.getCompoundDrawables();
+            width=saturatedSum(textWidth,label.getCompoundPaddingLeft(),label.getCompoundPaddingRight());
+            width=Math.max(width,saturatedSum(Math.max(drawableWidth(icons[1]),drawableWidth(icons[3])),label.getPaddingLeft(),label.getPaddingRight()));
+            int lineHeight=Math.max(textHeight,Math.max(drawableHeight(icons[0]),drawableHeight(icons[2])));
+            height=saturatedSum(lineHeight,label.getCompoundPaddingTop(),label.getCompoundPaddingBottom());
+        }
     }
     private static int drawableWidth(Drawable drawable) {
         return drawable==null?0:Math.max(0,drawable.getBounds().width()>0?drawable.getBounds().width():drawable.getIntrinsicWidth());
@@ -620,6 +641,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
 
     @Override public void close() {
         if(closed)return;closed=true;
+        labelSizes.clear();
         boolean changed=params!=null && owner.getLayoutParams()==params.raw && params.close();
         changed|=releaseScrollMargins();
         compactScroll=null;

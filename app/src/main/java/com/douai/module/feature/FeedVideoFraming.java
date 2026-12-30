@@ -1115,13 +1115,12 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             // Map physical layout coordinates (excluding our old transforms) to card-local coordinates.
             int depth=0;
             while(v!=card && depth++<32){
-                if(!(v.getParent() instanceof ViewGroup))return reject("renderer_outside_card","ancestry");
+                if(!(v.getParent() instanceof ViewGroup p))return reject("renderer_outside_card","ancestry");
                 // A clip in an unrelated window branch must not mask a wrong-card rejection.
                 if(rejected==null){
                     rejected=recoverScale && v==render?transformRejection(v,1f):transformRejection(v);
                     if(rejected!=null)rejectedLayer=v==render?"render":"media_parent";
                 }
-                ViewGroup p=(ViewGroup)v.getParent();
                 x+=v.getLeft()-p.getScrollX();y+=v.getTop()-p.getScrollY();v=p;
             }
             if(v!=card)return reject("renderer_outside_card","ancestry");
@@ -1129,12 +1128,14 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             rawX=(int)x;rawY=(int)y;
             reason="surface_aspect_mismatch";
             if(Math.abs(rw*(double)srcH-rh*(double)srcW)>Math.max(srcW,srcH)*2.0)return false;
+            // Clipping can promote the transform to a media parent, but the picture center stays in card space.
+            float cx=x+rw*.5f,cy=y+rh*.5f;
             layerX=x;layerY=y;
             boolean singleBranch=true;boolean constrained=false;
             for(v=render;v!=card;){
                 ViewGroup p=(ViewGroup)v.getParent();
-                float px=x-(v.getLeft()-p.getScrollX()),py=y-(v.getTop()-p.getScrollY());
                 if(p!=card){
+                    float px=x-(v.getLeft()-p.getScrollX()),py=y-(v.getTop()-p.getScrollY());
                     singleBranch &= p.getChildCount()==1 && p.getBackground()==null && p.getForeground()==null;
                     // If this parent clips the intended *visible* picture, scaling the child alone
                     // cannot fix the upper band. Move the video-only parent itself, never feed controls.
@@ -1159,13 +1160,9 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                             halfW=rw*s*.5f;halfH=rh*s*.5f;
                         }
                     }
+                    x=px;y=py;
                 }
-                x=px;y=py;v=p;
-            }
-            // Raw surface center in card space, even if native gravity anchors the image at the bottom.
-            float cx=layerX+rw*.5f,cy=layerY+rh*.5f;
-            for(v=render;v!=layer;v=(View)v.getParent()){
-                ViewGroup p=(ViewGroup)v.getParent();cx+=v.getLeft()-p.getScrollX();cy+=v.getTop()-p.getScrollY();
+                v=p;
             }
             float dx=centerX-cx-(s-1)*(cx-layerX-layer.getPivotX());
             float dy=centerY-cy-(s-1)*(cy-layerY-layer.getPivotY());

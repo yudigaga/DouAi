@@ -330,7 +330,12 @@ public final class DouAiModule extends XposedModule {
         android.os.Trace.beginSection("DouAi.hostStartup");
         try {
             operation.stage("await_context", "archive_count=" + archives.size());
-            Context hostContext = awaitHostContext();
+            long waitStarted = android.os.SystemClock.elapsedRealtime();
+            Context hostContext;
+            android.os.Trace.beginSection("DouAi.awaitHostContext");
+            try { hostContext = awaitHostContext(); }
+            finally { android.os.Trace.endSection(); }
+            long setupStarted = android.os.SystemClock.elapsedRealtime();
             ProviderNetwork.attachHost(hostContext);
             targetContext = hostContext;
             try {
@@ -403,7 +408,9 @@ public final class DouAiModule extends XposedModule {
                     + ";scan_duration_ms=" + hostScanMillis + ";rule_count=" + report.getRuleResults().size());
             moduleLog(3, TAG, "Host scan complete: " + report.summary());
             // Only the scanner thread waits. Scan completion keeps its existing installation ordering.
+            long installStarted = android.os.SystemClock.elapsedRealtime();
             installFeatureHooksIfReady().get();
+            long installWait = android.os.SystemClock.elapsedRealtime() - installStarted;
             publishDiagnostics(report, null);
             HostUiController completedUi = hostUiController;
             if (completedUi != null) completedUi.complete(report.isCacheHit(), report.summary(),
@@ -417,7 +424,10 @@ public final class DouAiModule extends XposedModule {
                 }
             }
             operation.finish(DouAiLog.Outcome.SUCCESS, "scan_report_published",
-                    "scan_report=true;feature_results=separate;cache_hit=" + report.isCacheHit());
+                    "scan_report=true;feature_results=separate;cache_hit=" + report.isCacheHit()
+                            + ";context_wait_ms=" + (setupStarted - waitStarted)
+                            + ";setup_ms=" + (scanStarted - setupStarted) + ";scan_ms=" + hostScanMillis
+                            + ";install_wait_ms=" + installWait);
         } catch (Exception exception) {
             operation.error("host_scan", exception);
             operation.finish(DouAiLog.Outcome.FAILED, "scan_failed", "scan_report_published=false");
@@ -939,7 +949,7 @@ public final class DouAiModule extends XposedModule {
         addConfiguration(nodes, "sidebar_module", sidebarModule, initial || changes.affects(Feature.SIDEBAR), true, true, s -> sidebarModule.setOptions(s.options));
         VideoQualityHook quality = videoQualityHook;
         addConfiguration(nodes, "video_quality", quality, initial || changes.affects(Feature.VIDEO_QUALITY), true, true, s -> quality.setOptions(s.options));
-        if (!HostAdaptation.is413Or417()) {
+        if (CommentAiAnalysisHook.supportsHost(TARGET_PACKAGE, HostAdaptation.currentProfile())) {
             CommentAiAnalysisHook ai = commentAiAnalysisHook;
             nodes.add(configurationBinding("manual_ai", ai, initial || changes.affects(Feature.MANUAL_AI), s -> ai.prepareOptions(s.options)));
         }
@@ -1480,7 +1490,7 @@ public final class DouAiModule extends XposedModule {
                 manualAiSearchResolved = true;
             }
         }
-        if (HostAdaptation.currentProfile() == HostAdaptation.PROFILE_410) {
+        if (CommentAiAnalysisHook.supportsHost(TARGET_PACKAGE, HostAdaptation.currentProfile())) {
             if (commentAiAnalysisHook == null) {
                 try {
                     commentAiAnalysisHook = CommentAiAnalysisHook.install(hookFramework(), hostClassLoader,
@@ -1698,7 +1708,7 @@ public final class DouAiModule extends XposedModule {
             runtime.put("dm_speech_enabled", localOptions.enabled("dm_tts") || localOptions.enabled("dm_voice_replace"));
             runtime.put("comment_enhancements_enabled", localOptions.enabled("comment_append_suffix") || localOptions.enabled("colored_comment"));
             HostAdaptation.Profile commentsProfile = HostAdaptation.currentProfile();
-            runtime.put("feature.comment_ai.native_only", HostAdaptation.is413Or417(commentsProfile));
+        runtime.put("feature.comment_ai.native_only", commentsProfile == HostAdaptation.PROFILE_413);
             runtime.put("comment_tools_enabled", (extendedSettings != null && (extendedSettings.copyCommentText
                     || extendedSettings.commentMediaTools || extendedSettings.copySourceData))
                     || (LoadedCommentSearchHook.supportsTranscript(commentsProfile) && localOptions.enabled("comment_transcript_enabled"))

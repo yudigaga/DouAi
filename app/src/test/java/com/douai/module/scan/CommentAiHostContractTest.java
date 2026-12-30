@@ -31,7 +31,7 @@ public final class CommentAiHostContractTest {
     private static final String WRAPPER = "Lcom/ss/android/ugc/aweme/comment/aianalysis/AIAnalysisWrapperFragmentV2;";
     private static final String ARCH = "Lcom/ss/android/ugc/aweme/c2page/common/newarchitecture/";
     private static final String COMMAND = "Lcom/ss/android/ugc/aweme/search/ai/specificbiz/bizmodule/chat/data/AiStreamCommand;";
-    private static final Set<String> NAMES = Set.of("LX/1B3z;", "LX/1B3X;", "LX/1BUJ;", "LX/1BqP;", "LX/1Brw;",
+    private static final Set<String> NAMES = Set.of("LX/1B3z;", "LX/1B3X;", "LX/1B3a;", "LX/1BUJ;", "LX/1BqP;", "LX/1Brw;",
             "LX/1Ape;", "LX/0fEq;", "LX/0fK1;", COMMAND, MODEL + "Message;", MODEL + "Message$Display;", MODEL + "AiTextModel;",
             CORE + "FeedModel;", CORE + "FeedStructModel;", CORE + "BusinessDataItem;", CORE + "RenderInfoItem;",
             "Lcom/ss/android/ugc/aweme/search/ai/specificbiz/container/card/quick/text/AiStreamTextCardFactory;",
@@ -125,6 +125,9 @@ public final class CommentAiHostContractTest {
         field("LX/1B3z;", "LIZIZ", ARCH + "context/IC2ArchContext;");
         field("LX/1B3z;", "LIZ", "LX/1B4J;");
         field("LX/1B4J;", "LIZIZ", "LX/1B3a;");
+        field("LX/1B3a;", "LIZ", "Ljava/lang/String;");
+        field("LX/1B3X;", "LIZ", "Ljava/lang/String;");
+        field("LX/1B3X;", "LJIIJ", "I");
         field("LX/00lO;", "LIZIZ", "Lkotlin/Lazy;");
     }
 

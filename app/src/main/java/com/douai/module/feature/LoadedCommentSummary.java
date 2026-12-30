@@ -15,6 +15,11 @@ final class LoadedCommentSummary {
     static final String INSTRUCTION = "仅依据给出的已加载评论正文，总结主要观点和分歧。" + FORMAT;
     static final String QUESTION = "仅依据附件中选定的评论正文回答用户的问题。证据不足时明确说明。"
             + "在回答中使用临时编号标明出处，不要把所选评论当作全部观众的意见。" + FORMAT;
+    static String instruction(boolean asking, String custom) {
+        String task = asking ? QUESTION : INSTRUCTION;
+        if (custom.trim().isEmpty()) return task;
+        return "附加要求\n" + custom + "\n\n须优先遵守以下证据与输出规则。\n" + task;
+    }
     final Map<String, LoadedCommentIndex.Row> sample = new LinkedHashMap<>();
     final String evidence;
     final int replyCount;
@@ -39,6 +44,14 @@ final class LoadedCommentSummary {
         replyCount = replies;
     }
 
+    String coverage(int indexed) {
+        String count = indexed == sample.size() ? "本次总结 " + indexed + " 条评论正文。"
+                : "已查 " + indexed + " 条评论，本次总结其中 " + sample.size() + " 条正文。";
+        long clipped = sample.values().stream().filter(LoadedCommentIndex.Row::clipped).count();
+        return count + (replyCount == 0 ? "未包含楼中楼回复。" : "含 " + replyCount + " 条已展开回复。")
+                + (clipped == 0 ? "" : "有 " + clipped + " 条长评论仅取开头部分。");
+    }
+
     Map<String, String> links(JSONArray references) {
         Map<String, String> verified = new LinkedHashMap<>();
         if (references == null) return verified;
@@ -59,7 +72,8 @@ final class LoadedCommentSummary {
             json = json.substring(json.indexOf('\n') + 1, json.length() - 3).trim();
         }
         JSONObject result = new JSONObject(json);
-        if (result.optString("summary").trim().isEmpty()) throw new IllegalArgumentException();
+        if (!(result.opt("summary") instanceof String text) || text.trim().isEmpty())
+            throw new IllegalArgumentException("Missing comment answer text");
         return result;
     }
 }
