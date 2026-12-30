@@ -442,6 +442,7 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
             else cancelLegacyPrefetch();
             host.initialize(manager, parameter);
             hostSessionClaimed = true;
+            if (host.panel != null) host.panel.prepareRound(manager, host.context.get(manager));
             // Host initialization assigns the current follow-up/retry rank.
             int rank = host.rank.getInt(parameter);
             claimedRank = rank;
@@ -1219,17 +1220,36 @@ public final class CommentAiAnalysisHook implements AutoCloseable {
         final Field adapter, owner, scene;
         final Object comment;
         final Method pageWork, trigger, cancelPrefetch;
+        final Method flow, cancelRefresh, searchComponent, cardController;
+        final Constructor<?> clearSkeleton;
 
         Panel417(ClassLoader loader, Class<?> wrapper, Class<?> aweme, Class<?> prefetchParams) throws Exception {
             page = Bindings.type(loader, "X.16DO");
             adapter = wrapper.getDeclaredField("h");
             adapter.setAccessible(true);
             owner = page.getField("d");
-            scene = Bindings.type(loader, "com.ss.android.ugc.aweme.c2page.impl.newarchitecture.C2ComposerImpl").getField("d");
+            Class<?> composer = Bindings.type(loader, "com.ss.android.ugc.aweme.c2page.impl.newarchitecture.C2ComposerImpl");
+            scene = composer.getField("d");
+            Class<?> flowType = Bindings.type(loader, "X.0hj1");
+            flow = Bindings.method(composer, "LJFF", flowType);
+            cancelRefresh = Bindings.method(flowType, "LLLIILIL", void.class);
+            Class<?> component = Bindings.type(loader,
+                    "com.ss.android.ugc.aweme.c2page.impl.newarchitecture.ai.component.SearchAIComponent");
+            searchComponent = Bindings.method(Bindings.type(loader, "X.0hnD"), "LJI", component);
+            Class<?> controller = Bindings.type(loader, "X.0hme");
+            cardController = Bindings.method(component, "LJJIIJZLJL", controller);
+            clearSkeleton = Bindings.type(loader, "X.0hlu").asSubclass(Runnable.class).getConstructor(controller, boolean.class);
             comment = Bindings.type(loader, "X.0hnY").getField("COMMENT_AI_ANALYSIS").get(null);
             pageWork = Bindings.method(Bindings.type(loader, "X.0cdZ"), "LJJLIIIJJI", aweme);
             trigger = Bindings.method(prefetchParams, "CT", String.class);
             cancelPrefetch = Bindings.method(Bindings.type(loader, "X.0hqc"), "LIZ", void.class, String.class);
+        }
+
+        void prepareRound(Object manager, Object composer) throws ReflectiveOperationException {
+            // A pending non-AI refresh resets this composer's conversation when it completes.
+            cancelRefresh.invoke(flow.invoke(composer));
+            Object controller = cardController.invoke(searchComponent.invoke(manager));
+            ((Runnable) clearSkeleton.newInstance(controller, true)).run();
         }
 
         Object composer(Object receiver) throws IllegalAccessException {

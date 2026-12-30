@@ -16,6 +16,7 @@ import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.config.ConfigurationApplyAction;
 import com.douai.module.config.LoadedCommentAiSettings;
 import com.douai.module.config.HostSettingsStore;
+import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
@@ -69,6 +70,8 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private AlertDialog summaryDialog;
     private Future<?> summaryTask;
     private ChatCompletionClient summaryClient;
+    private ChatCompletionClient.ReportProgress summaryProgress;
+    private String summaryCoverage;
     private LoadedCommentAiSettings previewSettings;
     private Runnable redraw;
     private MiuixCommentSearch search;
@@ -90,6 +93,8 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         try {
             if(!valid()){clear();return;}
             if (previewSettings != null && !previewSettings.current()) invalidatePreview();
+            if (summaryProgress != null && summaryDialog.isShowing())
+                summaryDialog.setMessage(LoadedCommentSummary.progressText(summaryCoverage, summaryProgress));
             List<?> displayed=current.displayed(panel.get());
             boolean changed=displayed!=null && displayed.size()!=sampledAdapterCount;
             if (native413 && search != null && (sampledDuration <= 0 || search.activeSegmentMillis() != -1)) {
@@ -952,7 +957,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
 
     private void invalidatePreview() {
         Context ctx = summaryDialog.getContext();
-        closeSummary();
+        closeSummary("settings_changed");
         toast(ctx, "模型或提示词已变化，请重新预览");
     }
 
@@ -1064,13 +1069,20 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         closeSummary();
         boolean asking = question != null;
         ChatCompletionClient client = new ChatCompletionClient();
-        summaryClient = client;
+        var progress = new ChatCompletionClient.ReportProgress(guard.models.selected());
         AlertDialog waiting = new MiuixDialogBuilder(ctx, true).setTitle(asking ? "正在回答问题" : "正在总结评论")
-                .setMessage(coverage).setNegativeButton("取消", null).show();
+                .setMessage(LoadedCommentSummary.progressText(coverage, progress))
+                .setNegativeButton("取消", (d, which) -> {
+                    synchronized (this) { if (summaryDialog == d) closeSummary("user_cancelled"); }
+                }).show();
+        waiting.setCanceledOnTouchOutside(false);
+        summaryClient = client;
+        summaryProgress = progress;
+        summaryCoverage = coverage;
         summaryDialog = waiting;
         previewSettings = guard;
         waiting.setOnDismissListener(ignored -> {
-            synchronized (this) { if (summaryDialog == waiting) closeSummary(); }
+            synchronized (this) { if (summaryDialog == waiting) closeSummary("waiting_dismissed"); }
         });
         try {
             summaryTask = summaries.submit(() -> {
@@ -1080,14 +1092,14 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                         main.post(() -> { synchronized (this) { if (summaryDialog == waiting) invalidatePreview(); } });
                         return;
                     }
-                    var result = snapshot.parse(client.reply("loaded-comment-summary", asking ? question : "总结这批评论",
-                            Collections.emptyList(), guard.models, LoadedCommentSummary.instruction(asking, guard.prompt),
-                            false, snapshot.evidence));
+                    var result = snapshot.parse(client.replyLoadedComments(asking ? question : "总结这批评论",
+                            guard.models, LoadedCommentSummary.instruction(asking, guard.prompt), snapshot.evidence, progress));
                     main.post(() -> {
                         synchronized (this) {
-                            if (summaryDialog != waiting || !waiting.isShowing() || !ownsSummary(token, parentDialog)) return;
+                            if (summaryDialog != waiting || !waiting.isShowing()) return;
+                            if (!ownsSummary(token, parentDialog)) { closeSummary("panel_changed"); return; }
                             if (!guard.current()) { invalidatePreview(); return; }
-                            closeSummary();
+                            closeSummary("answer_validated");
                             Map<String, String> links = snapshot.links(result.optJSONArray("references"));
                             List<String> ids = new ArrayList<>(links.keySet());
                             String body = coverage + "\n\n" + (asking ? question + "\n\n" : "") + result.optString("summary");
@@ -1112,15 +1124,14 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                     main.post(() -> {
                         synchronized (this) {
                             if (summaryDialog == waiting) {
-                                closeSummary();
-                                if (ownsSummary(token, parentDialog)) toast(ctx, asking
-                                        ? "评论提问失败，请检查模型后重试" : "评论总结失败，请检查模型后重试");
+                                closeSummary("request_failed");
+                                if (ownsSummary(token, parentDialog)) toast(ctx, LoadedCommentSummary.failureMessage(failure));
                             }
                         }
                     });
                 }
             });
-        } catch (RejectedExecutionException busy) { closeSummary();toast(ctx, "已有评论分析任务，请稍后重试"); }
+        } catch (RejectedExecutionException busy) { closeSummary("busy");toast(ctx, "已有评论分析任务，请稍后重试"); }
     }
 
     private boolean ownsSummary(long token, AlertDialog parentDialog) {
@@ -1129,7 +1140,15 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         catch (Exception | LinkageError unavailable) { return false; }
     }
 
-    private void closeSummary() {
+    private void closeSummary() { closeSummary("panel_changed"); }
+
+    private void closeSummary(String reason) {
+        if (summaryProgress != null) {
+            DouAiLog.event("comment_ai", "loaded_comment_summary", reason, "phase=" + summaryProgress.phase()
+                    + ";elapsed_s=" + summaryProgress.elapsedSeconds() + ";chars=" + summaryProgress.chars());
+        }
+        summaryProgress = null;
+        summaryCoverage = null;
         ChatCompletionClient client = summaryClient;
         Future<?> task = summaryTask;
         AlertDialog child = summaryDialog;

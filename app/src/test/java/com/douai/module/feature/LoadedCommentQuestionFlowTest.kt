@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -29,22 +30,46 @@ class LoadedCommentQuestionFlowTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun summaryUsesItsOwnProfileAndPromptAndRejectsStaleConfirmation() {
+        summaryFlow(streaming = false)
+    }
+
+    @Test fun responsesSummaryWaitsForTextAfterAnEmptyCreationEvent() {
+        summaryFlow(streaming = true)
+    }
+
+    @Test fun cancellingTheWaitingDialogDiscardsThePendingAnswer() {
+        summaryFlow(streaming = true, cancel = true)
+    }
+
+    private fun summaryFlow(streaming: Boolean, cancel: Boolean = false) {
         MockWebServer().use { server ->
             server.start()
             val fixture = CommentSearchLaunchTest()
             val screen = compose.activity
             val panel = CommentSearchLaunchTest.NativePanel(screen)
             val model = AiModelConfig.fromJson(JSONObject().put("id", "summary").put("name", "评论专用")
-                .put("provider", "test").put("protocol", AiModelConfig.CHAT)
+                .put("provider", "test").put("protocol", if (streaming) AiModelConfig.RESPONSES else AiModelConfig.CHAT)
+                .put("responseMode", if (streaming) "streaming" else "non_streaming").put("timeoutSeconds", 5)
                 .put("apiEndpoint", server.url("/v1").toString()).put("modelName", "summary-model")
                 .put("allowInsecureHttp", true).put("apiKey", "fixture"))
             val settings = HostSettingsStore(screen)
             val keys = listOf(AiModelSettings.KEY, LoadedCommentAiSettings.MODEL_ID,
                 LoadedCommentAiSettings.SUMMARY_PROMPT, LoadedCommentAiSettings.QUESTION_PROMPT)
             val old = keys.associateWith { settings.getString(it, "") }
-            server.enqueue(MockResponse().addHeader("Content-Type","application/json").setBody(
-                JSONObject().put("choices", JSONArray().put(JSONObject().put("message",
-                    JSONObject().put("content", """{"summary":"总结完成","references":[]}""")))).toString()))
+            val answer = """{"summary":"总结完成","references":[]}"""
+            if (streaming) {
+                val created = """data: {"type":"response.created","response":{"status":"in_progress"}}""" +
+                    "\n\n: " + " ".repeat(4800) + "\n\n"
+                val completed = JSONObject().put("type", "response.completed")
+                    .put("response", JSONObject().put("status","completed").put("output_text", answer))
+                server.enqueue(MockResponse().addHeader("Content-Type", "text/event-stream")
+                    .setBody(created + "data: $completed\n\n")
+                    .throttleBody(created.length.toLong(), if (cancel) 3L else 6L, TimeUnit.SECONDS))
+            } else {
+                server.enqueue(MockResponse().addHeader("Content-Type","application/json").setBody(
+                    JSONObject().put("choices", JSONArray().put(JSONObject().put("message",
+                        JSONObject().put("content", answer)))).toString()))
+            }
             lateinit var hook: LoadedCommentSearchHook
             compose.runOnUiThread {
                 AiModelSettings(listOf(model), "").save(settings)
@@ -78,6 +103,36 @@ class LoadedCommentQuestionFlowTest {
                 assertTrue(payload.contains("references"))
                 assertTrue(payload.contains("快门速度"))
                 assertFalse(payload.contains("提问专用要求"))
+                if (streaming) {
+                    assertTrue(JSONObject(payload).getBoolean("stream"))
+                    compose.waitUntil(3500) {
+                        val progress = CommentSearchLaunchTest.field(hook, "summaryProgress") as? ChatCompletionClient.ReportProgress
+                        progress?.phase() == ChatCompletionClient.ReportProgress.Phase.GENERATING
+                    }
+                    compose.runOnUiThread {
+                        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(450, TimeUnit.MILLISECONDS)
+                    }
+                    compose.waitUntil(2000) {
+                        compose.onAllNodesWithText("等待正文", substring = true).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    compose.onNodeWithTag("comment.question.answer").assertDoesNotExist()
+                }
+                if (cancel) {
+                    compose.runOnIdle {
+                        val waiting = CommentSearchLaunchTest.field(hook, "summaryDialog") as android.app.AlertDialog
+                        waiting.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+                    }
+                    compose.runOnIdle {
+                        assertNull(CommentSearchLaunchTest.field(hook, "summaryTask"))
+                        assertNull(CommentSearchLaunchTest.field(hook, "summaryProgress"))
+                    }
+                    compose.onNodeWithTag("comment.question.answer").assertDoesNotExist()
+                } else {
+                    compose.waitUntil(10000) {
+                        compose.onAllNodesWithText("总结完成", substring = true).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    compose.onNodeWithTag("comment.question.answer").assertIsDisplayed()
+                }
                 assertEquals(1,server.requestCount)
             } finally {
                 compose.runOnUiThread {

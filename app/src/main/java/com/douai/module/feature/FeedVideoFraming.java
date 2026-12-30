@@ -15,6 +15,10 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
+import android.view.animation.Animation;
+import android.view.animation.AnimationSet;
+import android.view.animation.ScaleAnimation;
+import android.view.animation.TranslateAnimation;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import com.douai.module.config.VideoCropSettings;
@@ -42,6 +46,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     private static final int MAX_LOOKAHEAD=2*LOOKAHEAD_PAGES;
     private static final long LOOKAHEAD_BUDGET_NS=2_000_000;
     private static final int PAGER_DRAGGING=1;
+    private static final long RETURN_SETTLE_MS=600;
     private static final double MIN_VISIBLE_FRACTION=.75;
     private static volatile WeakReference<FeedVideoFraming> activeGlass=new WeakReference<>(null);
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -66,7 +71,9 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     private WeakReference<View> root=new WeakReference<>(null);
     private ViewTreeObserver observer;
     private ViewTreeObserver.OnPreDrawListener pendingFrame;
-    private boolean ordinaryFrameRequested;
+    private boolean ordinaryFrameRequested,paused;
+    private ViewTreeObserver.OnPreDrawListener transitionDraw;
+    private long settleUntil;
     private final AtomicLong layoutEpoch=new AtomicLong();
     private LayoutRecovery pendingLayoutRecovery;
     private boolean observingAttachment;
@@ -188,9 +195,19 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         cover=nativeDecorations?installCover(api,loader,log):null;
         try {
             for(Method method:new Method[]{select,resume}) hooks.add(api,method,c->{
-                Object result=c.proceed(), h=c.getThisObject();onMain(()->select(h));return result;
+                Object result=c.proceed(), h=c.getThisObject();onMain(()->select(h,method==resume));return result;
             });
-            hooks.add(api,pause,c->{Object result=c.proceed(),h=c.getThisObject();onMain(()->{if(holder.get()==h)leaveCurrent();});return result;});
+            if(HostAdaptation.is413Or417(profile)){
+                for(Method method:new Method[]{type.getDeclaredMethod("onHolderResume",int.class),
+                        type.getDeclaredMethod("onPanelHandlePageResume")}){
+                    hooks.add(api,method,c->{
+                        Object result=c.proceed(),h=c.getThisObject();
+                        if(active())onMain(()->pageResumed(h));
+                        return result;
+                    });
+                }
+            }
+            hooks.add(api,pause,c->{Object result=c.proceed(),h=c.getThisObject();onMain(()->pause(h));return result;});
             hooks.add(api,screenChange,c->{Object result=c.proceed();
                 if(active() && "comment_panel".equals(c.getArg(0))) onMain(()->{
                     releaseCover();clearIncoming();leaving.clear();requestFrame(true);
@@ -248,7 +265,11 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 releaseCover();
                 geometry.coverAlignment.restore();
                 geometry.colours.clearTopBinding();
-                if(getWork.invoke(h)!=work)geometry.restore();
+                if(getWork.invoke(h)!=work){
+                    paused=false;
+                    settleUntil=0;
+                    geometry.restore();
+                }
             }
         }catch(ReflectiveOperationException | RuntimeException | LinkageError unavailable){/* Preserve the host bind. */}
         Object result=chain.proceed();
@@ -382,6 +403,9 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         cropSettings=settings;
         onMain(()->{
             if(closed || cropSettings!=settings)return;
+            paused=false;
+            settleUntil=0;
+            stopTransitionWatch();
             if(bottomSpace!=null)bottomSpace.release();
             releaseCover();
             geometry.restore();
@@ -421,7 +445,33 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             requestFrame(true);
         });
     }
-    private void select(Object h) {
+    private void pageResumed(Object h){
+        if(!active())return;
+        if(holder.get()==h){
+            paused=false;
+            settleUntil=SystemClock.uptimeMillis()+RETURN_SETTLE_MS;
+            requestFrame(true);
+            return;
+        }
+        try{
+            View card=(View)rootField.get(h);
+            Object feed=feed(h);
+            if(card!=null && card.isShown() && card.getWindowVisibility()==View.VISIBLE
+                    && card.getGlobalVisibleRect(new Rect()) && getCurrent.getDeclaringClass().isInstance(feed)
+                    && getCurrent.invoke(feed)==h)select(h,true);
+        }catch(ReflectiveOperationException | RuntimeException unavailable){/* Keep the current card. */}
+    }
+    private void pause(Object h){
+        if(holder.get()!=h)return;
+        // The comment panel can pause playback while the same card remains selected.
+        if(!active() || !geometry.changed()){leaveCurrent();return;}
+        invalidateLayoutRecovery();
+        releaseCover();
+        firstFrames.deselected();
+        paused=true;
+        requestFrame(false);
+    }
+    private void select(Object h,boolean resumed) {
         if(closed)return;
         try{
             View card=(View)rootField.get(h);
@@ -431,6 +481,8 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 geometry=prepared==null?leaving.take(card):prepared;
                 holder=new WeakReference<>(h);root=new WeakReference<>(card);
             }
+            if(paused || resumed)settleUntil=SystemClock.uptimeMillis()+RETURN_SETTLE_MS;
+            paused=false;
             if(nativeDecorations && active() && card!=null && card.isAttachedToWindow())lookahead.select(card,feed(h));
             if(active()){traceSelection(h);observe();requestFrame(true);}
         }catch(ReflectiveOperationException | RuntimeException e){unbind();}
@@ -443,16 +495,20 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         if(tree.isAlive() && observer!=tree){stopObservingDraws();observer=tree;tree.addOnGlobalLayoutListener(this);}
     }
     private void stopObserving(){
+        paused=false;
+        settleUntil=0;
         stopObservingDraws();
         View v=root.get();if(v!=null && observingAttachment)v.removeOnAttachStateChangeListener(this);
         observingAttachment=false;
     }
     private void stopObservingDraws(){
+        stopTransitionWatch();
         cancelFrame();
         if(observer!=null && observer.isAlive())observer.removeOnGlobalLayoutListener(this);observer=null;
     }
     @Override public void onViewAttachedToWindow(View v){
         if(v!=root.get() || !active())return;
+        settleUntil=SystemClock.uptimeMillis()+RETURN_SETTLE_MS;
         Object selected=holder.get();
         if(nativeDecorations && selected!=null){
             try{lookahead.select(v,feed(selected));}
@@ -460,7 +516,17 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         }
         traceSelection(selected);observe();requestFrame(true);
     }
-    @Override public void onViewDetachedFromWindow(View v){if(v==root.get()){invalidateLayoutRecovery();stopObservingDraws();releaseCover();geometry.restore();geometry.colours.clearTopBinding();firstFrames.deselected();}}
+    @Override public void onViewDetachedFromWindow(View v){
+        if(v!=root.get())return;
+        paused=false;
+        settleUntil=0;
+        invalidateLayoutRecovery();
+        stopObservingDraws();
+        releaseCover();
+        geometry.restore();
+        geometry.colours.clearTopBinding();
+        firstFrames.deselected();
+    }
     @Override public void onGlobalLayout(){requestFrame(false);}
     private void requestFrame(boolean invalidate){requestFrame(invalidate,true);}
     private void requestFrame(boolean invalidate,boolean ordinary){
@@ -499,6 +565,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         try {
             if(work==null || video==null || getWork.invoke(h)!=work || getVideo.invoke(work)!=video){
                 // A later host layout can touch the renderer before its next work is bound.
+                settleUntil=0;
                 invalidateLayoutRecovery();
                 return null;
             }
@@ -560,6 +627,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
     private void invalidateLayoutRecovery(){
         layoutEpoch.incrementAndGet();
         pendingLayoutRecovery=null;
+        stopTransitionWatch();
     }
 
     private record LayoutRecovery(long epoch,Geometry geometry,float ownedScale,Object holder,Object item,
@@ -573,6 +641,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
 
     private void apply(LayoutRecovery recovery,boolean ordinary){
         if(!active())return;
+        stopTransitionWatch();
         try { if(!applyToCurrent(recovery) && ordinary){releaseCover();geometry.restore();} }
         catch(ReflectiveOperationException | RuntimeException | LinkageError ignored){
             if(ordinary){releaseCover();geometry.restore();}
@@ -594,7 +663,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         if(state==null)return false;
         boolean showingComments=Boolean.TRUE.equals(comments.invoke(state,true));
         Object work=getWork.invoke(h);
-        if(!showingComments)traceDraw(feed,work);
+        if(!showingComments && !paused)traceDraw(feed,work);
         if(!ordinary(work))return false;
         Object video=getVideo.invoke(work), player=getPlayer.invoke(h);
         if(video==null || player==null)return false;
@@ -614,42 +683,60 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 && recovery.work()==work && recovery.video()==video && recovery.player()==player
                 && geometry.hasResetRenderer(render,recovery.ownedScale());
         if(recovery!=null && !recoverScale)return false;
-        if(showingComments || geometry.heldForComments){
-            if(rootField.get(h)!=card || !geometry.matchesCrop(work,render,card))return false;
-            // The panel animates the renderer and its parents. Keep the existing crop in
-            // their local coordinates until the host has finished closing the panel.
-            if(showingComments || closingAnimation(render,card)){
-                releaseCover();
-                geometry.holdCrop(render,recoverScale);
-                return true;
-            }
-            geometry.finishComments();
+        if(rootField.get(h)!=card || render==null)return false;
+        boolean owned=geometry.matchesCrop(work,render,card);
+        if(!owned && !within(render,card))return false;
+        boolean holding=showingComments || paused;
+        if(holding && !owned)return false;
+        if(!owned && geometry.changed())geometry.restore();
+        View moving=holding?null:geometry.movingLayer(render,card,owned || settling());
+        if(holding || moving!=null){
+            releaseCover();
+            if(owned)geometry.holdCrop(render,card,showingComments || moving!=null);
+            watchTransition(moving,holding);
+            return true;
+        }
+        if(owned){
+            if(geometry.held)settleUntil=SystemClock.uptimeMillis()+RETURN_SETTLE_MS;
+            geometry.finishTransition();
         }
         if(bottomSpace!=null
                 && HostTargets.read(feed,"f") instanceof View pager
                 && HostTargets.read(feed,"j") instanceof View space) {
             bottomSpace.observe(feed,card,pager,space);
         }
-        boolean applied=geometry.frame(render,card,sw,sh,mode,recoverScale,work);
+        boolean applied=geometry.frame(render,card,sw,sh,mode,recoverScale,work,true);
         if(applied){
             syncColouring(h,feed,work,card,render);
             syncCover(h,feed,work,card,render);
+            if(geometry.changed() && settling())watchTransition(null,false);
         }
         report(work,render,card,sw,sh,applied);
         return applied;
     }
 
-    private boolean closingAnimation(View render,View card){
-        for(View v=render;v!=null;v=v.getParent() instanceof View parent?parent:null){
-            android.view.animation.Animation animation=v.getAnimation();
-            if(animation!=null){
-                // Observe the host's next draw without driving a fillAfter animation.
-                if(!animation.hasEnded())requestFrame(false);
+    private boolean settling(){return settleUntil!=0 && SystemClock.uptimeMillis()<settleUntil;}
+    private void stopTransitionWatch(){
+        if(transitionDraw!=null && observer!=null && observer.isAlive())observer.removeOnPreDrawListener(transitionDraw);
+        transitionDraw=null;
+    }
+    // Host animations and property resets can finish without a layout. Observe natural draws
+    // only, and revalidate the complete binding before writing any compositor property.
+    private void watchTransition(View moving,boolean holding){
+        if(observer==null || !observer.isAlive())return;
+        Geometry watched=geometry;
+        transitionDraw=new ViewTreeObserver.OnPreDrawListener(){
+            @Override public boolean onPreDraw(){
+                if(transitionDraw!=this || pendingFrame!=null)return true;
+                if(!active() || geometry!=watched || (!holding && moving==null && !settling()))stopTransitionWatch();
+                else if(moving!=null && !watched.moving(moving,true)){
+                    settleUntil=SystemClock.uptimeMillis()+RETURN_SETTLE_MS;
+                    apply(null,true);
+                }else if(watched.scaleReset() && watched.canHoldScale(watched.framedRenderer.get(),root.get()))apply(null,true);
                 return true;
             }
-            if(v==card)break;
-        }
-        return false;
+        };
+        observer.addOnPreDrawListener(transitionDraw);
     }
 
     private void syncColouring(Object h,Object feed,Object work,View card,View render) {
@@ -1000,7 +1087,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             if(video==null || render==null){geometry.restore();return;}
             int sw=width.getInt(video),sh=height.getInt(video);
             Mode mode=cropSettings.modeFor(sw,sh);
-            if(mode==Mode.OFF || !geometry.frame(render,card,sw,sh,mode,false,work)){geometry.restore();return;}
+            if(mode==Mode.OFF || !geometry.frame(render,card,sw,sh,mode,false,work,false)){geometry.restore();return;}
             if(nativeDecorations)geometry.colours.syncDecorations(card);
             if(cover!=null){
                 try{cover.alignPreview(card,render,params.get(h),work,geometry.target.get()==render && geometry.clean(render),
@@ -1045,7 +1132,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
         private WeakReference<View> target=new WeakReference<>(null);
         private WeakReference<View> framedRenderer=new WeakReference<>(null);
         private WeakReference<Object> framedWork=new WeakReference<>(null);
-        private boolean heldForComments;
+        private boolean held;
         private final Matrix matrix=new Matrix();
         private final FeedColourBandLease colours=new FeedColourBandLease();
         private final FeedFramingCover.Alignment coverAlignment=new FeedFramingCover.Alignment();
@@ -1071,27 +1158,71 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             return changed() && work==framedWork.get() && render!=null && render==framedRenderer.get()
                     && render.isAttachedToWindow() && within(render,layer) && within(layer,card);
         }
-        private void holdCrop(View render,boolean recoverScale){
-            if(!heldForComments){
-                heldForComments=true;
+        private boolean scaleReset(){
+            View layer=target.get();
+            return layer!=null && scale!=1f && layer.getScaleX()==1f && layer.getScaleY()==1f;
+        }
+        private boolean canHoldScale(View render,View card){
+            if(render==null || !render.isShown()
+                    || render instanceof TextureView texture && !texture.getTransform(matrix).isIdentity())return false;
+            for(View v=render;v!=null;v=v.getParent() instanceof View parent?parent:null){
+                if(v.getRotation()!=0 || v.getRotationX()!=0 || v.getRotationY()!=0
+                        || v.getClipBounds()!=null || v.getClipToOutline())return false;
+                if(v==card)return true;
+            }
+            return false;
+        }
+        private void holdCrop(View render,View card,boolean suspendDecorations){
+            if(suspendDecorations && !held){
+                held=true;
                 coverAlignment.restore();
                 colours.suspend();
             }
-            if(recoverScale){
-                render.setScaleX(scale);
-                render.setScaleY(scale);
-            }
-        }
-        private void finishComments(){
-            heldForComments=false;
-            // Native panel layout may clear our centering offset when it restores the video.
+            if(!scaleReset() || !canHoldScale(render,card))return;
             View layer=target.get();
+            layer.setScaleX(scale);
+            layer.setScaleY(scale);
+        }
+        private void finishTransition(){
+            held=false;
+            View layer=target.get();
+            if(scaleReset())scale=1f;
+            if(layer.getTranslationX()==0f)tx=0f;
             if(layer.getTranslationY()==0f)ty=0f;
         }
-        boolean frame(View render,View card,int srcW,int srcH) {
-            return frame(render,card,srcW,srcH,Mode.AUTO,false,null);
+        private View movingLayer(View render,View card,boolean checkProperties){
+            for(View v=render;v!=null;v=v.getParent() instanceof View parent?parent:null){
+                if(moving(v,checkProperties))return v;
+                if(v==card)break;
+            }
+            return null;
         }
-        private boolean frame(View render,View card,int srcW,int srcH,Mode mode,boolean recoverScale,Object work) {
+        private boolean moving(View v,boolean checkProperties){
+            if(blockingAnimation(v))return true;
+            if(!checkProperties)return false;
+            if(held && (v.getClipBounds()!=null || v.getClipToOutline()
+                    || v instanceof TextureView texture && !texture.getTransform(matrix).isIdentity()))return true;
+            boolean ours=v==target.get();
+            float expected=ours?scale:1f;
+            return ((v.getScaleX()!=expected || v.getScaleY()!=expected) && (v.getScaleX()!=1f || v.getScaleY()!=1f))
+                    || (v.getTranslationX()!=0f && (!ours || v.getTranslationX()!=tx))
+                    || (v.getTranslationY()!=0f && (!ours || v.getTranslationY()!=ty));
+        }
+        private static boolean blockingAnimation(View v){
+            Animation a=v.getAnimation();
+            if(a==null)return false;
+            // The Surface presenter retains its completed VideoScaling set on the view.
+            if(!(v instanceof SurfaceView) || !(a instanceof AnimationSet set) || !set.hasEnded()
+                    || !set.getFillAfter() || set.getAnimations().isEmpty())return true;
+            for(Animation child:set.getAnimations()){
+                if(!(child instanceof ScaleAnimation || child instanceof TranslateAnimation))return true;
+            }
+            return false;
+        }
+        boolean frame(View render,View card,int srcW,int srcH) {
+            return frame(render,card,srcW,srcH,Mode.AUTO,false,null,false);
+        }
+        private boolean frame(View render,View card,int srcW,int srcH,Mode mode,boolean recoverScale,Object work,boolean selected) {
             rawX=rawY=Integer.MIN_VALUE;reason="unsupported_surface_or_clip";blockedLayer="none";
             if(!recoverScale)coversNativeVerticalGap=false;
             if(!(render instanceof SurfaceView || render instanceof TextureView) || !(card instanceof ViewGroup)
@@ -1118,7 +1249,8 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 if(!(v.getParent() instanceof ViewGroup p))return reject("renderer_outside_card","ancestry");
                 // A clip in an unrelated window branch must not mask a wrong-card rejection.
                 if(rejected==null){
-                    rejected=recoverScale && v==render?transformRejection(v,1f):transformRejection(v);
+                    float expected=recoverScale && v==render?1f:v==target.get()?scale:1f;
+                    rejected=transformRejection(v,expected,selected && v==render);
                     if(rejected!=null)rejectedLayer=v==render?"render":"media_parent";
                 }
                 x+=v.getLeft()-p.getScrollX();y+=v.getTop()-p.getScrollY();v=p;
@@ -1218,9 +1350,12 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
             return transformRejection(v,v==target.get()?scale:1f);
         }
         private String transformRejection(View v,float expectedScale) {
+            return transformRejection(v,expectedScale,false);
+        }
+        private String transformRejection(View v,float expectedScale,boolean selectedRender) {
             boolean ours=v==target.get();
             if(v.getRotation()!=0 || v.getRotationX()!=0 || v.getRotationY()!=0)return "native_rotation";
-            if(v.getAnimation()!=null)return "native_animation";
+            if(v.getAnimation()!=null && (!selectedRender || blockingAnimation(v)))return "native_animation";
             if(v.getClipBounds()!=null || v.getClipToOutline())return "native_clip";
             if(v.getScaleX()!=expectedScale || v.getScaleY()!=expectedScale)return "native_scale";
             if(v.getTranslationX()!=(ours?tx:0) || v.getTranslationY()!=(ours?ty:0))return "native_translation";
@@ -1238,7 +1373,7 @@ final class FeedVideoFraming implements AutoCloseable, ViewTreeObserver.OnGlobal
                 if(ty!=0 && v.getTranslationY()==ty)v.setTranslationY(0);
             }
             target.clear();scale=1;tx=0;ty=0;
-            framedRenderer.clear();framedWork.clear();heldForComments=false;
+            framedRenderer.clear();framedWork.clear();held=false;
         }
     }
 

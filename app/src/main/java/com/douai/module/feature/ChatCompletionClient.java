@@ -357,10 +357,21 @@ public final class ChatCompletionClient {
 
     public synchronized String replyLocalReport(String prompt, AiModelSettings settings, String task,
                                                String document, ReportProgress progress) throws Exception {
+        return requestReport("local-analytics", prompt, settings.selected(), task, document, progress);
+    }
+
+    synchronized String replyLoadedComments(String prompt, AiModelSettings settings, String task,
+                                           String document, ReportProgress progress) throws Exception {
         AiModelConfig model = settings.selected();
+        model.validate(true);
+        return requestReport("loaded-comment-summary", prompt, model, task, document, progress);
+    }
+
+    private String requestReport(String conversation, String prompt, AiModelConfig model, String task,
+                                 String document, ReportProgress progress) throws Exception {
         RequestDeadline deadline = new RequestDeadline(System.nanoTime(), model.timeoutSeconds, progress);
         progress.deadline = deadline;
-        return sendBoundedStream(model, "local-analytics", prompt, Collections.emptyList(), task, false, document,
+        return sendBoundedStream(model, conversation, prompt, Collections.emptyList(), task, false, document,
                 ignored -> progress.phase = ReportProgress.Phase.SENT, MAX_STRUCTURED_REPLY_CHARS, null, null, deadline, null);
     }
 

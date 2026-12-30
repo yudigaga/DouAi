@@ -652,6 +652,280 @@ public class FeedVideoFramingTest {
         } finally {HostAdaptation.setCurrentProfile(previous);}
     }
 
+    @Test public void nativeAnimationBeforeTheCommentSignalKeepsTheWideVideoCrop() throws Throwable {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        try {
+            for(HostAdaptation.Profile profile:List.of(HostAdaptation.PROFILE_413,HostAdaptation.PROFILE_417)){
+                HostAdaptation.setCurrentProfile(profile);
+                try(FramingFixture f=new FramingFixture(true)){
+                    f.holder.work=new Work(new Video(1920,1080));
+                    f.holder.w.layout(0,0,1440,3200);
+                    f.surface.layout(0,1195,1440,2005);
+                    f.surface.setPivotY(405f);
+                    f.select();
+                    ViewTreeObserver tree=f.holder.w.getViewTreeObserver();
+                    tree.dispatchOnPreDraw();
+                    assertEquals(4f/3f,f.surface.getScaleX(),0f);
+                    var animation=new android.view.animation.ScaleAnimation(1f,.6f,1f,.6f);
+                    f.surface.setAnimation(animation);
+                    tree.dispatchOnGlobalLayout();
+                    tree.dispatchOnPreDraw();
+                    assertEquals(4f/3f,f.surface.getScaleX(),0f);
+                    f.comments(true);
+                    tree.dispatchOnPreDraw();
+                    assertSame(animation,f.surface.getAnimation());
+                    assertEquals(4f/3f,f.surface.getScaleY(),0f);
+                }
+            }
+        } finally {HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    @Test public void currentHolderPauseOnEitherSideOfTheCommentSignalPreservesCrop() throws Throwable {
+        for(boolean pauseFirst:new boolean[]{true,false}){
+            try(FramingFixture f=new FramingFixture(true)){
+                ViewTreeObserver tree=f.selectFramed();
+                if(pauseFirst)f.pause();
+                f.comments(true);
+                if(!pauseFirst)f.pause();
+                tree.dispatchOnPreDraw();
+                assertEquals(1.25f,f.surface.getScaleX(),0f);
+                f.resetScale();
+                tree.dispatchOnPreDraw();
+                assertEquals(1.25f,f.surface.getScaleY(),0f);
+                f.comments(false);
+                f.resume();
+                tree.dispatchOnPreDraw();
+                assertEquals(1.25f,f.surface.getScaleX(),0f);
+            }
+        }
+    }
+
+    @Test public void openCommentsRecoverOnlyABothAxisResetOnTheBoundVideo() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.comments(true);
+            tree.dispatchOnPreDraw();
+            int reads=f.holder.workReads;
+            for(int i=0;i<10;i++)tree.dispatchOnPreDraw();
+            assertEquals(reads,f.holder.workReads);
+            f.surface.setScaleX(1f);
+            tree.dispatchOnPreDraw();
+            assertEquals(1f,f.surface.getScaleX(),0f);
+            f.surface.setScaleX(1.6f);
+            f.surface.setScaleY(1.6f);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.6f,f.surface.getScaleY(),0f);
+            f.surface.setTranslationY(-75f);
+            f.resetScale();
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleX(),0f);
+            assertEquals(1.25f,f.surface.getScaleY(),0f);
+            assertEquals(-75f,f.surface.getTranslationY(),0f);
+            f.holder.player=()->new SurfaceView(f.activity);
+            f.resetScale();
+            tree.dispatchOnPreDraw();
+            assertEquals(1f,f.surface.getScaleX(),0f);
+        }
+    }
+
+    @Test public void closingCommentsWaitsForFillAfterAndTheFinalNativeOffset() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.comments(true);
+            tree.dispatchOnPreDraw();
+            var animation=new android.view.animation.ScaleAnimation(.6f,1f,.6f,1f);
+            animation.setFillAfter(true);
+            f.surface.setAnimation(animation);
+            animation.setDuration(300);
+            animation.setStartTime(0);
+            animation.getTransformation(301,new android.view.animation.Transformation());
+            assertTrue(animation.hasEnded());
+            f.holder.w.layout(0,0,270,570);
+            f.surface.setTranslationY(35f);
+            f.comments(false);
+            tree.dispatchOnPreDraw();
+            assertSame(animation,f.surface.getAnimation());
+            f.surface.clearAnimation();
+            tree.dispatchOnPreDraw();
+            assertEquals(35f,f.surface.getTranslationY(),0f);
+            assertEquals(1.25f,f.surface.getScaleY(),0f);
+            f.surface.setTranslationY(0f);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.1875f,f.surface.getScaleY(),0f);
+            assertEquals(285f,f.surface.getY()+f.surface.getHeight()/2f,0f);
+        }
+    }
+
+    @Test public void pageReturnReframesAfterAnimationWithoutAnotherLayout() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.pause();
+            f.holder.w.setVisibility(View.INVISIBLE);
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            f.resetScale();
+            f.holder.w.setVisibility(View.VISIBLE);
+            f.surface.setAnimation(new android.view.animation.ScaleAnimation(.7f,1f,.7f,1f));
+            f.resume();
+            tree.dispatchOnPreDraw();
+            f.surface.clearAnimation();
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleX(),0f);
+            f.resetScale();
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleY(),0f);
+        }
+    }
+
+    @Test public void layoutOutsidePadServiceRestoresOnlyTheResetCropAndRecenters() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            f.surface.layout(0,90,270,570);
+            ViewTreeObserver tree=f.selectFramed();
+            f.resetScale();
+            f.surface.setTranslationY(0f);
+            f.surface.layout(0,80,270,560);
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleX(),0f);
+            assertEquals(-20f,f.surface.getTranslationY(),0f);
+        }
+    }
+
+    @Test public void pageCallbacksRecoverOnlyTheCurrentCardOnBothHosts() throws Throwable {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        try {
+            for(HostAdaptation.Profile profile:List.of(HostAdaptation.PROFILE_413,HostAdaptation.PROFILE_417)){
+                HostAdaptation.setCurrentProfile(profile);
+                try(FramingFixture f=new FramingFixture(true)){
+                    ViewTreeObserver tree=f.selectFramed();
+                    Holder other=f.nextCard();
+                    f.pause();
+                    f.holder.w.setVisibility(View.INVISIBLE);
+                    tree.dispatchOnPreDraw();
+                    f.holder.w.setVisibility(View.VISIBLE);
+                    f.resetScale();
+                    f.harness.invoke(Holder.class.getMethod("onHolderResume",int.class),f.holder,1);
+                    f.bind(f.holder,f.holder.work);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f,f.surface.getScaleX(),0f);
+                    f.resetScale();
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f,f.surface.getScaleY(),0f);
+                    f.pause();
+                    f.resetScale();
+                    f.harness.invoke(Holder.class.getMethod("onPanelHandlePageResume"),f.holder);
+                    f.harness.invoke(Holder.class.getMethod("onHolderResume",int.class),other,2);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f,f.surface.getScaleY(),0f);
+                    assertEquals(1f,other.player.getVideoView().getScaleX(),0f);
+                }
+            }
+        } finally {HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    @Test public void surfaceReturnAllowsCompletedVideoScalingWithoutClearingItsAnimation() throws Throwable {
+        for(boolean scale:new boolean[]{true,false}){
+            try(FramingFixture f=new FramingFixture(true)){
+                ViewTreeObserver tree=f.selectFramed();
+                f.pause();
+                f.holder.w.setVisibility(View.INVISIBLE);
+                tree.dispatchOnPreDraw();
+                f.holder.w.setVisibility(View.VISIBLE);
+                f.resetScale();
+                var animation=new android.view.animation.AnimationSet(true);
+                if(scale)animation.addAnimation(new android.view.animation.ScaleAnimation(.6f,1f,.6f,1f));
+                animation.addAnimation(new android.view.animation.TranslateAnimation(0f,0f,50f,0f));
+                animation.setFillAfter(true);
+                animation.setDuration(300);
+                f.surface.setAnimation(animation);
+                animation.initialize(270,480,270,600);
+                animation.setStartTime(0);
+                f.resume();
+                tree.dispatchOnPreDraw();
+                assertEquals(1f,f.surface.getScaleX(),0f);
+                animation.getTransformation(301,new android.view.animation.Transformation());
+                assertTrue(animation.hasEnded());
+                tree.dispatchOnPreDraw();
+                assertSame(animation,f.surface.getAnimation());
+                assertEquals(1.25f,f.surface.getScaleY(),0f);
+                f.framing.setEnabled(false);
+                assertEquals(1f,f.surface.getScaleX(),0f);
+                assertSame(animation,f.surface.getAnimation());
+            }
+        }
+    }
+
+    @Test public void openCommentsWaitForClipRemovalAndCancelWhenDisabled() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.comments(true);
+            tree.dispatchOnPreDraw();
+            f.surface.setClipBounds(new Rect(0,1,270,480));
+            f.resetScale();
+            tree.dispatchOnPreDraw();
+            assertEquals(1f,f.surface.getScaleX(),0f);
+            f.surface.setClipBounds(null);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleX(),0f);
+            f.framing.setEnabled(false);
+            int reads=f.holder.workReads;
+            tree.dispatchOnPreDraw();
+            assertEquals(reads,f.holder.workReads);
+            assertEquals(1f,f.surface.getScaleY(),0f);
+        }
+    }
+
+    @Test public void pausedCardReattachesWithoutAPageResumeCallback() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            f.selectFramed();
+            f.pause();
+            f.pager.removeView(f.holder.w);
+            assertEquals(1f,f.surface.getScaleY(),0f);
+            f.pager.addView(f.holder.w);
+            f.holder.w.layout(0,0,270,600);
+            f.surface.layout(0,60,270,540);
+            f.holder.w.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleY(),0f);
+        }
+    }
+
+    @Test public void closingPanelDefersResetUntilTemporaryClipClears() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.comments(true);
+            tree.dispatchOnPreDraw();
+            f.surface.setClipBounds(new Rect(0,1,270,480));
+            f.resetScale();
+            f.comments(false);
+            tree.dispatchOnPreDraw();
+            assertEquals(1f,f.surface.getScaleY(),0f);
+            f.surface.setClipBounds(null);
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleY(),0f);
+        }
+    }
+
+    @Test public void unrelatedSurfaceAnimationIsNeverClearedOrReplacedOnPageReturn() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            var animation=new android.view.animation.AnimationSet(true);
+            animation.addAnimation(new android.view.animation.AlphaAnimation(.4f,1f));
+            animation.setFillAfter(true);
+            f.surface.setAnimation(animation);
+            animation.initialize(270,480,270,600);
+            animation.setStartTime(0);
+            animation.getTransformation(301,new android.view.animation.Transformation());
+            assertTrue(animation.hasEnded());
+            f.resume();
+            ViewTreeObserver tree=f.holder.w.getViewTreeObserver();
+            tree.dispatchOnPreDraw();
+            assertSame(animation,f.surface.getAnimation());
+            assertEquals(1f,f.surface.getScaleY(),0f);
+            f.surface.clearAnimation();
+            tree.dispatchOnPreDraw();
+            assertEquals(1.25f,f.surface.getScaleY(),0f);
+        }
+    }
+
     @Test public void commentsKeepTheCurrentCropThroughNativeAnimationAndReframeOnClose() throws Throwable {
         HostAdaptation.Profile previous=HostAdaptation.currentProfile();
         try {
@@ -701,6 +975,9 @@ public class FeedVideoFramingTest {
             float offset=media.getTranslationY();
             f.comments(true);
             texture.setTranslationY(-20f);
+            tree.dispatchOnPreDraw();
+            media.setScaleX(1f);
+            media.setScaleY(1f);
             tree.dispatchOnPreDraw();
             assertEquals(1.25f,media.getScaleY(),0f);
             assertEquals(offset,media.getTranslationY(),0f);
@@ -1285,6 +1562,9 @@ public class FeedVideoFramingTest {
             tree.dispatchOnPreDraw();
             assertEquals(0f, colours.getTransitionAlpha(), 0f);
 
+            f.harness.invoke(Holder.class.getMethod("pause"),behind);
+            tree.dispatchOnPreDraw();
+            assertEquals(0f,colours.getTransitionAlpha(),0f);
             f.holder.A2.mFeedContext.current = f.holder;
             f.select();
             tree.dispatchOnPreDraw();
@@ -1553,6 +1833,9 @@ public class FeedVideoFramingTest {
             String change=HostAdaptation.currentProfile()==HostAdaptation.PROFILE_417?"LJJIJIL":"LJJIJIIJIL";
             harness.invoke(Dialog.class.getMethod(change,String.class,boolean.class),params().mFeedContext.L0,"comment_panel",open);
         }
+        void pause() throws Throwable {harness.invoke(Holder.class.getMethod("pause"),holder);}
+        void resume() throws Throwable {harness.invoke(Holder.class.getMethod("resume"),holder);}
+        void resetScale(){surface.setScaleX(1f);surface.setScaleY(1f);}
         void select() throws Throwable {harness.invoke(Holder.class.getMethod("selected"),holder);}
         ViewTreeObserver selectFramed() throws Throwable {
             select();
@@ -1594,6 +1877,8 @@ public class FeedVideoFramingTest {
 
         public void selected(){}
         public void resume(){}
+        public void onHolderResume(int reason){}
+        public void onPanelHandlePageResume(){}
         public void pause(){}
         public void bind(Work bound){if(beforeBind!=null)beforeBind.run();work=bound;}
         public void bind(Work bound,int position){bind(bound);}

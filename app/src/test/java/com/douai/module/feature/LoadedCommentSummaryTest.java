@@ -44,6 +44,16 @@ public class LoadedCommentSummaryTest {
         assertTrue(summary.contains("references") && question.contains("references"));
     }
 
+    @Test public void summaryFailureMessagesDoNotExposeProviderPayloads() {
+        String timeout = LoadedCommentSummary.failureMessage(new java.net.SocketTimeoutException("sensitive"));
+        String invalid = LoadedCommentSummary.failureMessage(new org.json.JSONException("sensitive"));
+        String network = LoadedCommentSummary.failureMessage(new java.io.IOException("sensitive"));
+        assertTrue(timeout.contains("超时"));
+        assertTrue(invalid.contains("格式"));
+        assertTrue(network.contains("网络"));
+        for (String message : java.util.List.of(timeout, invalid, network)) assertFalse(message.contains("sensitive"));
+    }
+
     @Test public void summarySendsOnlyCurrentTextAndResolvesExactReferences() throws Exception {
         LoadedCommentSummary summary = new LoadedCommentSummary(java.util.List.of(
                 new LoadedCommentIndex.Row("123", "", "可发送评论", "转写", 0, 1, "111111", null, null, 7L, 20L),

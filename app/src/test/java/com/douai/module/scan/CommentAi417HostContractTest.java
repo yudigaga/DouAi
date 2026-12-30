@@ -6,8 +6,10 @@ import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
 import com.android.tools.smali.dexlib2.iface.ClassDef;
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import java.io.File;
 import java.lang.reflect.Modifier;
+import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipFile;
 import org.junit.Test;
@@ -86,6 +88,40 @@ public final class CommentAi417HostContractTest {
             var scoped=method(c2,"LX/0hqc;","LIZ","V",STR);
             assertTrue(Modifier.isStatic(scoped.getAccessFlags()));
             contains(scoped,"Ljava/util/concurrent/ConcurrentHashMap;->remove("+OBJ+")"+OBJ);
+        }
+    }
+
+    @Test public void nativeRequestCancelsTheComposerRefreshAndClearsSkeletonsBeforeTransport() throws Exception {
+        String path = System.getenv("DOUAI_TEST_APK");
+        assumeTrue(path != null && HostApkTestProfile.profile(new File(path)) == HostAdaptation.PROFILE_417);
+        try (ZipFile zip = new ZipFile(path)) {
+            String search = APP + "c2page/impl/newarchitecture/ai/component/SearchAIComponent;";
+            String flow = "LX/0hj1;", cards = "LX/0hme;", clear = "LX/0hlu;";
+            var types = read(zip,23,OWNER,COMP,flow,search,clear);
+            var request = method(types,OWNER,"LIZJ","V",PARAM);
+            var initialize = method(types,OWNER,"LJIIJJI","V",PARAM,"Z");
+            var composerFlow = method(types,COMP,"LJFF",flow);
+            var cancel = method(types,flow,"LLLIILIL","V");
+            var component = method(types,OWNER,"LJI",search);
+            var controller = method(types,search,"LJJIIJZLJL",cards);
+            var constructor = method(types,clear,"<init>","V",cards,"Z");
+            for (var member : List.of(composerFlow,cancel,component,controller,constructor)) {
+                assertTrue(member.toString(), Modifier.isPublic(member.getAccessFlags()));
+                assertFalse(member.toString(), Modifier.isStatic(member.getAccessFlags()));
+            }
+            assertTrue(types.get(clear).getInterfaces().contains("Ljava/lang/Runnable;"));
+            contains(method(types,clear,"run","V"),"clearSkeletonCard","LX/0hno;->LJIIJJI()V");
+            var ordered = List.of(initialize.toString(),composerFlow.toString(),cancel.toString(),component.toString(),
+                    controller.toString(),constructor.toString(),
+                    APP+"base/utils/ThreadUtils;->postOrDirectOnUiThread(Ljava/lang/Runnable;)V",
+                    "ai_flower_stream_request_param");
+            int next = 0;
+            for (var instruction : request.getImplementation().getInstructions()) {
+                if (instruction instanceof ReferenceInstruction ref && ordered.get(next).equals(ref.getReference().toString())) {
+                    if (++next == ordered.size()) break;
+                }
+            }
+            assertEquals("Unmatched native request sequence " + ordered.subList(next,ordered.size()), ordered.size(), next);
         }
     }
 

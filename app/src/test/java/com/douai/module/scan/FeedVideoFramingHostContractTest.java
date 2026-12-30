@@ -51,6 +51,13 @@ public final class FeedVideoFramingHostContractTest {
                     .filter(field -> field.getName().equals(host417 ? "M2" : "A2")).findFirst().orElseThrow();
             assertEquals(feed + "model/VideoItemParams;", params.getType());
             assertEquals(player, method(holder, "getFeedPlayerView").getReturnType());
+            for (String callback : List.of("onHolderResume", "onPanelHandlePageResume")) {
+                Method resume = method(holder, callback);
+                assertEquals("V", resume.getReturnType());
+                assertEquals(callback.equals("onHolderResume") ? List.of("I") : List.of(), resume.getParameterTypes());
+                assertTrue(AccessFlags.PUBLIC.isSet(resume.getAccessFlags()));
+                assertFalse(AccessFlags.STATIC.isSet(resume.getAccessFlags()));
+            }
             Method renderer = method(type(apk, host417 ? 10 : 24, feed + "ui/FeedVideoPlayerView;"), "getVideoView");
             assertEquals(view, renderer.getReturnType());
             assertTrue(calls(renderer, host417 ? "LX/0Hnh;" : "LX/0umc;", "getView"));
