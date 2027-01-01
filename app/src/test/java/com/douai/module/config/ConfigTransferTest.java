@@ -42,6 +42,50 @@ public final class ConfigTransferTest {
         assertEquals(VideoCropSettings.Mode.AUTO, replaced.modeFor(1920, 1080));
     }
 
+    @Test public void hotUpdateSelectionRoundTripsWithoutAddingCatalogHistory() {
+        String entry = "resource:410701:" + "a".repeat(32);
+        String series = "resource_series:410701:" + "c".repeat(32);
+        String tab = "home:410701:" + "d".repeat(32);
+        HotUpdatePolicy policy = new HotUpdatePolicy(HotUpdatePolicy.SELECTED,
+                java.util.Set.of(HotUpdatePolicy.HOME, entry), java.util.Set.of(series, tab));
+        MemoryStore original = new MemoryStore(), copy = new MemoryStore();
+        original.values.put(HotUpdatePolicy.KEY, policy.encode());
+        original.values.put("douai_update_catalog", "fixture-ignored");
+        String exported = ConfigTransfer.export(original, false);
+        assertFalse(exported.contains("fixture-ignored"));
+        ConfigTransfer.apply(copy, ConfigTransfer.inspect(copy, exported));
+        HotUpdatePolicy restored = HotUpdatePolicy.parse(copy.getString(HotUpdatePolicy.KEY, ""));
+        assertEquals(policy.encode(), restored.encode());
+        assertTrue(restored.accepts(HotUpdatePolicy.HOME, null));
+        assertFalse(restored.showTab(tab));
+        assertTrue(restored.accepts(HotUpdatePolicy.RESOURCE, entry, series));
+        assertTrue(restored.accepts(HotUpdatePolicy.RESOURCE, entry));
+        assertFalse(restored.accepts(HotUpdatePolicy.PATCH, entry));
+        assertFalse(restored.accepts(HotUpdatePolicy.RESOURCE, "resource:410701:" + "b".repeat(32)));
+        HotUpdatePolicy follow = HotUpdatePolicy.read(null);
+        assertTrue(follow.accepts(HotUpdatePolicy.RESOURCE, null));
+        assertEquals(HotUpdatePolicy.FOLLOW, HotUpdatePolicy.read("unrecognized").mode);
+        for (String malformed : new String[]{"", "all", "selected\n", "block\npatch\npatch", "selected\nresource:bad",
+                "selected\npatch:410701:invalid", "selected\nhome\n", "follow\nurl", "selected\n" + "a".repeat(32768)}) {
+            assertThrows(IllegalArgumentException.class, () -> ConfigKeys.validate(HotUpdatePolicy.KEY, malformed));
+        }
+    }
+
+    @Test public void maximumFileRulesSurviveBackupAndRuntimeParsing() {
+        java.util.Set<String> files = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < HotUpdatePolicy.MAX_SELECTIONS; i++) {
+            files.add("patch:2147483647:" + "b".repeat(32) + ":" + String.format(java.util.Locale.ROOT, "%032x", i));
+        }
+        HotUpdatePolicy policy = new HotUpdatePolicy(HotUpdatePolicy.EXCEPT, java.util.Set.of(), files);
+        MemoryStore original = new MemoryStore(), restored = new MemoryStore();
+        original.values.put(HotUpdatePolicy.KEY, policy.encode());
+        ConfigTransfer.apply(restored, ConfigTransfer.inspect(restored, ConfigTransfer.export(original, false)));
+        HotUpdatePolicy loaded = HotUpdatePolicy.read(restored.getString(HotUpdatePolicy.KEY, ""));
+        assertEquals(files, loaded.denied);
+        assertFalse(loaded.accepts(HotUpdatePolicy.PATCH, files.iterator().next()));
+        assertThrows(IllegalArgumentException.class, () -> HotUpdatePolicy.parse(policy.encode() + "\nhome"));
+    }
+
     @Test public void importingSeenPreferenceNeverStartsLocalRecording() {
         MemoryStore source = new MemoryStore(); source.values.put("hide_seen_works",true);
         source.values.put("seen_work_days","7");

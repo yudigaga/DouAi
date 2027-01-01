@@ -80,6 +80,7 @@ public final class LiquidGlassRenderingTest {
             }
             assertEquals(125,checks);
             assertEquals(376, f.copy.requests.size());
+            assertEquals(376, backdrop.counts.copies);
             assertSame(held, backdrop.frame());
             backdrop.refresh(view -> null);
             assertEquals(80,backdrop.nextPollMillis());
@@ -607,6 +608,84 @@ public final class LiquidGlassRenderingTest {
                 }
             }
         } finally { activity.finish(); }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void fiveStableLabelsReuseOnlyGlyphWidthsAcrossThreeHundredMaterialDraws() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout navigation = new FrameLayout(activity);
+        for (String value : List.of("首页", "朋友", "消息", "推荐", "我")) {
+            TextView label = new TextView(activity);
+            label.setText(value);
+            label.setTextColor(Color.WHITE);
+            navigation.addView(label);
+        }
+        Bitmap image = Bitmap.createBitmap(160, 48, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(image);
+        try (LiquidGlassBackdrop backdrop = new LiquidGlassBackdrop(navigation, null);
+             LiquidGlassDrawable glass = new LiquidGlassDrawable(navigation, true, backdrop)) {
+            glass.setBounds(0, 0, 160, 48);
+            glass.draw(canvas);
+            assertEquals(5, backdrop.counts.measurements);
+            for (int i = 0; i < 300; i++) glass.draw(canvas);
+            assertEquals(301, backdrop.counts.draws);
+            assertEquals(5, backdrop.counts.measurements);
+            assertTrue(Color.red(image.getPixel(80,24)) < 100);
+            for (int i = 0; i < 5; i++) ((TextView) navigation.getChildAt(i)).setTextColor(Color.BLACK);
+            image.eraseColor(Color.GRAY);
+            glass.draw(canvas);
+            assertTrue(Color.red(image.getPixel(80,24)) > Color.red(Color.GRAY));
+            assertEquals(5, backdrop.counts.measurements);
+
+            TextView title = (TextView) navigation.getChildAt(2);
+            title.setText("新消息");
+            glass.draw(canvas);
+            assertEquals(6, backdrop.counts.measurements);
+            title.getPaint().setTextSize(40);
+            glass.draw(canvas);
+            assertEquals(7, backdrop.counts.measurements);
+            title.setText(new android.text.SpannableString("富文本"),TextView.BufferType.SPANNABLE);
+            glass.draw(canvas);
+            glass.draw(canvas);
+            assertEquals(9, backdrop.counts.measurements);
+            title.setText("输入", TextView.BufferType.EDITABLE);
+            glass.draw(canvas);
+            title.getEditableText().append("中");
+            glass.draw(canvas);
+            assertEquals(11, backdrop.counts.measurements);
+        } finally { image.recycle(); activity.finish(); }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void ancestorOpacityAndCompoundPaddingReweightLabelsWithoutNewMeasurements() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout navigation = new FrameLayout(activity);
+        FrameLayout parent = new FrameLayout(activity);
+        TextView dark = new TextView(activity), light = new TextView(activity);
+        dark.setTextColor(Color.BLACK); dark.setText("WWWWWWWWWW");
+        light.setTextColor(Color.WHITE); light.setText("WW");
+        navigation.addView(parent); parent.addView(dark); navigation.addView(light);
+        dark.layout(0,0,120,36);
+        Bitmap image = Bitmap.createBitmap(160,48,Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(image);
+        try (LiquidGlassBackdrop backdrop = new LiquidGlassBackdrop(navigation, null);
+             LiquidGlassDrawable glass = new LiquidGlassDrawable(navigation,true,backdrop)) {
+            glass.setBounds(0,0,160,48);
+            image.eraseColor(Color.GRAY);
+            glass.draw(canvas);
+            int first = Color.red(image.getPixel(80,24));
+            assertTrue(first > Color.red(Color.GRAY));
+            parent.setAlpha(.01f);
+            image.eraseColor(Color.GRAY);
+            glass.draw(canvas);
+            assertTrue(Color.red(image.getPixel(80,24)) < Color.red(Color.GRAY));
+            parent.setAlpha(1);
+            dark.setPadding(119,0,0,0);
+            image.eraseColor(Color.GRAY);
+            glass.draw(canvas);
+            assertTrue(Color.red(image.getPixel(80,24)) < Color.red(Color.GRAY));
+            assertEquals(2, backdrop.counts.measurements);
+        } finally { image.recycle(); activity.finish(); }
     }
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)

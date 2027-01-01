@@ -10,6 +10,7 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.douai.module.config.ExtendedSettings;
+import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.config.ComponentHideSettings;
 import com.douai.module.config.CustomViewLocator;
 import com.douai.module.config.ComponentHideSettings.Component;
@@ -1882,6 +1883,141 @@ public final class FeedUiHideHookTest {
         assertEquals(View.VISIBLE, comment.getVisibility());
         assertEquals(0.7f, progress.getAlpha(), 0.001f);
         activity.finish();
+    }
+
+    @Test
+    public void duplicateIdsKeepIndependentCorrectionsAndSummarizeOnlyRepeatedSuccesses() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root = new FrameLayout(activity);
+        View a = new View(activity), b = new View(activity);
+        for (View v : List.of(a, b)) {
+            v.setId(2131374347);
+            v.setClickable(true);
+            root.addView(v);
+        }
+        activity.setContentView(root);
+        SharedPreferences prefs = componentPreferences();
+        prefs.edit().putString(Component.LIKE.key, "-2").commit();
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        FeedUiHideHook hook = install(hooks, ExtendedSettings.readFrom(prefs));
+        List<String> lines = Collections.synchronizedList(new java.util.ArrayList<>());
+        assertTrue(DouAiLog.awaitIdle(3000));
+        DouAiLog.setFrameworkSink((priority, json) -> lines.add(json));
+        try {
+            FeedHolderFixture target = holder(root);
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), target);
+            idleMainLooper();
+            assertTrue(DouAiLog.awaitIdle(3000));
+            assertTrue(lines.stream().anyMatch(s -> s.contains("matched_count=2") && s.contains("gone=2")));
+            int before = hook.getHostStateResets();
+            for (int frame = 0; frame < 30; frame++) {
+                a.setVisibility(View.VISIBLE);
+                b.setVisibility(View.VISIBLE);
+                root.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(View.GONE, a.getVisibility());
+                assertEquals(View.GONE, b.getVisibility());
+                assertFalse(a.isClickable());
+                assertFalse(b.isClickable());
+            }
+            assertEquals(before + 60, hook.getHostStateResets());
+            assertTrue(DouAiLog.awaitIdle(5000));
+            assertEquals(2, lines.stream().filter(s -> s.contains("trigger=host_state_changed")
+                    && s.contains("operation_started")).count());
+            assertTrue(lines.toString(), lines.stream().anyMatch(s -> s.contains("repeated_readback") && s.contains("count=58")));
+            target.aid = "other";
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), target);
+            idleMainLooper();
+            a.setVisibility(View.VISIBLE);
+            root.getViewTreeObserver().dispatchOnPreDraw();
+            assertTrue(DouAiLog.awaitIdle(3000));
+            assertEquals(3, lines.stream().filter(s -> s.contains("trigger=host_state_changed")
+                    && s.contains("operation_started")).count());
+        } finally {
+            DouAiLog.setFrameworkSink(null);
+            hook.close();
+            idleMainLooper();
+            assertTrue(a.isClickable());
+            activity.finish();
+        }
+    }
+
+    @Test
+    public void hiddenFadeCoalescesButRestoresTheLatestNativeAlpha() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root = new FrameLayout(activity);
+        View view = new View(activity);
+        view.setId(2131374347);
+        root.addView(view);
+        activity.setContentView(root);
+        SharedPreferences prefs = componentPreferences();
+        prefs.edit().putString(Component.LIKE.key, "-1").commit();
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        FeedUiHideHook hook = install(hooks, ExtendedSettings.readFrom(prefs));
+        List<String> lines = Collections.synchronizedList(new java.util.ArrayList<>());
+        assertTrue(DouAiLog.awaitIdle(3000));
+        DouAiLog.setFrameworkSink((priority, json) -> lines.add(json));
+        try {
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), holder(root));
+            idleMainLooper();
+            for (int i = 1; i <= 10; i++) {
+                view.setVisibility(View.VISIBLE);
+                view.setAlpha(i / 20f);
+                root.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(View.INVISIBLE, view.getVisibility());
+                assertEquals(i / 20f, view.getAlpha(), 0f);
+            }
+            assertTrue(DouAiLog.awaitIdle(3000));
+            assertTrue(lines.stream().anyMatch(s -> s.contains("hidden_fade_count=9")
+                    && s.contains("min_alpha=0.1;max_alpha=0.5;last_alpha=0.5")));
+        } finally {
+            DouAiLog.setFrameworkSink(null);
+            hook.close();
+            idleMainLooper();
+            assertEquals(View.VISIBLE, view.getVisibility());
+            assertEquals(.5f, view.getAlpha(), 0f);
+            activity.finish();
+        }
+    }
+
+    @Test
+    public void rejectedControlWriteAndFirstRecoveryAreNeverFoldedIntoSuccesses() throws Throwable {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root = new FrameLayout(activity);
+        class ProtectedView extends View {
+            boolean reject = true;
+            ProtectedView() { super(activity); }
+            @Override public void setVisibility(int value) {
+                if (!reject || value != GONE) super.setVisibility(value);
+            }
+        }
+        ProtectedView view = new ProtectedView();
+        view.setId(2131374347);
+        root.addView(view);
+        activity.setContentView(root);
+        SharedPreferences prefs = componentPreferences();
+        prefs.edit().putString(Component.LIKE.key, "-2").commit();
+        Map<String, XposedInterface.Hooker> hooks = new HashMap<>();
+        FeedUiHideHook hook = install(hooks, ExtendedSettings.readFrom(prefs));
+        List<String> lines = Collections.synchronizedList(new java.util.ArrayList<>());
+        assertTrue(DouAiLog.awaitIdle(3000));
+        DouAiLog.setFrameworkSink((priority, json) -> lines.add(json));
+        try {
+            intercept(hooks.get("DouAi.FeedUi.VideoResume"), holder(root));
+            idleMainLooper();
+            assertEquals(View.VISIBLE, view.getVisibility());
+            view.reject = false;
+            root.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.GONE, view.getVisibility());
+            assertTrue(DouAiLog.awaitIdle(3000));
+            assertTrue(lines.stream().anyMatch(s -> s.contains("view_properties_differ") && s.contains("unconfirmed")));
+            assertTrue(lines.stream().anyMatch(s -> s.contains("trigger=component_recheck")));
+            assertTrue(lines.stream().anyMatch(s -> s.contains("view_properties_readback")));
+        } finally {
+            DouAiLog.setFrameworkSink(null);
+            hook.close();
+            idleMainLooper();
+            activity.finish();
+        }
     }
 
     @Test

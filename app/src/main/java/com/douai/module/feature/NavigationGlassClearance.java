@@ -31,12 +31,21 @@ public final class NavigationGlassClearance implements AutoCloseable {
     private static final String DANMAKU_CLIP="com.ss.android.ugc.aweme.feed.danmaku.view.DanmakuVisibilityFrameLayout";
     private static final int DIGG_ANIMATION=0x7f0a30ca,DIGG_FRAME=0x7f0a30d6,DIGG_ACTION=0x7f0a30eb,DIGG_CLIP=0x7f0a30de;
     private final View root;
+    private final LiquidGlassCounters counts;
     private final Function<View,RectF> restingBounds;
     private final BiFunction<View,Integer,RectF> retainedBounds;
     private final Map<View,Branch> branches=new IdentityHashMap<>();
     private final Map<View,WindowProgress> windowProgress=new IdentityHashMap<>();
     private final Set<View> blocked=identities();
     private final Set<View> knownNavigation=identities();
+    private final List<Nav> bottoms=new ArrayList<>(),footerObstacles=new ArrayList<>();
+    private final List<Branch> activeBranches=new ArrayList<>();
+    private final List<Plan> plans=new ArrayList<>();
+    private final List<RectF> boxes=new ArrayList<>();
+    private final List<RectF> scratchRects=new ArrayList<>();
+    private final IdentityHashMap<View,RectF> measuredBounds=new IdentityHashMap<>();
+    private final IdentityHashMap<View,Matrix> parentTransforms=new IdentityHashMap<>();
+    private int rectCount;
     private long revision,signature;
     private int progressMotionMargin;
     void setProgressMotionMargin(int pixels){progressMotionMargin=Math.max(0,pixels);}
@@ -49,6 +58,12 @@ public final class NavigationGlassClearance implements AutoCloseable {
     }
 
     NavigationGlassClearance(View root,Function<View,RectF> restingBounds,BiFunction<View,Integer,RectF> retainedBounds) {
+        this(root,restingBounds,retainedBounds,new LiquidGlassCounters());
+    }
+
+    NavigationGlassClearance(View root,Function<View,RectF> restingBounds,BiFunction<View,Integer,RectF> retainedBounds,
+                             LiquidGlassCounters counts) {
+        this.counts=counts;
         this.root=java.util.Objects.requireNonNull(root);this.restingBounds=java.util.Objects.requireNonNull(restingBounds);
         this.retainedBounds=retainedBounds;
     }
@@ -110,7 +125,7 @@ public final class NavigationGlassClearance implements AutoCloseable {
         syncing=true;
         try {
             boolean changed=discoveryWrite;discoveryWrite=false;blocked.clear();fallbackDetail="none";syncState="evaluating";
-            List<Nav> bottoms=new ArrayList<>();float ceiling=root.getPaddingTop()+gap();
+            float ceiling=root.getPaddingTop()+gap();
             if(navigation!=null)for(View view:navigation) {
                 if(view!=null && within(view,root))knownNavigation.add(view);
                 if(view==null || !effectiveVisible(view) || !within(view,root))continue;
@@ -118,11 +133,10 @@ public final class NavigationGlassClearance implements AutoCloseable {
                 if(!finite(bounds))continue;
                 if(LiquidGlassTargets.hasClass(view,"com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar"))
                     ceiling=Math.max(ceiling,bounds.bottom+gap());
-                else bottoms.add(new Nav(view,new RectF(bounds)));
+                else bottoms.add(new Nav(view,copyBounds(bounds)));
             }
 
             boolean structural=false;
-            List<Branch> activeBranches=new ArrayList<>();
             for(Branch branch:branches.values()) {
                 if(!branchInViewport(branch)){changed|=branch.restore();continue;}
                 activeBranches.add(branch);
@@ -149,13 +163,12 @@ public final class NavigationGlassClearance implements AutoCloseable {
             long input=mix(mix(mix(mix(17,root.getWidth()),root.getHeight()),progressMotionMargin),Math.round(ceiling));
             input=mix(input,activeBranches.size());
             for(View nav:knownNavigation)input=mix(mix(input,System.identityHashCode(nav)),effectiveVisible(nav)?1:0);
-            List<Nav> footerObstacles=new ArrayList<>(bottoms);
+            footerObstacles.addAll(bottoms);
             for(WindowProgress track:windowProgress.values()) {
                 track.adoptHostMargin();input=mix(input,track.inputSignature());
                 changed|=track.sync(bottoms,ceiling);
-                if(track.reservedBounds!=null)footerObstacles.add(new Nav(track.view,new RectF(track.reservedBounds)));
+                if(track.reservedBounds!=null)footerObstacles.add(new Nav(track.view,track.reservedBounds));
             }
-            List<Plan> plans=new ArrayList<>();
             for(Branch branch:activeBranches) {
                 branch.adoptHostMargin();
                 input=mix(input,branch.inputSignature());
@@ -190,7 +203,10 @@ public final class NavigationGlassClearance implements AutoCloseable {
             compactReady=blocked.isEmpty() && !bottoms.isEmpty();
             syncState=blocked.isEmpty()?"applied":"blocked";
             return changed;
-        }finally{syncing=false;}
+        }finally{
+            bottoms.clear();footerObstacles.clear();activeBranches.clear();plans.clear();boxes.clear();
+            measuredBounds.clear();parentTransforms.clear();rectCount=0;syncing=false;
+        }
     }
 
     /** Page ancestry is independent of the footer margins we own; neighboring feed pages are preloaded. */
@@ -536,9 +552,9 @@ public final class NavigationGlassClearance implements AutoCloseable {
             int upper=Math.min(originalTop,budget/2),lower=Math.min(originalBottom,budget-upper);
             upper=Math.min(originalTop,budget-lower);
             boolean changed=false;
-            if(raw.height!=height){raw.height=height;view.setLayoutParams(raw);changed=true;}
+            if(raw.height!=height){raw.height=height;layoutWrite();view.setLayoutParams(raw);changed=true;}
             if(view.getPaddingTop()!=upper || view.getPaddingBottom()!=lower) {
-                view.setPadding(view.getPaddingLeft(),upper,view.getPaddingRight(),lower);changed=true;
+                layoutWrite();view.setPadding(view.getPaddingLeft(),upper,view.getPaddingRight(),lower);changed=true;
             }
             lastHeight=height;heightOwned=height!=originalHeight;
             lastTop=upper;topOwned=upper!=originalTop;lastBottom=lower;bottomOwned=lower!=originalBottom;
@@ -547,12 +563,12 @@ public final class NavigationGlassClearance implements AutoCloseable {
         boolean restorePadding() {
             boolean changed=false;
             if(heightOwned && view.getLayoutParams()==raw && raw.height==lastHeight) {
-                raw.height=originalHeight;view.setLayoutParams(raw);changed=true;
+                raw.height=originalHeight;layoutWrite();view.setLayoutParams(raw);changed=true;
             }
             int upper=topOwned && view.getPaddingTop()==lastTop?originalTop:view.getPaddingTop();
             int lower=bottomOwned && view.getPaddingBottom()==lastBottom?originalBottom:view.getPaddingBottom();
             if(view.getPaddingTop()!=upper || view.getPaddingBottom()!=lower) {
-                view.setPadding(view.getPaddingLeft(),upper,view.getPaddingRight(),lower);changed=true;
+                layoutWrite();view.setPadding(view.getPaddingLeft(),upper,view.getPaddingRight(),lower);changed=true;
             }
             heightOwned=false;topOwned=false;bottomOwned=false;
             return changed;
@@ -593,10 +609,11 @@ public final class NavigationGlassClearance implements AutoCloseable {
             float extra=0;
             for(Nav nav:navigation)if(horizontal(box,nav.bounds))extra=Math.max(extra,box.bottom-nav.bounds.top+progressGap());
             if(box.top-extra<ceiling){reservedBounds=null;return restoreMargin();}
-            reservedBounds=new RectF(box);reservedBounds.offset(0,-extra);
+            if(reservedBounds==null)reservedBounds=new RectF();
+            reservedBounds.set(box);reservedBounds.offset(0,-extra);
             float scale=scaleY(parent);long margin=(long)original+(long)Math.ceil(extra/scale);
             if(margin<Integer.MIN_VALUE || margin>Integer.MAX_VALUE || raw.bottomMargin==(int)margin)return false;
-            raw.bottomMargin=(int)margin;last=(int)margin;owned=last!=original;view.setLayoutParams(raw);
+            raw.bottomMargin=(int)margin;last=(int)margin;owned=last!=original;layoutWrite();view.setLayoutParams(raw);
             refreshTouchAfterLayout();return true;
         }
         boolean restore() {
@@ -608,7 +625,7 @@ public final class NavigationGlassClearance implements AutoCloseable {
         boolean restoreMargin() {
             boolean restore=owned && view.getLayoutParams()==raw && raw.bottomMargin==last;owned=false;
             if(!restore)return false;
-            raw.bottomMargin=original;view.setLayoutParams(raw);refreshTouchAfterLayout();return true;
+            raw.bottomMargin=original;layoutWrite();view.setLayoutParams(raw);refreshTouchAfterLayout();return true;
         }
         void refreshTouchAfterLayout() {
             if(touchRefresh!=null)touchRefresh.removeListener();
@@ -627,7 +644,7 @@ public final class NavigationGlassClearance implements AutoCloseable {
                 // Keep native reach for diagnostics and conservative fallback; routed layouts reserve the View.
                 touchTop=Math.max(0,actual.top-hit.top);touchBottom=Math.max(0,hit.bottom-actual.bottom);
                 touchKnown=true;
-                if(!closed)view.invalidate();
+                if(!closed){counts.invalidations++;view.invalidate();}
             });
         }
     }
@@ -701,7 +718,8 @@ public final class NavigationGlassClearance implements AutoCloseable {
             return null;
         }
         List<RectF> observations() {
-            List<RectF> boxes=new ArrayList<>(recycledObstacles);float shift=rootShift();unknownBounds=false;unknownView=null;
+            boxes.clear();boxes.addAll(recycledObstacles);
+            float shift=rootShift();unknownBounds=false;unknownView=null;
             if(!Float.isFinite(shift))return boxes;
             for(View view:observed)if(effectiveVisible(view)) {
                 if(view.getLayoutParams()!=null && view.getLayoutParams().height==ViewGroup.LayoutParams.MATCH_PARENT){unknownBounds=true;unknownView=view;continue;}
@@ -772,12 +790,12 @@ public final class NavigationGlassClearance implements AutoCloseable {
             if(desired<Integer.MIN_VALUE || desired>Integer.MAX_VALUE)return false;
             int target=(int)desired;if(raw.bottomMargin==target)return false;
             raw.bottomMargin=target;last=target;owned=target!=original;
-            owner.setLayoutParams(raw);return true;
+            layoutWrite();owner.setLayoutParams(raw);return true;
         }
         boolean restore() {
             boolean restore=owned && owner.getLayoutParams()==raw && raw.bottomMargin==last;owned=false;
             if(!restore)return false;
-            raw.bottomMargin=original;owner.setLayoutParams(raw);return true;
+            raw.bottomMargin=original;layoutWrite();owner.setLayoutParams(raw);return true;
         }
     }
 
@@ -935,9 +953,29 @@ public final class NavigationGlassClearance implements AutoCloseable {
                 && !view.hasTransientState() && view.getAnimation()==null && view.getMatrix().isIdentity()
                 && view.getRotationX()==0 && view.getRotationY()==0;
     }
+    // One sync visits the same nodes for the signature, capacity and overlap. Callers offset
+    // their copies. A host layout write can invalidate every descendant immediately.
+    private RectF copyBounds(RectF source) {
+        if(!syncing || rectCount>=256)return new RectF(source);
+        if(rectCount==scratchRects.size())scratchRects.add(new RectF());
+        RectF result=scratchRects.get(rectCount++);
+        result.set(source);
+        return result;
+    }
+    private void layoutWrite(){
+        counts.layoutWrites++;
+        measuredBounds.clear();
+        parentTransforms.clear();
+    }
     private RectF bounds(View view) {
         if(view.getWidth()<=0 || view.getHeight()<=0)return null;
-        RectF box=restingBounds.apply(view);return finite(box)?new RectF(box):null;
+        RectF box=syncing?measuredBounds.get(view):null;
+        if(box==null){
+            box=restingBounds.apply(view);
+            if(!finite(box))return null;
+            if(syncing)measuredBounds.put(view,copyBounds(box));
+        }
+        return copyBounds(box);
     }
     private float scaleY(View view) {
         Matrix map=toRoot(view);if(map==null)return Float.NaN;
@@ -950,6 +988,8 @@ public final class NavigationGlassClearance implements AutoCloseable {
     }
     private Matrix toRoot(View view) {
         if(!within(view,root))return null;
+        Matrix prior=syncing?parentTransforms.get(view):null;
+        if(prior!=null)return prior;
         Matrix map=new Matrix();View current=view;
         for(int depth=0;current!=root && depth<40;depth++) {
             map.postConcat(current.getMatrix());
@@ -957,7 +997,9 @@ public final class NavigationGlassClearance implements AutoCloseable {
             View parent=(View)current.getParent();
             map.postTranslate(current.getLeft()-parent.getScrollX(),current.getTop()-parent.getScrollY());current=parent;
         }
-        return current==root?map:null;
+        if(current!=root)return null;
+        if(syncing)parentTransforms.put(view,map);
+        return map;
     }
     private boolean intersectsRoot(RectF box){return box.right>0 && box.bottom>0 && box.left<root.getWidth() && box.top<root.getHeight();}
     private float progressGap(){return 4*root.getResources().getDisplayMetrics().density+progressMotionMargin;}

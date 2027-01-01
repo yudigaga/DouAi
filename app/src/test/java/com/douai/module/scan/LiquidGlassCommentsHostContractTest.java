@@ -6,7 +6,9 @@ import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.Method;
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
+import com.android.tools.smali.dexlib2.iface.reference.StringReference;
 
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -15,6 +17,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -58,6 +61,10 @@ public final class LiquidGlassCommentsHostContractTest {
             assertEquals(new Node("LinearLayout", sheet, 0), page.get(content));
             assertEquals(new Node("FrameLayout", content, 0), page.get(header));
             assertEquals(new Node(PAGER, content, 0), page.get(pager));
+            if (is417) {
+                assertEquals(new Node("FrameLayout", outer, 0), page.get(0x7f0a2483));
+                assertEquals(new Node("ImageView", 0x7f0a2483, 0), page.get(0x7f0a2528));
+            }
 
             int listContainer = is417 ? 0x7f0a41d6 : current ? 0x7f0a4212 : 0x7f0a42dd;
             int input = is417 ? 0x7f0a5617 : current ? 0x7f0a567f : 0x7f0a5735;
@@ -85,8 +92,10 @@ public final class LiquidGlassCommentsHostContractTest {
         String pageModule = descriptor(COMMENT + "ui.page.CommentPageModule");
         String headerModule = descriptor(COMMENT + "ui.page.header.CommentPageHeaderModule");
         String inputModule = descriptor(COMMENT + "commentlist.inputcontainer.CommentInputContainerUiModule");
-        Set<String> wanted = Set.of(page, list, pageLifecycle, listLifecycle, pageModule, headerModule,
-                inputModule, descriptor(NESTED), descriptor(RECYCLER));
+        String loupe = descriptor("com.ss.android.ugc.aweme.search.entrance.siyuzhanghao.comment.component.CommentPageSearchModule");
+        Set<String> wanted = new HashSet<>(Set.of(page, list, pageLifecycle, listLifecycle, pageModule,
+                headerModule, inputModule, descriptor(NESTED), descriptor(RECYCLER)));
+        if (is417) wanted.addAll(Set.of(loupe, "LX/0cug;"));
         Map<String, ClassDef> types = new HashMap<>();
         try (ZipFile apk = new ZipFile(original);
              var input = new BufferedInputStream(apk.getInputStream(apk.getEntry(is417 ? "classes21.dex" : "classes16.dex")))) {
@@ -95,6 +104,12 @@ public final class LiquidGlassCommentsHostContractTest {
             }
         }
         assertEquals(wanted, types.keySet());
+        if (is417) {
+            assertLoupe(types.get(loupe));
+            assertReferences(method(types.get("LX/0cug;"), "onEventReceive", "V", "LX/0KSG;"),
+                    "LJJIJL", "LJJIL", "setVisibility", "setAlpha");
+            assertFeedSearchSource(original);
+        }
         assertEquals(pageLifecycle, types.get(page).getSuperclass());
         assertEquals(listLifecycle, types.get(list).getSuperclass());
         assertEquals("Landroid/widget/LinearLayout;", types.get(descriptor(NESTED)).getSuperclass());
@@ -110,6 +125,84 @@ public final class LiquidGlassCommentsHostContractTest {
         assertTrue(hasLiteral(method(types.get(pageModule), "LJJIIZ", "V", VIEW), is417 ? 0x7f0a41d5 : 0x7f0a4211));
         assertTrue(hasLiteral(method(types.get(headerModule), "LJJIIZ", "V", VIEW), 0x7f0a28dd));
         assertTrue(hasLiteral(method(types.get(inputModule), "LJJIIZ", "V", VIEW), is417 ? 0x7f0a5617 : 0x7f0a567f));
+    }
+
+    private static void assertFeedSearchSource(File original) throws Exception {
+        String corner = descriptor("com.ss.android.ugc.aweme.homepage.topcorner.ui.TopCornerEntranceView");
+        String component = descriptor("com.ss.android.ugc.aweme.homepage.topcorner.MFTopCornerComponent");
+        Set<String> needed = new HashSet<>(Set.of(corner, component, "LX/1hpE;", "LX/1hpd;"));
+        try (ZipFile apk = new ZipFile(original);
+             var input = new BufferedInputStream(apk.getInputStream(apk.getEntry("classes23.dex")))) {
+            for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
+                if (!needed.remove(type.getType())) continue;
+                if (type.getType().equals(component)) {
+                    assertReferences(method(type, "LLIIIILZ", VIEW, "Ljava/lang/String;"), "getView");
+                } else {
+                    assertEquals("Landroid/widget/FrameLayout;", type.getSuperclass());
+                    assertReferences(method(type, "setVisibility", "V", "I"), "setVisibility");
+                    assertNotNull(method(type, "getView", VIEW));
+                }
+            }
+        }
+        try (ZipFile apk = new ZipFile(original);
+             var input = new BufferedInputStream(apk.getInputStream(apk.getEntry("classes52.dex")))) {
+            for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
+                if (!needed.remove(type.getType())) continue;
+                if (type.getType().equals("LX/1hpE;")) {
+                    assertReferences(method(type, "LJIILJJIL", VIEW), "LLIIIILZ");
+                    continue;
+                }
+                assertTrue(type.getInterfaces().contains("LX/0czI;"));
+                assertReferences(method(type, "Sa", "Ljava/lang/String;"), "feed");
+                assertReferences(method(type, "q7", VIEW), "LJIIIZ");
+                assertReferences(method(type, "fe", VIEW), "LJIIIIZZ");
+                assertReferences(method(type, "LJIIIZ", VIEW), "LJIILJJIL");
+                Method visibility = method(type, "LJI", "V");
+                assertReferences(visibility, "LJIIIZ", "setVisibility");
+                assertTrue(hasLiteral(visibility, 4));
+            }
+        }
+        assertTrue("Missing native feed search source " + needed, needed.isEmpty());
+    }
+
+    @Test public void expandedLoupeTouchDelegatesCheckTheTargetVisibility() throws Exception {
+        File original = originalApk();
+        assumeTrue(HostApkTestProfile.profile(original) == HostAdaptation.PROFILE_417);
+        Set<String> delegates = new HashSet<>(Set.of("LX/1500;", "LX/14zz;"));
+        try (ZipFile apk = new ZipFile(original);
+             var input = new BufferedInputStream(apk.getInputStream(apk.getEntry("classes35.dex")))) {
+            for (ClassDef type : DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input).getClasses()) {
+                if (!delegates.remove(type.getType())) continue;
+                assertEquals("Landroid/view/TouchDelegate;", type.getSuperclass());
+                assertReferences(method(type, "onTouchEvent", "Z", "Landroid/view/MotionEvent;"),
+                        "LIZIZ:" + VIEW, "isShown");
+            }
+        }
+        assertTrue("Missing native touch delegates " + delegates, delegates.isEmpty());
+    }
+
+    private static void assertLoupe(ClassDef module) {
+        Method bind = method(module, "LJJIIZ", "V", VIEW);
+        assertTrue(hasLiteral(bind, 0x7f0a2483));
+        assertTrue(hasLiteral(bind, 0x7f0a2528));
+        assertReferences(bind, "e:Landroid/widget/FrameLayout;", "f:Landroid/widget/ImageView;", "g:Ljava/lang/String;",
+                "Sa", "LJJIJL", "setVisibility", "LJJIJIIJIL");
+        assertReferences(method(module, "LJJIJL", "Z"), "half_screen_top_loupe", "shouldBlockSearchEntrance");
+        assertReferences(method(module, "LJJIIZI", "LX/0czG;", "LX/0czI;"), "q7", "fe", "getDrawable");
+        assertReferences(method(module, "LJJIJIIJIL", "V", "LX/0czG;"), "setImageDrawable", "getParent");
+    }
+
+    private static void assertReferences(Method method, String... names) {
+        Set<String> missing = new HashSet<>(List.of(names));
+        for (var instruction : method.getImplementation().getInstructions()) {
+            if (!(instruction instanceof ReferenceInstruction reference)) continue;
+            var target = reference.getReference();
+            if (target instanceof FieldReference field && field.getDefiningClass().equals(method.getDefiningClass()))
+                missing.remove(field.getName() + ":" + field.getType());
+            if (target instanceof MethodReference call) missing.remove(call.getName());
+            if (target instanceof StringReference literal) missing.remove(literal.getString());
+        }
+        assertTrue(method.getName() + " missing " + missing, missing.isEmpty());
     }
 
     private static File originalApk() {

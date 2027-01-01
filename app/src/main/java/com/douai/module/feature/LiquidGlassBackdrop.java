@@ -40,6 +40,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     private static final long PAUSED_POLL_MS = 240;
     private static final long IMAGE_INTERVAL_MS = 600;
     private static final long MEDIA_RETENTION_MS = 350;
+    final LiquidGlassCounters counts;
     private final View windowRoot;
     private final Consumer<String> log;
     private final Copier copier;
@@ -91,10 +92,19 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
     }
 
     public LiquidGlassBackdrop(View windowRoot, Consumer<String> log) {
-        this(windowRoot, log, PixelCopy::request, SystemClock::uptimeMillis);
+        this(windowRoot, log, new LiquidGlassCounters());
+    }
+
+    LiquidGlassBackdrop(View windowRoot, Consumer<String> log, LiquidGlassCounters counts) {
+        this(windowRoot, log, PixelCopy::request, SystemClock::uptimeMillis, counts);
     }
 
     LiquidGlassBackdrop(View windowRoot, Consumer<String> log, Copier copier, LongSupplier clock) {
+        this(windowRoot, log, copier, clock, new LiquidGlassCounters());
+    }
+
+    private LiquidGlassBackdrop(View windowRoot, Consumer<String> log, Copier copier, LongSupplier clock, LiquidGlassCounters counts) {
+        this.counts = counts;
         this.windowRoot = java.util.Objects.requireNonNull(windowRoot);
         this.log = log;
         this.copier = copier;
@@ -264,6 +274,7 @@ public final class LiquidGlassBackdrop implements AutoCloseable {
             }else if(!geometry.canCopy){
                 complete.onPixelCopyFinished(PixelCopy.ERROR_SOURCE_NO_DATA);
             }else if (geometry.surface!=null) {
+                counts.copies++;
                 copier.request(geometry.surface, bitmap, complete, results);
             } else {
                 Bitmap copied = ((TextureView) source).getBitmap(bitmap);

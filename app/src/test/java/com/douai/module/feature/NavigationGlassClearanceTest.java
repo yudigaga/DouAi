@@ -24,6 +24,31 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(manifest=Config.NONE,sdk=35,qualifiers="w360dp-h800dp-mdpi")
 public class NavigationGlassClearanceTest {
+    @Test public void repeatedBoundsShareOneSyncButHostTranslationIsVisibleOnTheNextDraw() {
+        try (Fixture f=new Fixture()) {
+            int[] queries={0};
+            f.state.close();
+            LiquidGlassCounters counts=new LiquidGlassCounters();
+            f.state=new NavigationGlassClearance(f.root,view->{
+                if(view==f.metadata)queries[0]++;
+                return f.resting(view);
+            },null,counts);
+            f.discover();
+            assertTrue(f.sync());
+            f.layout();
+            long writes=counts.layoutWrites;
+            queries[0]=0;
+            assertFalse(f.sync());
+            assertEquals(1,queries[0]);
+            assertEquals(writes,counts.layoutWrites);
+            long revision=f.state.inputRevision();
+            f.metadata.setTranslationY(12);
+            f.sync();
+            assertEquals(2,queries[0]);
+            assertTrue(f.state.inputRevision()>revision);
+        }
+    }
+
     @Test public void transparentOversizedMetadataUsesItsVisibleContentForCapacityAndRetryInputs() {
         Fixture f=new Fixture();
         try {

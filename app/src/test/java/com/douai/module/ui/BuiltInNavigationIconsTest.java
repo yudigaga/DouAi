@@ -35,7 +35,8 @@ public class BuiltInNavigationIconsTest {
                 {"nav_top:homepage_follow","top/02-following"},{"nav_top:homepage_mediumvideo","top/03-featured"},
                 {"nav_top:homepage_pad_hot","top/04-trending"},{"nav_top:homepage_nearby","top/05-nearby"},
                 {"nav_top:homepage_tablive","top/06-live"},{"nav_top:homepage_mall","top/07-shop"},
-                {"nav_top:homepage_playlet_stream","top/08-drama"},{"nav_top:homepage_familiar","bottom/02-friends"},{"nav_bottom:homepage_publish","bottom/03-create"},
+                {"nav_top:homepage_playlet_stream","top/08-drama"},{"nav_top:homepage_playlet_cinema","top/08-drama"},
+                {"nav_top:homepage_familiar","bottom/02-friends"},{"nav_bottom:homepage_publish","bottom/03-create"},
                 {"nav_bottom:PUBLISH","bottom/03-create"},{"nav_bottom:homepage_follow","top/02-following"},
                 {"nav_bottom:FOLLOW","top/02-following"},{"nav_bottom:homepage_nearby","top/05-nearby"},
                 {"nav_bottom:NEARBY","top/05-nearby"},{"nav_bottom:homepage_mall","top/07-shop"},{"nav_bottom:MALL","top/07-shop"}};

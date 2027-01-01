@@ -22,8 +22,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
+import java.util.Arrays;
 
 /** Draws the navigation background; host content, touch and accessibility stay on the anchor. */
 public final class LiquidGlassDrawable extends Drawable implements AutoCloseable {
@@ -73,6 +72,7 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
     private int alpha = 255;
     private ColorFilter colorFilter;
     private String lastDrawMode;
+    private ToneReader tone;
 
     public LiquidGlassDrawable(View anchor, boolean floating, LiquidGlassBackdrop backdrop) {
         this.anchor = java.util.Objects.requireNonNull(anchor);
@@ -105,7 +105,7 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
         lightX = x; lightY = y;
         specular = null;
         profileRim = null;
-        invalidateSelf();
+        invalidateMaterial();
     }
 
     void refreshTone() {
@@ -116,7 +116,7 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
         if (currentPanelDark == dark && profileSurface == profile) return;
         profileSurface = profile;
         currentPanelDark = dark;
-        invalidateSelf();
+        invalidateMaterial();
     }
 
     /** An already-painted ancestor supplies this card's optical backdrop. */
@@ -124,11 +124,12 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
         if (closed || floating || layeredPanel == layered) return;
         layeredPanel = layered;
         if (layered) clearSample();
-        else invalidateSelf();
+        else invalidateMaterial();
     }
 
     @Override public void draw(Canvas canvas) {
         if (closed || getBounds().isEmpty() || alpha == 0) return;
+        backdrop.counts.draws++;
         shape.set(getBounds());
         float radius = radius(shape.width(),shape.height());
         boolean dark = floating ? darkMaterial(anchor, true) : currentPanelDark;
@@ -346,50 +347,77 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
         profileRim=null;
     }
 
-    private static ArrayList<View> visibleNodes(View scope) {
-        ArrayList<View> nodes = new ArrayList<>();
-        ArrayDeque<View> pending = new ArrayDeque<>();
-        pending.add(scope);
-        int examined = 0;
-        for (int depth = 0; depth <= 8 && !pending.isEmpty() && examined < 96; depth++) {
-            int atDepth = pending.size();
-            for (int i = 0; i < atDepth && examined < 96; i++) {
-                View view = pending.removeFirst(); examined++;
-                if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0) continue;
-                nodes.add(view);
-                if (view instanceof ViewGroup && depth < 8) {
-                    ViewGroup group = (ViewGroup) view;
-                    for (int child = 0; child < group.getChildCount() && pending.size() + examined < 96; child++) {
-                        pending.addLast(group.getChildAt(child));
-                    }
-                }
-            }
-        }
-        return nodes;
+    private boolean darkMaterial(View scope, boolean fallback) {
+        if (tone == null) tone = new ToneReader();
+        return tone.dark(scope, fallback, backdrop.counts);
     }
 
-    private static boolean darkMaterial(View scope, boolean fallback) {
-        float foreground = 0, total = 0;
-        for (View view : visibleNodes(scope)) if (view instanceof TextView) {
-            TextView text = (TextView) view;
-            if (text.length() == 0) continue;
-            int color = text.getCurrentTextColor();
-            float width = text.getPaint().measureText(text.getText().toString());
-            float height = text.getLineHeight() * Math.max(1, text.getLineCount());
-            if (text.getWidth() > 0) width = Math.min(width,
-                    Math.max(0, text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight()));
-            if (text.getHeight() > 0) height = Math.min(height,
-                    Math.max(0, text.getHeight() - text.getCompoundPaddingTop() - text.getCompoundPaddingBottom()));
-            float opacity = 1;
-            for (View current = view; current != scope && current != null;
-                    current = current.getParent() instanceof View ? (View) current.getParent() : null) opacity *= current.getAlpha();
-            float weight = width * height * opacity * Color.alpha(color) / 255f;
-            float brightness = Color.red(color) * .2126f + Color.green(color) * .7152f + Color.blue(color) * .0722f;
-            foreground += (brightness > 160 ? 1 : -1) * weight;
-            total += weight;
+    private static final class LabelWidth {
+        final Paint measured = new Paint();
+        String text;
+        float width;
+    }
+
+    /** The raw glyph width is stable across colour changes. Visibility and weights are live. */
+    private static final class ToneReader {
+        private final View[] nodes = new View[96];
+        private final LabelWidth[] labels = new LabelWidth[nodes.length];
+
+        private float width(TextView label, int index, LiquidGlassCounters counts) {
+            CharSequence text = label.getText();
+            Paint paint = label.getPaint();
+            if (!(text instanceof String plain)) {
+                counts.measurements++;
+                return paint.measureText(text.toString());
+            }
+            LabelWidth entry = labels[index];
+            if (entry == null) entry = labels[index] = new LabelWidth();
+            if (!plain.equals(entry.text) || !paint.equalsForTextMeasurement(entry.measured)) {
+                counts.measurements++;
+                entry.width = paint.measureText(plain);
+                entry.measured.set(paint);
+                entry.text = plain;
+            }
+            return entry.width;
         }
-        if (total > 0) return foreground > 0;
-        return fallback;
+
+        boolean dark(View scope, boolean fallback, LiquidGlassCounters counts) {
+            float foreground = 0, total = 0;
+            int cursor = 0, end = 1, label = 0;
+            nodes[0] = scope;
+            try {
+                for (int depth = 0; depth <= 8 && cursor < end; depth++) {
+                    int levelEnd = end;
+                    while (cursor < levelEnd) {
+                        View view = nodes[cursor++];
+                        if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0) continue;
+                        if (view instanceof ViewGroup group && depth < 8) {
+                            for (int child = 0; child < group.getChildCount() && end < nodes.length; child++) {
+                                nodes[end++] = group.getChildAt(child);
+                            }
+                        }
+                        if (!(view instanceof TextView text) || text.length() == 0) continue;
+                        int color = text.getCurrentTextColor();
+                        float width = width(text, label++, counts);
+                        float height = text.getLineHeight() * Math.max(1, text.getLineCount());
+                        if (text.getWidth() > 0) width = Math.min(width,
+                                Math.max(0, text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight()));
+                        if (text.getHeight() > 0) height = Math.min(height,
+                                Math.max(0, text.getHeight() - text.getCompoundPaddingTop() - text.getCompoundPaddingBottom()));
+                        float opacity = 1;
+                        for (View current = view; current != scope && current != null;
+                             current = current.getParent() instanceof View ? (View) current.getParent() : null) opacity *= current.getAlpha();
+                        float weight = width * height * opacity * Color.alpha(color) / 255f;
+                        float brightness = Color.red(color) * .2126f + Color.green(color) * .7152f + Color.blue(color) * .0722f;
+                        foreground += (brightness > 160 ? 1 : -1) * weight;
+                        total += weight;
+                    }
+                }
+                return total > 0 ? foreground > 0 : fallback;
+            } finally {
+                Arrays.fill(nodes, 0, end, null);
+            }
+        }
     }
 
     @androidx.annotation.RequiresApi(33)
@@ -428,6 +456,11 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
 
     private int modulatedAlpha(int original) { return (original * alpha + 127) / 255; }
 
+    private void invalidateMaterial() {
+        backdrop.counts.invalidations++;
+        invalidateSelf();
+    }
+
     private void onSampleChanged() {
         if (!layeredPanel) clearSample();
     }
@@ -439,14 +472,19 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
             catch (RuntimeException | LinkageError unavailable) { sampled = null; shaderUnavailable = true; }
         }
         sampledBitmap = null;
-        invalidateSelf(); anchor.invalidate();
+        invalidateMaterial();
+        backdrop.counts.invalidations++;
+        anchor.invalidate();
     }
 
     @Override public void setAlpha(int alpha) {
-        this.alpha = Math.max(0, Math.min(255, alpha)); invalidateSelf();
+        int value = Math.max(0, Math.min(255, alpha));
+        if (this.alpha == value) return;
+        this.alpha = value;
+        invalidateMaterial();
     }
     @Override public int getAlpha() { return alpha; }
-    @Override public void setColorFilter(ColorFilter filter) { colorFilter = filter; invalidateSelf(); }
+    @Override public void setColorFilter(ColorFilter filter) { colorFilter = filter; invalidateMaterial(); }
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     @SuppressWarnings("deprecation") // Outline.setPath is available from Android 11.
     @Override public void getOutline(Outline outline) {
@@ -462,6 +500,7 @@ public final class LiquidGlassDrawable extends Drawable implements AutoCloseable
     @Override public void close() {
         if (closed) return;
         closed = true;
+        tone = null;
         backdrop.removeObserver(resourcesChanged);
         clearSample();
         sampled = null;

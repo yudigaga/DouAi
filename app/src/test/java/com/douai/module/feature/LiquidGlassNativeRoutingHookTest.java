@@ -4,8 +4,12 @@ import android.app.Dialog;
 import android.graphics.Rect;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import com.douai.module.scan.HostAdaptation;
+import com.ss.android.ugc.aweme.comment.widget.CommentNestedLayout;
 import com.ss.android.ugc.aweme.o.seekbar.views.touch.ProTouchDelegateFrameLayout;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Method;
@@ -23,6 +27,106 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest=Config.NONE,sdk=35)
 public class LiquidGlassNativeRoutingHookTest {
+    public static final class PageSearch {
+        public FrameLayout e;
+        public ImageView f;
+        public String g;
+    }
+
+    @Test public void feedLoupeTracksTheFirstDrawNativeResetsAndLiveThemeChanges() throws Throwable {
+        HostAdaptation.Profile previous = HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        try (LiquidGlassClearanceControllerTest.Scene scene = new LiquidGlassClearanceControllerTest.Scene(false, false)) {
+            scene.lifecycle.visible();
+            scene.enable(false);
+            ArrayList<String> logs = new ArrayList<>();
+            XposedInterface.Hooker hook = LiquidGlassWindowHooks.commentLoupe(scene.controller, PageSearch.class, logs::add);
+            FrameLayout root = new FrameLayout(scene.activity);
+            root.setId(0x7f0a1cfb);
+            CommentNestedLayout nested = new CommentNestedLayout(scene.activity);
+            nested.setId(0x7f0a795e);
+            root.addView(nested, new FrameLayout.LayoutParams(-1, 480, Gravity.BOTTOM));
+            FrameLayout sheet = new FrameLayout(scene.activity);
+            sheet.setId(0x7f0a41d5);
+            nested.addView(sheet, -1, -1);
+            PageSearch page = new PageSearch();
+            page.g = "feed";
+            page.e = new FrameLayout(scene.activity);
+            page.e.setId(0x7f0a2483);
+            page.f = new ImageView(scene.activity);
+            page.f.setId(0x7f0a2528);
+            bind(hook, page);
+            page.e.addView(page.f);
+            int[] taps = new int[2];
+            root.setOnClickListener(view -> taps[0]++);
+            page.e.setOnClickListener(view -> taps[1]++);
+            root.addView(page.e, new FrameLayout.LayoutParams(48, 48));
+            root.setTouchDelegate(new TouchDelegate(new Rect(0, 0, 56, 48), page.e) {
+                @Override public boolean onTouchEvent(MotionEvent event) {
+                    return page.e.isShown() && super.onTouchEvent(event);
+                }
+            });
+            bind(hook, page);
+            scene.root.addView(root, new FrameLayout.LayoutParams(-1, -1));
+            scene.layout();
+            View decor = scene.activity.getWindow().getDecorView();
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(1, logs.stream().filter(line -> line.contains("comment_loupe=unmatched_feed")).count());
+            assertEquals(View.INVISIBLE, page.e.getVisibility());
+            assertFalse(page.e.isClickable());
+            tap(root, 52, 24);
+            assertArrayEquals(new int[]{1, 0}, taps);
+            for (int i = 0; i < 3; i++) {
+                page.e.setVisibility(View.VISIBLE);
+                page.e.setClickable(true);
+                page.f.setImageResource(android.R.drawable.ic_menu_search);
+                decor.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(View.INVISIBLE, page.e.getVisibility());
+                assertFalse(page.e.isClickable());
+            }
+            scene.controller.setOptions(LiquidGlassClearanceControllerTest.Scene.options(false, false));
+            assertEquals(View.VISIBLE, page.e.getVisibility());
+            assertTrue(page.e.isClickable());
+            tap(root, 52, 24);
+            assertArrayEquals(new int[]{1, 1}, taps);
+            bind(hook, page);
+            scene.controller.setOptions(LiquidGlassClearanceControllerTest.Scene.options(true, false));
+            assertEquals(View.INVISIBLE, page.e.getVisibility());
+            for (String source : new String[]{"personal_comment", "personal_comment_visitor"}) {
+                page.g = source;
+                bind(hook, page);
+                decor.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(View.VISIBLE, page.e.getVisibility());
+                page.g = "feed";
+                bind(hook, page);
+                decor.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(View.INVISIBLE, page.e.getVisibility());
+            }
+            page.f.setId(View.NO_ID);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE, page.e.getVisibility());
+            page.f.setId(0x7f0a2528);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            page.e.setVisibility(View.GONE);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            scene.controller.setOptions(LiquidGlassClearanceControllerTest.Scene.options(false, false));
+            assertEquals(View.GONE, page.e.getVisibility());
+            assertEquals(1, scene.logs.stream().filter(line -> line.contains("comment_loupe=masked_feed")).count());
+        } finally {HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    private void bind(XposedInterface.Hooker hook, PageSearch page) throws Throwable {
+        int[] calls = new int[1];
+        XposedInterface.Chain chain = (XposedInterface.Chain) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{XposedInterface.Chain.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "proceed" -> {calls[0]++; yield null;}
+                    case "getThisObject" -> page;
+                    default -> throw new AssertionError(method);
+                });
+        assertNull(hook.intercept(chain));
+        assertEquals(1, calls[0]);
+    }
+
     @Test public void expandedActionParentsLeaveTheVideoTappableAndKeepTheirChildren() throws Throwable {
         try (LiquidGlassClearanceControllerTest.Scene scene = new LiquidGlassClearanceControllerTest.Scene(false, false)) {
             scene.controller = new LiquidGlassController(scene.activity,

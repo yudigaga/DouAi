@@ -80,6 +80,8 @@ public final class FeatureLogCatalog {
         add(entries, "comment_tools", "评论复制及媒体工具", "CommentToolsHook", Feature.COMMENT_TOOLS, "comment_tools_hook_installed", "comment_tools_enabled");
         add(entries, "immersive", "状态栏及导航栏沉浸", "ImmersiveModeController", Feature.IMMERSIVE, "immersive_hook_installed", "immersive_enabled");
         add(entries, "version", "版本显示伪装", "VersionInfoHook", Feature.VERSION, "version_hook_installed", "version_spoof_enabled");
+        add(entries, "hot_update", "热更新", "HotUpdateHook", Feature.HOT_UPDATE,
+                "feature.hot_update.installed", "feature.hot_update.filtering");
         add(entries, "refresh_confirm", "刷新确认", "RefreshConfirmHook", Feature.REFRESH, "refresh_hook_installed", "refresh_confirm_enabled");
         add(entries, "diagnostics", "诊断及日志管理", "DebugLogChannel/DebugLogDialog", Feature.DIAGNOSTICS, "diagnostics_installed", "always");
         add(entries, "local_analytics", "本地浏览及行为分析", "LocalAnalyticsHook/LocalAnalytics", null, "feature.local_analytics.installed", "local_analytics_enabled");

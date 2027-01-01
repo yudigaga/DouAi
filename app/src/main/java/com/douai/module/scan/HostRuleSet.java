@@ -124,7 +124,7 @@ public final class HostRuleSet {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             update(digest, formatVersion + "\n" + targetPackage + "\n");
             for (HostRule rule : rules) update(digest, rule.canonicalForm() + "\n");
-            return toHex(digest.digest());
+            return HostInstallation.hex(digest.digest());
         } catch (NoSuchAlgorithmException exception) {
             throw new AssertionError(exception);
         }
@@ -167,11 +167,5 @@ public final class HostRuleSet {
 
     private static void update(MessageDigest digest, String value) {
         digest.update(value.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static String toHex(byte[] bytes) {
-        StringBuilder result = new StringBuilder(bytes.length * 2);
-        for (byte value : bytes) result.append(String.format(Locale.ROOT, "%02x", value & 0xff));
-        return result.toString();
     }
 }

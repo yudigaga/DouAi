@@ -17,6 +17,15 @@ public final class ConfigurationCatalogTest {
         assertConsumers(LocalOptions.SHARE_REMINDER, EnumSet.of(SHARE_REMINDER));
     }
 
+    @Test public void updateAdmissionChangesOnlyItsOwnConsumer() {
+        assertConsumers(HotUpdatePolicy.KEY, EnumSet.of(HOT_UPDATE));
+        assertEquals("string", ConfigurationCatalog.transferableTypes().get(HotUpdatePolicy.KEY));
+        ConfigurationChanges change = ConfigurationChanges.between(Map.of(), Map.of(HotUpdatePolicy.KEY, "block"));
+        assertTrue(change.affects(HOT_UPDATE));
+        assertFalse(change.affects(HOST_BEHAVIOR));
+        assertFalse(change.affects(FEED_UI));
+    }
+
     @Test public void nativeDoubleTapSwitchOnlyRefreshesItsGate() {
         String key = "disable_double_tap_like";
         assertConsumers(key, EnumSet.of(HOST_BEHAVIOR));

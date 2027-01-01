@@ -28,6 +28,7 @@ import com.douai.module.scan.HostAdaptation;
 import com.ss.android.ugc.aweme.view.CountingFrameLayout;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.tabstrip.item.HomeTopTabItemViewNew;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar;
+import com.ss.android.ugc.aweme.homepage.topcorner.ui.TopCornerEntranceView;
 import com.ss.android.ugc.aweme.homepage.tab.ui.bottom.BottomTab;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -137,7 +138,251 @@ public class LiquidGlassControllerTest {
         }
     }
 
-    @Test public void nativeCommentSheetRethemesHostBackgroundUpdatesAndKeepsItsComposer() {
+    @Test public void commentSheetHidesOnlyTheHomeSearchCornerAndRestoresItsNativeOwner() {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().visible().get();
+        try (LiquidGlassController controller=new LiquidGlassController(activity,options(true),null)) {
+            FrameLayout container=new FrameLayout(activity);
+            MainTitleBar bar=new MainTitleBar(activity);
+            bar.setId(0x7f0a27c6);
+            container.addView(bar,new FrameLayout.LayoutParams(-1,60));
+            TopCornerEntranceView search=corner(activity,"homepage_right_search");
+            TopCornerEntranceView menu=corner(activity,"homepage_left_sidebar");
+            bar.addView(search,new FrameLayout.LayoutParams(48,48,Gravity.END));
+            bar.addView(menu,new FrameLayout.LayoutParams(48,48,Gravity.START));
+            FrameLayout sheet=new FrameLayout(activity);
+            sheet.setId(0x7f0a41d5);
+            container.addView(sheet,new FrameLayout.LayoutParams(-1,500,Gravity.BOTTOM));
+            LinearLayout column=new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);column.setId(0x7f0a7087);
+            sheet.addView(column,new FrameLayout.LayoutParams(-1,-1));
+            FrameLayout mount=new FrameLayout(activity);mount.setId(0x7f0a41d6);
+            column.addView(mount,new LinearLayout.LayoutParams(-1,0,1));
+            View list=new com.ss.android.ugc.aweme.comment.widget.CommentRecyclerView(activity);
+            list.setId(0x7f0a74f1);
+            mount.addView(list,new FrameLayout.LayoutParams(-1,-1));
+            TopCornerEntranceView panelSearch=corner(activity,"homepage_right_search");
+            sheet.addView(panelSearch,new FrameLayout.LayoutParams(48,48));
+            sheet.setBackground(new ColorDrawable(Color.WHITE));
+            activity.setContentView(container);
+            View decor=activity.getWindow().getDecorView();
+            layout(decor);
+            controller.onActivityResumed(activity);
+            assertTrue(sheet.getBackground() instanceof LiquidGlassDrawable);
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            assertFalse(search.isClickable());
+            assertFalse(search.isEnabled());
+            assertEquals(View.VISIBLE,panelSearch.getVisibility());
+            assertTrue(panelSearch.isClickable());
+            assertEquals(View.VISIBLE,menu.getVisibility());
+            search.setVisibility(View.VISIBLE);
+            search.setClickable(true);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            assertFalse(search.isClickable());
+            sheet.setAlpha(0f);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE,search.getVisibility());
+            assertTrue(search.isClickable());
+            sheet.setAlpha(1f);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            search.setVisibility(View.INVISIBLE);
+            controller.nativeCornerVisibility(search);
+            sheet.setTranslationY(500);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            assertTrue(search.isClickable());
+            assertTrue(search.isEnabled());
+            search.setVisibility(View.VISIBLE);
+            controller.nativeCornerVisibility(search);
+            sheet.setTranslationY(0);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            search.d="homepage_right_camera";
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE,search.getVisibility());
+            search.d="homepage_right_search";
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            sheet.setVisibility(View.GONE);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE,search.getVisibility());
+            sheet.setVisibility(View.VISIBLE);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            container.removeView(sheet);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE,search.getVisibility());
+            assertTrue(search.isClickable());
+        } finally {activity.finish();HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    @Test public void commentPageMasksTheCopiedHomeLoupeAndItsClickOwnerAcrossHostResets() {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().visible().get();
+        List<String> logs=new ArrayList<>();
+        try (LiquidGlassController controller=new LiquidGlassController(activity,options(true),logs::add)) {
+            FrameLayout container=new FrameLayout(activity);
+            MainTitleBar bar=new MainTitleBar(activity);
+            bar.setId(0x7f0a27c6);
+            container.addView(bar,new FrameLayout.LayoutParams(-1,60));
+            TopCornerEntranceView search=corner(activity,"homepage_right_search");
+            bar.addView(search,new FrameLayout.LayoutParams(48,48,Gravity.END));
+            search.e.setImageDrawable(new ColorDrawable(Color.WHITE));
+            FrameLayout page=new FrameLayout(activity);
+            page.setId(0x7f0a1cfb);
+            container.addView(page,new FrameLayout.LayoutParams(-1,-1));
+            LinearLayout nested=new com.ss.android.ugc.aweme.comment.widget.CommentNestedLayout(activity);
+            nested.setId(0x7f0a795e);
+            page.addView(nested,new FrameLayout.LayoutParams(-1,500,Gravity.BOTTOM));
+            FrameLayout sheet=new FrameLayout(activity);
+            sheet.setId(0x7f0a41d5);
+            sheet.setBackground(new ColorDrawable(Color.WHITE));
+            nested.addView(sheet,new LinearLayout.LayoutParams(-1,-1));
+            LinearLayout column=new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setId(0x7f0a7087);
+            sheet.addView(column,new FrameLayout.LayoutParams(-1,-1));
+            FrameLayout header=new FrameLayout(activity);header.setId(0x7f0a28dd);
+            column.addView(header,new LinearLayout.LayoutParams(-1,48));
+            View pager=new com.ss.android.ugc.aweme.comment.widget.FixedCommentViewPager(activity);
+            pager.setId(0x7f0a9d29);
+            column.addView(pager,new LinearLayout.LayoutParams(-1,0,1));
+            FrameLayout inPanel=commentSearch(header,search.e.getDrawable());
+            FrameLayout loupe=commentSearch(page,search.e.getDrawable());
+            activity.setContentView(container);
+            View decor=activity.getWindow().getDecorView();
+            layout(decor);
+            controller.onActivityResumed(activity);
+            assertTrue(sheet.getBackground() instanceof LiquidGlassDrawable);
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            assertEquals(View.INVISIBLE,loupe.getVisibility());
+            assertFalse(loupe.isEnabled());
+            assertFalse(loupe.isClickable());
+            assertEquals(View.VISIBLE,inPanel.getVisibility());
+            assertTrue(inPanel.isClickable());
+            ImageView copy=(ImageView)loupe.getChildAt(0);
+            assertSame(search.e.getDrawable(),copy.getDrawable());
+            loupe.setVisibility(View.VISIBLE);
+            loupe.setEnabled(true);
+            loupe.setClickable(true);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,loupe.getVisibility());
+            assertFalse(loupe.isClickable());
+            sheet.setBackground(new ColorDrawable(Color.BLACK));
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertFalse("Replacing the sheet background must not reveal the loupe",loupe.isShown());
+            assertFalse(loupe.isClickable());
+            copy.setImageDrawable(new ColorDrawable(Color.WHITE));
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE,loupe.getVisibility());
+            assertTrue(loupe.isClickable());
+            search.e.setImageDrawable(copy.getDrawable());
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,loupe.getVisibility());
+            sheet.setAlpha(0f);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.VISIBLE,loupe.getVisibility());
+            assertTrue(loupe.isClickable());
+            assertTrue(loupe.isEnabled());
+            sheet.setAlpha(1f);
+            decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(View.INVISIBLE,loupe.getVisibility());
+            assertEquals(1,logs.stream().filter(s->s.contains("comment_loupe=masked_shared_icon")).count());
+            controller.setOptions(options(false));
+            assertEquals(View.VISIBLE,loupe.getVisibility());
+            assertTrue(loupe.isClickable());
+            assertEquals(View.VISIBLE,search.getVisibility());
+            assertTrue(search.isClickable());
+        } finally {activity.finish();HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    private static FrameLayout commentSearch(FrameLayout parent,Drawable drawable) {
+        FrameLayout owner=new FrameLayout(parent.getContext());
+        owner.setId(0x7f0a2483);
+        owner.setClickable(true);
+        ImageView icon=new ImageView(owner.getContext());
+        icon.setId(0x7f0a2528);
+        icon.setImageDrawable(drawable);
+        owner.addView(icon,new FrameLayout.LayoutParams(32,32));
+        parent.addView(owner,new FrameLayout.LayoutParams(56,48,Gravity.END));
+        return owner;
+    }
+
+    @Test public void commentSearchMaskHonorsUserHidingAndNativeVisibilityChanges() {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        MainTitleBar bar=new MainTitleBar(activity);
+        TopCornerEntranceView search=corner(activity,"homepage_right_search");
+        bar.addView(search);
+        activity.setContentView(bar);
+        LocalOptions hidden=new LocalOptions(Map.of(HomeUiCustomizationSettings.HIDDEN_NAVIGATION,
+                "[\"nav_top:homepage_right_search\"]"));
+        try (HomeUiCustomization ui=new HomeUiCustomization(activity.getWindow().getDecorView(),options(true),null)) {
+            ui.commentSheetVisible(true);
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            ui.setOptions(hidden);
+            assertEquals(View.GONE,search.getVisibility());
+            ui.commentSheetVisible(false);
+            assertEquals(View.GONE,search.getVisibility());
+            ui.commentSheetVisible(true);
+            ui.setOptions(options(true));
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            search.setVisibility(View.GONE);
+            ui.sync();
+            ui.commentSheetVisible(false);
+            assertEquals(View.GONE,search.getVisibility());
+            search.setVisibility(View.VISIBLE);
+            ui.commentSheetVisible(true);
+            assertEquals(View.INVISIBLE,search.getVisibility());
+        } finally {activity.finish();HostAdaptation.setCurrentProfile(previous);}
+        assertEquals(View.VISIBLE,search.getVisibility());
+        assertTrue(search.isClickable());
+    }
+
+    @Test public void commentTransitionsKeepAttachedSearchCornersThroughIncompleteDiscovery() {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root=new FrameLayout(activity);
+        MainTitleBar bar=new MainTitleBar(activity);
+        TopCornerEntranceView search=corner(activity,"homepage_right_search");
+        bar.addView(search);
+        root.addView(bar);
+        activity.setContentView(root);
+        try(HomeUiCustomization ui=new HomeUiCustomization(root,options(true),null)) {
+            ui.commentSheetVisible(true);
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            FrameLayout branch=root;
+            for(int i=0;i<42;i++) {
+                FrameLayout child=new FrameLayout(activity);
+                branch.addView(child,0);
+                branch=child;
+            }
+            ui.refresh();
+            ui.commentSheetVisible(false);
+            assertEquals(View.VISIBLE,search.getVisibility());
+            assertTrue(search.isClickable());
+            ui.commentSheetVisible(true);
+            assertEquals(View.INVISIBLE,search.getVisibility());
+            root.removeView(bar);
+            ui.sync();
+            assertEquals(View.VISIBLE,search.getVisibility());
+        } finally {activity.finish();HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    private static TopCornerEntranceView corner(Activity activity,String id) {
+        TopCornerEntranceView view=new TopCornerEntranceView(activity,id);
+        view.e.setId(0x7f0ab9a0);
+        view.setClickable(true);
+        return view;
+    }
+
+    @Test public void nativeCommentSheetRethemesHostBackgroundUpdatesAndKeepsItsComposer() throws Exception {
         HostAdaptation.Profile previous=HostAdaptation.currentProfile();
         HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_413);
         Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
@@ -173,13 +418,23 @@ public class LiquidGlassControllerTest {
             assertSame(editorBackground,input.getBackground());
             assertSame(listMount,list.getParent());
 
+            Object monitor=monitor(controller,decor);
+            LiquidGlassCounters counts=(LiquidGlassCounters)monitorField(monitor,"counts");
+            long before=counts.commentChecks;
+            for(int i=0;i<10;i++)decor.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals("Only the input wrapper can contain a covering row",before+10,counts.commentChecks);
+            assertEquals(0L,counts.commentWrites);
             Drawable replacement=new ColorDrawable(0xff171717);
             sheet.setBackground(replacement);
+            hostComposer=new ColorDrawable(0xfff5f5f5);
+            composer.setBackground(hostComposer);
             decor.getViewTreeObserver().dispatchOnPreDraw();
             assertTrue(sheet.getBackground() instanceof LiquidGlassDrawable);
             assertEquals(500,sheetParams.height);
             assertEquals(60,composerParams.height);
+            assertEquals(1,((List<?>)monitorField(monitor,"commentContainers")).size());
             controller.setOptions(options(false));
+            assertTrue(((List<?>)monitorField(monitor,"commentContainers")).isEmpty());
             assertSame(replacement,sheet.getBackground());
             assertSame(hostComposer,composer.getBackground());
             assertSame(editorBackground,input.getBackground());

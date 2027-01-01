@@ -29,7 +29,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.regex.Pattern;
@@ -94,13 +93,17 @@ public final class HostScanner {
 
     PreparedScan prepare(List<File> apkArchives, HostRuleSet rules, String installationIdentity) throws IOException {
         String before = HostInstallation.hostIdentity(apkArchives);
-        List<ArchiveDex> dexEntries = inspectArchives(apkArchives);
+        InventoryTime time = new InventoryTime();
+        List<ArchiveDex> dexEntries = collectDexEntries(apkArchives, time);
+        inspectionObserver.onArchivesInspected(dexEntries.size());
         if (dexEntries.isEmpty()) throw new IOException("No classes*.dex entries found in host APK archives");
         if (!before.equals(HostInstallation.hostIdentity(apkArchives))) {
             throw new IOException("Host installation changed while preparing DEX inventory");
         }
-        return new PreparedScan(apkArchives, rules, dexEntries,
-                createIdentity(dexEntries, rules, installationIdentity), before, installationIdentity);
+        long started = System.nanoTime();
+        String identity = createIdentity(dexEntries, rules, installationIdentity);
+        time.identityNanos = System.nanoTime() - started;
+        return new PreparedScan(apkArchives, rules, dexEntries, identity, before, installationIdentity, time);
     }
 
     public HostScanReport scanCached(PreparedScan prepared, HostScanCache cache,
@@ -157,9 +160,13 @@ public final class HostScanner {
     }
 
     private List<ArchiveDex> inspectArchives(List<File> archives) throws IOException {
-        List<ArchiveDex> entries = collectDexEntries(archives);
+        List<ArchiveDex> entries = collectDexEntries(archives, null);
         inspectionObserver.onArchivesInspected(entries.size());
         return entries;
+    }
+
+    private static final class InventoryTime {
+        long enumerationNanos, headerNanos, identityNanos;
     }
 
     public static final class PreparedScan {
@@ -169,24 +176,29 @@ public final class HostScanner {
         private final String identity;
         private final String hostInstallation;
         private final String installationIdentity;
+        private final InventoryTime time;
         private final Object cacheValidationLock = new Object();
         private boolean cacheChecked;
         private volatile HostScanReport reusableReport;
 
         private PreparedScan(List<File> archives, HostRuleSet rules, List<ArchiveDex> dexEntries,
-                             String identity, String hostInstallation, String installationIdentity) {
+                             String identity, String hostInstallation, String installationIdentity, InventoryTime time) {
             this.archives = Collections.unmodifiableList(new ArrayList<>(archives));
             this.rules = rules;
             this.dexEntries = Collections.unmodifiableList(new ArrayList<>(dexEntries));
             this.identity = identity;
             this.hostInstallation = hostInstallation;
             this.installationIdentity = installationIdentity;
+            this.time = time;
         }
 
         public String getIdentity() { return identity; }
+        public long enumerationMicros() { return time.enumerationNanos / 1000; }
+        public long headerMicros() { return time.headerNanos / 1000; }
+        public long identityMicros() { return time.identityNanos / 1000; }
 
         public boolean matches(List<File> archives, HostRuleSet rules) throws IOException {
-            return this.rules.getFingerprint().equals(rules.getFingerprint())
+            return this.archives.equals(archives) && this.rules.getFingerprint().equals(rules.getFingerprint())
                     && hostInstallation.equals(HostInstallation.hostIdentity(archives));
         }
 
@@ -373,7 +385,7 @@ public final class HostScanner {
         return false;
     }
 
-    private static List<ArchiveDex> collectDexEntries(List<File> apkArchives) throws IOException {
+    private static List<ArchiveDex> collectDexEntries(List<File> apkArchives, InventoryTime time) throws IOException {
         if (apkArchives == null || apkArchives.isEmpty()) throw new IOException("No host APK archives supplied");
         ArrayList<File> archives = new ArrayList<>(apkArchives);
         for (File archive : archives) {
@@ -382,6 +394,7 @@ public final class HostScanner {
         Collections.sort(archives, Comparator.comparing(File::getName));
         ArrayList<ArchiveDex> entries = new ArrayList<>();
         for (File archive : archives) {
+            long started = time == null ? 0 : System.nanoTime();
             try (ZipFile zip = new ZipFile(archive)) {
                 ArrayList<ZipEntry> dexFiles = new ArrayList<>();
                 java.util.Enumeration<? extends ZipEntry> enumeration = zip.entries();
@@ -394,12 +407,18 @@ public final class HostScanner {
                 }
                 Collections.sort(dexFiles, (left, right) -> Integer.compare(
                         dexIndex(left.getName()), dexIndex(right.getName())));
+                if (time != null) {
+                    long now = System.nanoTime();
+                    time.enumerationNanos += now - started;
+                    started = now;
+                }
                 for (ZipEntry entry : dexFiles) {
                     byte[] header = readHeader(zip.getInputStream(entry));
                     if (header.length < 8) throw new IOException("Truncated DEX header: " + entry.getName());
                     entries.add(new ArchiveDex(archive.getName(), archive, entry.getName(),
                             entry.getSize(), entry.getCrc(), header));
                 }
+                if (time != null) time.headerNanos += System.nanoTime() - started;
             } catch (IOException exception) {
                 throw new IOException("Unable to inspect APK archive " + archive, exception);
             }
@@ -448,9 +467,9 @@ public final class HostScanner {
             }
             for (ArchiveDex entry : dexEntries) {
                 update(digest, entry.archiveName + "!" + entry.entryName + "|" + entry.size + "|"
-                        + entry.crc + "|" + toHex(entry.header) + "\n");
+                        + entry.crc + "|" + HostInstallation.hex(entry.header) + "\n");
             }
-            return toHex(digest.digest());
+            return HostInstallation.hex(digest.digest());
         } catch (NoSuchAlgorithmException exception) {
             throw new AssertionError(exception);
         }
@@ -477,12 +496,6 @@ public final class HostScanner {
 
     private static void update(MessageDigest digest, String value) {
         digest.update(value.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static String toHex(byte[] bytes) {
-        StringBuilder result = new StringBuilder(bytes.length * 2);
-        for (byte value : bytes) result.append(String.format(Locale.ROOT, "%02x", value & 0xff));
-        return result.toString();
     }
 
     private static final Comparator<HostCandidate> CANDIDATE_ORDER =

@@ -33,6 +33,9 @@ public final class LiquidGlassMotion implements AutoCloseable {
     private static SensorHub sharedHub;
 
     private final Context context;
+    private final LiquidGlassCounters counts;
+    private final Matrix inverseScratch = new Matrix();
+    private final float[] transformValues = new float[9];
     private final Choreographer choreographer;
     private final Handler handler;
     private final IdentityHashMap<View, Transform> targets = new IdentityHashMap<>();
@@ -56,7 +59,12 @@ public final class LiquidGlassMotion implements AutoCloseable {
     private boolean active, closed, scheduled, observing;
 
     public LiquidGlassMotion(Context context) {
+        this(context, new LiquidGlassCounters());
+    }
+
+    LiquidGlassMotion(Context context, LiquidGlassCounters counts) {
         requireMainThread();
+        this.counts = counts;
         this.context = context;
         handler = new Handler(Looper.getMainLooper());
         choreographer = Choreographer.getInstance();
@@ -87,7 +95,7 @@ public final class LiquidGlassMotion implements AutoCloseable {
             }
         }
         for (View view : desired.keySet()) if (!targets.containsKey(view)) {
-            targets.put(view, new Transform(view));
+            targets.put(view, new Transform(view, counts));
             view.addOnAttachStateChangeListener(attachment);
         }
         if (this.light != light && this.light != null) this.light.accept(0f, 0f);
@@ -143,7 +151,7 @@ public final class LiquidGlassMotion implements AutoCloseable {
         if (requested && animationsEnabled()) {
             if (hub == null) {
                 for (Map.Entry<View, Transform> entry : targets.entrySet()) {
-                    if (!entry.getValue().yielded) entry.setValue(new Transform(entry.getKey()));
+                    if (!entry.getValue().yielded) entry.setValue(new Transform(entry.getKey(), counts));
                 }
                 if (sharedHub == null) sharedHub = new SensorHub(context);
                 if (sharedHub.add(this)) hub = sharedHub;
@@ -193,6 +201,7 @@ public final class LiquidGlassMotion implements AutoCloseable {
         if (state.lastFrame < 0) state.lastFrame = now;
         long delay = Math.max(0, (FRAME_NS - (now - state.lastFrame)) / 1_000_000L - 1);
         scheduled = true;
+        counts.requests++;
         choreographer.postFrameCallbackDelayed(frameCallback, delay);
     }
 
@@ -202,6 +211,7 @@ public final class LiquidGlassMotion implements AutoCloseable {
     }
 
     private void onFrame(long time) {
+        counts.gravityFrames++;
         scheduled = false;
         if (closed || hub == null) {
             return;
@@ -260,14 +270,14 @@ public final class LiquidGlassMotion implements AutoCloseable {
     private Matrix restingMatrixToRoot(View view, View root, int retainedDepth) {
         if (view == null || root == null || !root.isLaidOut()
                 || view.getWidth() <= 0 || view.getHeight() <= 0 || root.getWidth() <= 0 || root.getHeight() <= 0) return null;
-        Matrix transform = new Matrix(), inverse = new Matrix();float[] values = new float[9];
+        Matrix transform = new Matrix();
         View current = view;int depth = 0;
         while (current != root) {
             if (++depth > 40 || depth > retainedDepth && !current.isLaidOut()
                     || current.getWidth() <= 0 || current.getHeight() <= 0
                     || ownTransientState(current) || current.getAnimation() != null) return null;
             Matrix local = restingMatrix(current, targets.get(current));
-            if (!invertible2D(local, inverse, values)) return null;
+            if (!invertible2D(local, inverseScratch, transformValues)) return null;
             transform.postConcat(local);
             if (!(current.getParent() instanceof View)) return null;
             View parent = (View) current.getParent();
@@ -275,7 +285,7 @@ public final class LiquidGlassMotion implements AutoCloseable {
                     (float) current.getTop() - parent.getScrollY());
             current = parent;
         }
-        return invertible2D(transform, inverse, values) ? transform : null;
+        return invertible2D(transform, inverseScratch, transformValues) ? transform : null;
     }
 
     private static boolean ownTransientState(View view) {
@@ -335,6 +345,7 @@ public final class LiquidGlassMotion implements AutoCloseable {
             if (parentToRoot == null || !parentToRoot.invert(parentInverse)) return null;
             RectF localBounds = new RectF(0, 0, view.getWidth(), view.getHeight());
             ArrayList<MotionClip> clips = new ArrayList<>();
+            float[] scratch = new float[2];
             View ancestor = parent;
             for (int depth = 0; ; depth++) {
                 if (depth > 40) return null;
@@ -342,8 +353,9 @@ public final class LiquidGlassMotion implements AutoCloseable {
                         || ((ViewGroup) ancestor).getClipChildren() || ((ViewGroup) ancestor).getClipToPadding()
                         || ancestor.getClipBounds() != null;
                 if (clip) {
-                    MotionClip boundary = clip(ancestor, root, localBounds, toRoot, parentToRoot);
-                    if (boundary == null || !boundary.fits(new float[2], 0, new float[2])) return null;
+                    Matrix clipToRoot = ancestor == parent ? parentToRoot : restingMatrixToRoot(ancestor, root);
+                    MotionClip boundary = clip(ancestor, clipToRoot, localBounds, toRoot, parentToRoot);
+                    if (boundary == null || !boundary.fits(new float[2], 0, scratch)) return null;
                     clips.add(boundary);
                 }
                 if (ancestor == root) break;
@@ -366,7 +378,6 @@ public final class LiquidGlassMotion implements AutoCloseable {
             tiltScale = Math.max(0, Math.min(1, tiltScale));
             double padding = expansion * tiltScale;
             float[] delta = {tilt.x * TRANSLATION_DP * density, tilt.y * TRANSLATION_DP * density};
-            float[] scratch = new float[2];
             // Axis-aligned parents converge in one pass; recheck rotated clips rather than guessing a safe pose.
             for (int pass = 0; pass < 4; pass++) for (MotionClip boundary : clips) boundary.limit(delta, padding, scratch);
             for (MotionClip boundary : clips) if (!boundary.fits(delta, padding, scratch)) {
@@ -380,8 +391,8 @@ public final class LiquidGlassMotion implements AutoCloseable {
         }
     }
 
-    private MotionClip clip(View ancestor, View root, RectF localBounds, Matrix toRoot, Matrix parentToRoot) {
-        Matrix clipToRoot = restingMatrixToRoot(ancestor, root), fromRoot = new Matrix();
+    private MotionClip clip(View ancestor, Matrix clipToRoot, RectF localBounds, Matrix toRoot, Matrix parentToRoot) {
+        Matrix fromRoot = new Matrix();
         if (clipToRoot == null || !clipToRoot.invert(fromRoot)) return null;
         RectF area = new RectF(0, 0, ancestor.getWidth(), ancestor.getHeight());
         if (ancestor instanceof ViewGroup && ((ViewGroup) ancestor).getClipToPadding()) {
@@ -534,10 +545,13 @@ public final class LiquidGlassMotion implements AutoCloseable {
     static final class Transform {
         final View view;
         final float[] baseline, last;
+        final LiquidGlassCounters counts;
         final float rotation;
         final boolean[] owned = new boolean[4];
         boolean yielded;
-        Transform(View view) {
+        Transform(View view) { this(view, new LiquidGlassCounters()); }
+        Transform(View view, LiquidGlassCounters counts) {
+            this.counts = counts;
             this.view = view;
             rotation = view.getRotation();
             baseline = values(); last = baseline.clone();
@@ -557,14 +571,16 @@ public final class LiquidGlassMotion implements AutoCloseable {
             if (changed) { yielded = true; restore(); return; }
             for (int i = 0; i < 4; i++) {
                 last[i] = baseline[i] + offsets[i];
-                write(i, last[i]); owned[i] = true;
+                if (Float.compare(current[i], last[i]) != 0) write(i, last[i]);
+                owned[i] = true;
             }
         }
         void restore() {
             float[] current = values();
             for (int i = 0; i < 4; i++) {
-                if (owned[i] && Float.compare(current[i], last[i]) == 0) write(i, baseline[i]);
-                else if (owned[i]) yielded = true;
+                if (owned[i] && Float.compare(current[i], last[i]) == 0) {
+                    if (Float.compare(current[i], baseline[i]) != 0) write(i, baseline[i]);
+                } else if (owned[i]) yielded = true;
                 owned[i] = false;
                 last[i] = baseline[i];
             }
@@ -572,6 +588,7 @@ public final class LiquidGlassMotion implements AutoCloseable {
         private boolean hasAnimation() { return view.getAnimation() != null && !view.getAnimation().hasEnded(); }
         private float[] values() { return new float[]{view.getTranslationX(), view.getTranslationY(), view.getRotationX(), view.getRotationY()}; }
         private void write(int property, float value) {
+            counts.writes++;
             switch (property) {
                 case 0 -> view.setTranslationX(value);
                 case 1 -> view.setTranslationY(value);

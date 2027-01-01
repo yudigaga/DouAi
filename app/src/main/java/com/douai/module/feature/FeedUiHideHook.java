@@ -103,6 +103,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
     private final AtomicLong structureNodeChecks = new AtomicLong();
     private final AtomicInteger hiddenViews = new AtomicInteger();
     private final AtomicInteger hostStateResets = new AtomicInteger();
+    private long readbackBinding;
     private final Consumer<String> log;
     private final boolean validateResourceNames;
     private volatile boolean enabled;
@@ -191,6 +192,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         if (shortProgress != null) shortProgress.setSettings(settings);
         mainHandler.post(() -> {
             if (closed) return;
+            endReadbackBinding();
             releasePreviewStyles();
             ComponentHideSettings current = components;
             if (!usesPlaybackPolicy(current)) clearPendingPlayback();
@@ -223,6 +225,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
             @Override void advance(Attempt attempt) {
                 if (phase == 0) {
                     attempt.check();
+                    endReadbackBinding();
                     enabled = settings != null && settings.hideInterface;
                     actionAlphaPercent = settings == null ? 100 : settings.videoRightAlpha;
                     components = settings == null ? null : settings.components;
@@ -280,6 +283,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
             ComponentHideSettings current = components;
             if (closed || componentsShown == shown || current == null
                     || !current.configured || !current.enabled) return;
+            endReadbackBinding();
             componentsShown = shown;
             clearPendingPlayback();
             for (View root : new ArrayList<>(activeCards)) {
@@ -658,6 +662,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
                         refreshWindowProgressTargets(root.getRootView());
                         reconcileTargets();
                         if (selectedRoot.get() == root) {
+                            endReadbackBinding();
                             cancelProgressDiagnostics();
                             selectedRoot.clear();
                             selectedHolder.clear();
@@ -669,6 +674,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
                     String aid = readAid(holder);
                     boolean changedCard = selectedRoot.get() != root || selectedHolder.get() != holder
                             || (aid != null && !aid.equals(selectedAid));
+                    if (changedCard) endReadbackBinding();
                     if (changedCard && selectedAid != null && !selectedAid.equals(aid)) departed(selectedAid);
                     if (changedCard && pendingPlaybackAid != null && aid != null && !aid.isEmpty()
                             && !pendingPlaybackAid.equals(aid)) clearPendingPlayback();
@@ -1011,11 +1017,16 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
             }
         }
         int changed = 0;
-        for (Map.Entry<View, TargetStyle> target : targets.entrySet()) {
-            if (target.getKey() == null || isFinderView(target.getKey())) continue;
-            TargetStyle style = target.getValue();
-            changed += style.component ? applyComponentTarget(target.getKey(), style.alpha, style.trackHostAlpha)
-                    : applyTarget(target.getKey(), style.alpha);
+        ComponentBatch batch = new ComponentBatch();
+        try {
+            for (Map.Entry<View, TargetStyle> target : targets.entrySet()) {
+                if (target.getKey() == null || isFinderView(target.getKey())) continue;
+                TargetStyle style = target.getValue();
+                changed += style.component ? applyComponentTarget(target.getKey(), style.alpha, style.trackHostAlpha, batch)
+                        : applyTarget(target.getKey(), style.alpha);
+            }
+        } finally {
+            batch.finish();
         }
         return changed;
     }
@@ -1114,11 +1125,16 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         }
     }
 
-    private int applyComponentTarget(View target, int alpha) {
-        return applyComponentTarget(target, alpha, false);
+    private void endReadbackBinding() {
+        readbackBinding++;
+        DouAiLog.flushFeedReadbacks();
     }
 
     private int applyComponentTarget(View target, int alpha, boolean trackHostAlpha) {
+        return applyComponentTarget(target, alpha, trackHostAlpha, null);
+    }
+
+    private int applyComponentTarget(View target, int alpha, boolean trackHostAlpha, ComponentBatch batch) {
         ViewState original = originalStates.get(target);
         boolean first = original == null;
         if (first) {
@@ -1142,22 +1158,86 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         if (target.isClickable() != clickable) target.setClickable(clickable);
         if (target.isFocusable() != focusable) target.setFocusable(focusable);
         original.recordApplied(target);
-        if (first || reset) recordComponentState(target, visibility, value, clickable, focusable, reset);
+        if (first || reset || original.verifyAgain)
+            recordComponentState(target, original, alpha, visibility, value, clickable, focusable, reset, batch);
         if (reset) hostStateResets.incrementAndGet();
         return first ? 1 : 0;
     }
 
-    private static void recordComponentState(View view, int visibility, float alpha,
-                                             boolean clickable, boolean focusable, boolean reset) {
+    // The first pass can apply dozens of controls to the same card. Only group verified
+    // successes in this synchronous pass, never a failure, recovery, or a child operation.
+    private static final class ComponentBatch {
+        int count, gone, invisible, firstId, firstVisibility;
+        float firstAlpha, actualAlpha;
+        long epoch;
+        void add(int id, int visibility, float alpha, float observedAlpha, long generation) {
+            if (epoch != generation) { count = gone = invisible = 0; epoch = generation; }
+            if (count++ == 0) {
+                firstId = id;
+                firstVisibility = visibility;
+                firstAlpha = alpha;
+                actualAlpha = observedAlpha;
+            }
+            if (visibility == View.GONE) gone++;
+            if (visibility == View.INVISIBLE) invisible++;
+        }
+        void finish() {
+            if (count == 0 || epoch != DouAiLog.readbackEpoch()) return;
+            try {
+                String evidence = count == 1
+                        ? readbackEvidence(firstId, firstVisibility, firstVisibility, firstAlpha, actualAlpha)
+                        : "matched_count=" + count + ";gone=" + gone + ";invisible=" + invisible
+                        + ";visible=" + (count - gone - invisible) + ";result_scope=current_batch;later_layout=unobserved";
+                DouAiLog.begin("feed_ui", "component_matched").finish(DouAiLog.Outcome.SUCCESS,
+                        "view_properties_readback", evidence);
+            } catch (RuntimeException | LinkageError ignored) { /* Diagnostics cannot affect the host layout. */ }
+            count = gone = invisible = 0;
+        }
+    }
+
+    private static String readbackEvidence(int id, int expected, int actual, float alpha, float actualAlpha) {
+        return "resource_id=" + id + ";expected_visibility=" + expected + ";actual_visibility=" + actual
+                + ";expected_alpha=" + alpha + ";actual_alpha=" + actualAlpha
+                + ";result_scope=current_view;later_layout=unobserved";
+    }
+
+    private void recordComponentState(View view, ViewState state, int opacity, int visibility, float alpha, boolean clickable,
+                                      boolean focusable, boolean reset, ComponentBatch batch) {
         try {
-            boolean matches = view.getVisibility() == visibility && Math.abs(view.getAlpha() - alpha) <= 0.001f
+            int id = view.getId();
+            int actual = state.appliedVisibility;
+            float actualAlpha = state.appliedAlpha;
+            boolean matches = actual == visibility && Math.abs(actualAlpha - alpha) <= 0.001f
                     && view.isClickable() == clickable && view.isFocusable() == focusable;
-            DouAiLog.Operation operation = DouAiLog.begin("feed_ui", reset ? "host_state_changed" : "component_matched");
-            operation.finish(matches ? DouAiLog.Outcome.SUCCESS : DouAiLog.Outcome.UNCONFIRMED,
-                    matches ? "view_properties_readback" : "view_properties_differ",
-                    "resource_id=" + view.getId() + ";expected_visibility=" + visibility
-                            + ";actual_visibility=" + view.getVisibility() + ";expected_alpha=" + alpha
-                            + ";actual_alpha=" + view.getAlpha() + ";result_scope=current_view;later_layout=unobserved");
+            boolean recovery = state.verifyAgain;
+            state.verifyAgain = !matches;
+            boolean standalone = DouAiLog.current() == null;
+            long epoch = DouAiLog.readbackEpoch();
+            int flags = visibility | (clickable ? 1 : 0) | (focusable ? 2 : 0);
+            // During a native fade the host can change alpha on every draw even though
+            // the requested policy and the verified hidden result both remain unchanged.
+            boolean hiddenFade = visibility != View.VISIBLE && state.loggedAlpha != alpha;
+            boolean repeated = reset && matches && !recovery && standalone && state.lastReset
+                    && state.binding == readbackBinding && state.logEpoch == epoch && state.loggedId == id
+                    && state.loggedFlags == flags && state.loggedOpacity == opacity
+                    && (state.loggedAlpha == alpha || hiddenFade);
+            state.lastReset = reset && matches && standalone;
+            state.binding = readbackBinding;
+            state.logEpoch = epoch;
+            state.loggedId = id;
+            state.loggedFlags = flags;
+            state.loggedOpacity = opacity;
+            state.loggedAlpha = alpha;
+            if (repeated && DouAiLog.repeatFeedReadback(epoch, hiddenFade, actualAlpha)) return;
+            if (batch != null && standalone && matches && !reset && !recovery) {
+                batch.add(id, visibility, alpha, actualAlpha, epoch);
+                return;
+            }
+            if (batch != null) batch.finish();
+            String evidence = readbackEvidence(id, visibility, actual, alpha, actualAlpha);
+            DouAiLog.begin("feed_ui", recovery ? "component_recheck" : reset ? "host_state_changed" : "component_matched")
+                    .finish(matches ? DouAiLog.Outcome.SUCCESS : DouAiLog.Outcome.UNCONFIRMED,
+                            matches ? "view_properties_readback" : "view_properties_differ", evidence);
         } catch (Throwable ignored) { }
     }
 
@@ -1575,6 +1655,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
 
         @Override
         public void onViewDetachedFromWindow(View view) {
+            endReadbackBinding();
             detachObserver();
             fixedTargets.remove(view);
             refreshWindows();
@@ -1679,6 +1760,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         }
 
         @Override public void onViewDetachedFromWindow(View view) {
+            endReadbackBinding();
             detachObserver();
             customTargets.remove(view);
             customSignatures.remove(view);
@@ -1762,6 +1844,10 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         float appliedAlpha;
         boolean trackComponentVisibility;
         boolean trackComponentAlpha;
+        boolean verifyAgain, lastReset;
+        long binding, logEpoch;
+        int loggedId, loggedFlags, loggedOpacity;
+        float loggedAlpha;
 
         ViewState(View view) {
             visibility = view.getVisibility();
@@ -1930,6 +2016,7 @@ public final class FeedUiHideHook implements Application.ActivityLifecycleCallba
         if (shortProgress != null) shortProgress.close();
         if (application != null) application.unregisterActivityLifecycleCallbacks(this);
         mainHandler.post(() -> {
+            endReadbackBinding();
             cancelProgressDiagnostics();
             for (VideoPreview preview : new ArrayList<>(videoPreviews)) preview.remove();
             removeAllHideMonitors();

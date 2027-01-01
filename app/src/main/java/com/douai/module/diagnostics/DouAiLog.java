@@ -52,6 +52,12 @@ public final class DouAiLog {
     private static volatile File journal;
     private static long dropped, suppressed, modeSuppressed, sinkFailures, journalFailures, evictedActive, clearGeneration, clearedRecords, journalEvictions;
     private static boolean writing;
+    private static final String HEX = "0123456789abcdef";
+    private static volatile long readbackEpoch;
+    private static long repeatedReadbacks, firstReadbackNs, readbacksSummarized;
+    private static long readbackOrder, readbackTime, hiddenFades;
+    private static float minFade, maxFade, lastFade;
+    private static boolean readbackMode;
     private static long journalRevision, journalPersistedRevision;
     private static final Thread WORKER;
     private static final ThreadPoolExecutor SNAPSHOTS = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
@@ -69,34 +75,53 @@ public final class DouAiLog {
     static void modeChangeBarrier(boolean detailed) {
         synchronized (DELIVERY_LOCK) {
             DebugLog.flushStructuredBatch();
+            synchronized (LOCK) {
+                if (detailed != readbackMode) {
+                    flushReadbacksLocked();
+                    readbackMode = detailed;
+                    readbackEpoch++;
+                }
+            }
             if (!detailed) LogErrorSnapshot.retryUndeliveredContexts();
         }
     }
     /** Frames are independently identifiable; only the private file contains the original JSON line. */
     public static void writeFramework(Sink transport, int priority, String json) {
-        if (json.getBytes(StandardCharsets.UTF_8).length <= 1200) { transport.write(priority, json); return; }
+        byte[] encoded = json.getBytes(StandardCharsets.UTF_8);
+        if (encoded.length <= 1200) { transport.write(priority, json); return; }
+        String sequence = extracted(json, "seq");
         String eventId = extracted(json, "event_id"), traceId = extracted(json, "trace_id");
         String checksum;
         try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(json.getBytes(StandardCharsets.UTF_8));
-            StringBuilder text = new StringBuilder(); for (byte b : hash) text.append(String.format(Locale.ROOT, "%02x", b));
-            checksum = text.toString();
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(encoded);
+            checksum = appendHex(new StringBuilder(64), hash, hash.length).toString();
         } catch (Exception ignored) { checksum = "unavailable"; }
-        ArrayList<String> chunks = new ArrayList<>();
-        for (int start = 0; start < json.length();) {
-            // At most 200 UTF-16 chars: even escaped CJK/control content fits a small frame.
-            int end = Math.min(start + 200, json.length());
-            if (end < json.length() && Character.isHighSurrogate(json.charAt(end - 1))) end--;
-            chunks.add(json.substring(start, end)); start = end;
-        }
-        for (int i = 0; i < chunks.size(); i++) {
-            StringBuilder part = new StringBuilder("{");
+        int count = 0;
+        for (int start = 0; start < json.length(); start = fragmentEnd(json, start)) count++;
+        String countText = Integer.toString(count);
+        StringBuilder part = new StringBuilder(768);
+        for (int i = 0, start = 0; i < count; i++) {
+            int end = fragmentEnd(json, start);
+            part.setLength(0);
+            part.append('{');
             field(part, "event", "event_part"); field(part, "event_id", eventId); field(part, "session_id", SESSION);
-            field(part, "trace_id", traceId); field(part, "seq", extracted(json, "seq"));
-            field(part, "part_index", Integer.toString(i)); field(part, "part_count", Integer.toString(chunks.size()));
-            field(part, "checksum_sha256", checksum); field(part, "payload", chunks.get(i));
+            field(part, "trace_id", traceId); field(part, "seq", sequence);
+            field(part, "part_index", Integer.toString(i)); field(part, "part_count", countText);
+            field(part, "checksum_sha256", checksum); field(part, "payload", json.substring(start, end));
+            start = end;
             part.setCharAt(part.length() - 1, '}'); transport.write(priority, part.toString());
         }
+    }
+    private static int fragmentEnd(String json, int start) {
+        int end = Math.min(start + 200, json.length());
+        return end < json.length() && Character.isHighSurrogate(json.charAt(end - 1)) ? end - 1 : end;
+    }
+    private static StringBuilder appendHex(StringBuilder out, byte[] bytes, int length) {
+        for (int i = 0; i < length; i++) {
+            int b = bytes[i] & 255;
+            out.append(HEX.charAt(b >>> 4)).append(HEX.charAt(b & 15));
+        }
+        return out;
     }
     private static String extracted(String json, String field) {
         String key = "\"" + field + "\":\""; int start = json.indexOf(key);
@@ -107,7 +132,89 @@ public final class DouAiLog {
         moduleVersion = safe(version); buildId = safe(build); hostVersion = safe(host);
         processName = safe(process); pid = processId;
     }
-    public static void configRevision(String value) { revision = safe(value); }
+    public static void configRevision(String value) {
+        String next = safe(value);
+        synchronized (LOCK) {
+            if (next.equals(revision)) return;
+            flushReadbacksLocked();
+            revision = next;
+            readbackEpoch++;
+        }
+    }
+
+    /** No view references or per-frame strings enter the delivery queue for identical successful corrections. */
+    public static long readbackEpoch() { return readbackEpoch; }
+
+    public static boolean repeatFeedReadback(long epoch, boolean hiddenFade, float observedAlpha) {
+        synchronized (LOCK) {
+            if (epoch != readbackEpoch) return false;
+            if (hiddenFade) {
+                if (hiddenFades++ == 0) minFade = maxFade = observedAlpha;
+                minFade = Math.min(minFade, observedAlpha);
+                maxFade = Math.max(maxFade, observedAlpha);
+                lastFade = observedAlpha;
+            }
+            readbackOrder = STATE_SEQUENCE.incrementAndGet();
+            readbackTime = System.currentTimeMillis();
+            if (repeatedReadbacks++ == 0) {
+                firstReadbackNs = System.nanoTime();
+                LOCK.notifyAll();
+            }
+            return true;
+        }
+    }
+
+    public static void flushFeedReadbacks() {
+        synchronized (LOCK) { flushReadbacksLocked(); }
+    }
+
+    // Materialize only at publication. A later failure from another target must stay visible.
+    private static void publishLastReadbackLocked() {
+        if (readbackOrder == 0) return;
+        String feature = canonical("feed_ui");
+        String order = Long.toString(readbackOrder);
+        String when = Long.toString(readbackTime);
+        Map<String, Object> last = OBSERVATIONS.get(feature);
+        if (last == null || Long.parseLong((String) last.get("state_order")) < readbackOrder) {
+            Map<String, Object> observed = new LinkedHashMap<>();
+            observed.put("observed", true);
+            observed.put("observed_at_ms", when);
+            observed.put("last_trigger_wall_time", java.time.Instant.ofEpochMilli(readbackTime).toString());
+            observed.put("source", "repeated_readback");
+            observed.put("source_feature_id", "feed_ui");
+            observed.put("state_order", order);
+            putState(OBSERVATIONS, feature, observed, 128);
+        }
+        last = OUTCOMES.get(feature);
+        if (last == null || Long.parseLong((String) last.get("state_order")) < readbackOrder) {
+            Map<String, Object> outcome = new LinkedHashMap<>();
+            outcome.put("outcome", "success");
+            outcome.put("reason_code", "view_properties_readback");
+            outcome.put("evidence", "repeated_readback;result_scope=current_view;later_layout=unobserved");
+            outcome.put("source_feature_id", "feed_ui");
+            outcome.put("result_scope", "feed_ui");
+            outcome.put("config_revision", revision);
+            outcome.put("observed_at_ms", when);
+            outcome.put("state_order", order);
+            putState(OUTCOMES, feature, outcome, 128);
+        }
+        readbackOrder = 0;
+    }
+
+    private static void flushReadbacksLocked() {
+        if (repeatedReadbacks == 0) return;
+        long count = repeatedReadbacks;
+        repeatedReadbacks = 0;
+        readbacksSummarized += count;
+        String fades = hiddenFades == 0 ? "" : ";hidden_fade_count=" + hiddenFades
+                + ";min_alpha=" + minFade + ";max_alpha=" + maxFade + ";last_alpha=" + lastFade;
+        hiddenFades = 0;
+        publishLastReadbackLocked();
+        emit(4, "feed_ui", "window_summary", null, "repeated_readback",
+                "trigger=host_state_changed;result=view_properties_readback;count=" + count + fades
+                        + ";window_ms=" + (System.nanoTime() - firstReadbackNs) / 1_000_000L, null);
+    }
+
     public static Operation current() { return CONTEXT.get(); }
 
     /** A complete, typed digest of a committed snapshot, not the bounded display-reference helper. */
@@ -140,10 +247,8 @@ public final class DouAiLog {
                     for (String item : ordered) digestText(digest, encoder, bytes, item);
                 } else return "config_revision_unavailable";
             }
-            StringBuilder result = new StringBuilder("cfg_");
-            String hex = "0123456789abcdef";
-            for (byte b : digest.digest()) result.append(hex.charAt((b & 0xff) >>> 4)).append(hex.charAt(b & 15));
-            return result.toString();
+            byte[] hash = digest.digest();
+            return appendHex(new StringBuilder(68).append("cfg_"), hash, hash.length).toString();
         } catch (RuntimeException | java.security.NoSuchAlgorithmException unavailable) { return "config_revision_unavailable"; }
     }
     private static void digestText(MessageDigest digest, CharsetEncoder encoder, ByteBuffer bytes, String value) {
@@ -306,9 +411,7 @@ public final class DouAiLog {
             digest.update(SESSION.getBytes(StandardCharsets.UTF_8));
             digest.update(Integer.toString(value.length()).getBytes(StandardCharsets.UTF_8));
             byte[] bytes = digest.digest(value.substring(0, Math.min(value.length(), 4096)).getBytes(StandardCharsets.UTF_8));
-            StringBuilder out = new StringBuilder("ref_");
-            for (int i = 0; i < 8; i++) out.append(String.format(Locale.ROOT, "%02x", bytes[i]));
-            return out.toString();
+            return appendHex(new StringBuilder(20).append("ref_"), bytes, 8).toString();
         } catch (Exception ignored) { return "reference_unavailable"; }
     }
 
@@ -524,12 +627,20 @@ public final class DouAiLog {
         while (true) {
             ArrayList<Record> batch = new ArrayList<>(16);
             synchronized (LOCK) {
+                if (repeatedReadbacks > 0 && System.nanoTime() - firstReadbackNs >= 1_000_000_000L)
+                    flushReadbacksLocked();
                 while (QUEUE.isEmpty()) {
                     writing = false; LOCK.notifyAll();
+                    long remaining = 1_000_000_000L - (System.nanoTime() - firstReadbackNs);
+                    if (repeatedReadbacks > 0 && remaining <= 0) {
+                        flushReadbacksLocked();
+                        continue;
+                    }
                     if (journal != null && journalRevision != journalPersistedRevision
                             && System.nanoTime() - journalWrittenAt >= 1_000_000_000L) break;
                     try {
-                        if (journal != null && journalRevision != journalPersistedRevision) LOCK.wait(1000);
+                        if (repeatedReadbacks > 0) TimeUnit.NANOSECONDS.timedWait(LOCK, remaining);
+                        else if (journal != null && journalRevision != journalPersistedRevision) LOCK.wait(1000);
                         else LOCK.wait();
                     } catch (InterruptedException ignored) { }
                 }
@@ -581,6 +692,11 @@ public final class DouAiLog {
                     LOSS_DETAIL.record("actively_cleared", SESSION, record.seq, record.feature, record.event, record.trace);
                 }
                 clearGeneration++; clearedRecords += QUEUE.size(); QUEUE.clear(); WINDOWS.clear();
+                readbackEpoch++;
+                repeatedReadbacks = 0;
+                readbacksSummarized = 0;
+                hiddenFades = 0;
+                readbackOrder = 0;
             }
         }
     }
@@ -680,6 +796,7 @@ public final class DouAiLog {
         boolean detailed = DebugLog.isEnabled();
         Map<String, Object> report = new LinkedHashMap<>();
         synchronized (LOCK) {
+            publishLastReadbackLocked();
             report.put("event", "integrity_manifest"); report.put("schema_version", "2"); report.put("session_id", SESSION);
             report.put("log_mode", detailed ? "detail" : "simple"); report.put("module_version", moduleVersion);
             report.put("host_version", hostVersion); report.put("process_name", processName); report.put("pid", Integer.toString(pid));
@@ -687,6 +804,8 @@ public final class DouAiLog {
             report.put("lost_count", Long.toString(dropped)); report.put("loss_by_feature", new LinkedHashMap<>(LOSSES));
             report.put("suppressed_count", Long.toString(suppressed)); report.put("sink_failures", Long.toString(sinkFailures));
             report.put("mode_suppressed_count", Long.toString(modeSuppressed));
+            report.put("feed_readbacks_summarized", Long.toString(readbacksSummarized));
+            report.put("feed_readbacks_pending", Long.toString(repeatedReadbacks));
             report.put("journal_failures", Long.toString(journalFailures)); report.put("active_evicted", Long.toString(evictedActive));
             report.put("actively_cleared_records", Long.toString(clearedRecords)); report.put("journal_files_evicted", Long.toString(journalEvictions));
             report.put("framework_truncation", "unknown"); report.put("record_complete", "not_guaranteed");
@@ -730,7 +849,7 @@ public final class DouAiLog {
     }
     public static void flush(Runnable callback) {
         try { SNAPSHOTS.execute(() -> { if (!awaitIdle(3000)) event("logging", "snapshot_incomplete", "flush_timeout", "pending_events_may_be_missing=true"); callback.run(); }); }
-        catch (RuntimeException rejected) { event("logging", "snapshot_incomplete", "snapshot_queue_full", "pending_events_may_be_missing=true"); callback.run(); }
+        catch (RuntimeException rejected) { flushFeedReadbacks(); event("logging", "snapshot_incomplete", "snapshot_queue_full", "pending_events_may_be_missing=true"); callback.run(); }
     }
     /** For the bounded pre-initialization replay only; already-stored history is never rewritten. */
     static void deliverStartupRecord(int priority, String json, Consumer<String> delivery) {
@@ -752,7 +871,9 @@ public final class DouAiLog {
     public static boolean awaitIdle(long millis) {
         long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
         synchronized (LOCK) {
-            while (writing || !QUEUE.isEmpty()) {
+            while (writing || !QUEUE.isEmpty() || repeatedReadbacks > 0) {
+                flushReadbacksLocked();
+                if (!writing && QUEUE.isEmpty()) return true;
                 long left = until - System.nanoTime(); if (left <= 0) return false;
                 try { TimeUnit.NANOSECONDS.timedWait(LOCK, left); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); return false; }
             }

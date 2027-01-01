@@ -8,7 +8,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import com.douai.module.scan.HostAdaptation;
 
 import static com.douai.module.feature.LiquidGlassSurfaces.child;
 import static com.douai.module.feature.LiquidGlassSurfaces.surfaceId;
@@ -37,6 +39,33 @@ final class LiquidGlassCommentSurfaces {
 
     private LiquidGlassCommentSurfaces() { }
 
+    static boolean isPageLoupe(Object owner, Object icon) {
+        return owner instanceof FrameLayout frame && frame.getId() == 0x7f0a2483
+                && icon instanceof ImageView image && image.getId() == 0x7f0a2528 && image.getParent() == frame;
+    }
+
+    static View loupeSheet(ImageView icon) {
+        View owner = parent(icon);
+        if (!isPageLoupe(owner, icon) || !(parent(owner) instanceof FrameLayout page)
+                || page.getId() != 0x7f0a1cfb) return null;
+        View nested = child(page, 0x7f0a795e);
+        return typed(nested, COMMENT_NESTED) ? child(nested, 0x7f0a4211) : null;
+    }
+
+    // The page mirrors the feed loupe beside CommentNestedLayout, outside the sheet and its header.
+    static ImageView pageLoupe(View sheet) {
+        if (HostAdaptation.currentProfile() != HostAdaptation.PROFILE_417) return null;
+        View nested = parent(sheet);
+        if (!typed(nested, COMMENT_NESTED) || nested.getId() != 0x7f0a795e
+                || !(parent(nested) instanceof FrameLayout page) || page.getId() != 0x7f0a1cfb) return null;
+        for (int i = 0; i < page.getChildCount(); i++) {
+            if (!(page.getChildAt(i) instanceof FrameLayout frame) || frame.getId() != 0x7f0a2483) continue;
+            View icon = frame.getChildAt(0);
+            if (isPageLoupe(frame, icon)) return (ImageView) icon;
+        }
+        return null;
+    }
+
     static boolean isSheet(View view) {
         return switch (surfaceId(view)) {
             case 0x7f0a4211 -> sheet(view, true);
@@ -63,6 +92,12 @@ final class LiquidGlassCommentSurfaces {
             case 0x7f0a5735 -> wrapper(view, false);
             default -> false;
         };
+    }
+
+    static boolean canContainCoveringRow(View view) {
+        if (!(view instanceof FrameLayout)) return false;
+        int id = surfaceId(view);
+        return id == COMPOSER_WRAPPER || id == COMPOSER_MOUNT;
     }
 
     /** Returns the single row that fills a redundant background. The caller verifies its paint is owned. */

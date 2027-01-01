@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
 import android.widget.ImageView;
@@ -67,6 +68,29 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
         installCollectionState(framework, controller, hostClassLoader, log);
         if (hostClassLoader != null && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417) {
             try {
+                Class<?> page = Class.forName("com.ss.android.ugc.aweme.search.entrance.siyuzhanghao.comment.component.CommentPageSearchModule",
+                        false, hostClassLoader);
+                Method bind = HostReflectionCache.REFLECTION.declaredMethod(page, "LJJIIZ", "(Landroid/view/View;)V");
+                if (Modifier.isStatic(bind.getModifiers())) throw new NoSuchMethodException("Comment loupe binding changed");
+                hooks.add(framework, bind, commentLoupe(controller, page, log));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                reportRouting(log, "liquid_glass: comment_loupe_unavailable=" + failure.getClass().getSimpleName());
+            }
+            try {
+                Class<?> corner = Class.forName(HomeUiCustomization.TOP_CORNER, false, hostClassLoader);
+                Method visibility = corner.getDeclaredMethod("setVisibility", int.class);
+                if (!FrameLayout.class.isAssignableFrom(corner) || Modifier.isStatic(visibility.getModifiers())
+                        || visibility.getReturnType() != void.class)
+                    throw new NoSuchMethodException("Top corner visibility changed");
+                hooks.add(framework, visibility, chain -> {
+                    Object result = chain.proceed();
+                    controller.nativeCornerVisibility((View) chain.getThisObject());
+                    return result;
+                });
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                reportRouting(log, "liquid_glass: corner_visibility_unavailable=" + failure.getClass().getSimpleName());
+            }
+            try {
                 Class<?> expansion = Class.forName("X.0dty", false, hostClassLoader);
                 Method gate = HostReflectionCache.REFLECTION.declaredMethod(expansion, "LIZ", "()Z");
                 if (!Modifier.isStatic(gate.getModifiers()))
@@ -77,11 +101,36 @@ public final class LiquidGlassWindowHooks implements AutoCloseable {
             }
         }
     }
+    static XposedInterface.Hooker commentLoupe(LiquidGlassController controller, Class<?> page,
+                                                 Consumer<String> log) throws ReflectiveOperationException {
+        Field owner = page.getDeclaredField("e"), icon = page.getDeclaredField("f"), scene = page.getDeclaredField("g");
+        if (owner.getType() != FrameLayout.class || icon.getType() != ImageView.class || scene.getType() != String.class
+                || Modifier.isStatic(owner.getModifiers() | icon.getModifiers() | scene.getModifiers()))
+            throw new NoSuchFieldException("Comment loupe contract changed");
+        AtomicBoolean unavailable = new AtomicBoolean();
+        return chain -> {
+            // Let the host bind the icon and its touch delegate even when the theme may change mid-page.
+            Object result = chain.proceed();
+            Object module = chain.getThisObject();
+            try {
+                ImageView image = (ImageView) icon.get(module);
+                String source = (String) scene.get(module);
+                if (LiquidGlassCommentSurfaces.isPageLoupe(owner.get(module), image))
+                    controller.nativeCommentLoupe(image, source);
+                else if ("feed".equals(source) && unavailable.compareAndSet(false, true))
+                    reportRouting(log, "liquid_glass: comment_loupe=unmatched_feed");
+            } catch (IllegalAccessException | RuntimeException | LinkageError failure) {
+                if (unavailable.compareAndSet(false, true))
+                    reportRouting(log, "liquid_glass: comment_loupe_read_failed=" + failure.getClass().getSimpleName());
+            }
+            return result;
+        };
+    }
     static XposedInterface.Hooker rightActionExpansion(LiquidGlassController controller, Consumer<String> log) {
         AtomicBoolean reported = new AtomicBoolean();
         return chain -> {
             boolean expanded = (boolean) chain.proceed();
-            if (!expanded || !controller.compactRightActions()) return expanded;
+            if (!expanded || !controller.glassEnabled()) return expanded;
             // The native false branch clears the extra parent listeners and retains the icon and count bindings.
             if (reported.compareAndSet(false, true))
                 reportRouting(log, "liquid_glass: right_action_expansion=disabled");

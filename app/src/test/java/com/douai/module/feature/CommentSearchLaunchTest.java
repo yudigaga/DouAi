@@ -2,6 +2,7 @@ package com.douai.module.feature;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -253,6 +254,92 @@ public class CommentSearchLaunchTest {
                 yield type;
             }
         };
+    }
+
+    private static Cell countingCell(int id, AtomicInteger reads) {
+        return new Cell(id,"comment "+id) {
+            @Override public Comment getComment(){reads.incrementAndGet();return super.getComment();}
+        };
+    }
+
+    @Test public void bookmarkOnlyPanelReadsCurrentRowsOnDemandAndNeverOnPublication() throws Throwable {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_410);
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().visible().get();
+        try(LoadedCommentSearchHook hook=LoadedCommentSearchHook.install(api,TYPES::get,null)){
+            NativePanel panel=new NativePanel(activity);
+            Module module=new Module();module.g=panel;
+            AtomicInteger reads=new AtomicInteger();
+            for(int i=1;i<=500;i++)panel.recycler.rows.data.add(countingCell(i,reads));
+            shown(panel);
+            ShadowLooper.idleMainLooper();
+            fire(panel,NativePanel.class.getMethod("onResume"));
+            fire(module,Module.class.getMethod("LJJJJZI",List.class,boolean.class),panel.recycler.rows.data,false);
+            ShadowLooper.idleMainLooper();
+            assertEquals(0,reads.get());
+            assertEquals(0,((LoadedCommentIndex)field(hook,"index")).size());
+            assertFalse(LoadedCommentSearchHook.locateBookmark(activity,"33","22","30"));
+            assertEquals(0,reads.get());
+            assertTrue(LoadedCommentSearchHook.locateBookmark(activity,"11","22","30"));
+            assertTrue(reads.get()>0);
+            panel.recycler.rows.data.clear();
+            assertFalse(LoadedCommentSearchHook.locateBookmark(activity,"11","22","30"));
+            hook.setOptions(true,false);
+            shown(panel);
+            hook.setOptions(false,false);
+            panel.recycler.rows.data.add(countingCell(90,reads));
+            assertTrue(LoadedCommentSearchHook.locateBookmark(activity,"11","22","90"));
+            fire(panel,NativePanel.class.getMethod("onPause"));
+            assertFalse(LoadedCommentSearchHook.locateBookmark(activity,"11","22","90"));
+        } finally {activity.finish();HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    @Test public void aFirstEmptyPublicationDoesNotHideRowsAppearingBeforeResume() throws Throwable {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().visible().get();
+        try(LoadedCommentSearchHook hook=LoadedCommentSearchHook.install(api,TYPES::get,null)){
+            hook.setOptions(true,false);
+            NativePanel panel=new NativePanel(activity);
+            shown(panel);
+            ShadowLooper.idleMainLooper();
+            panel.recycler.rows.data.add(new Cell(1,"first"));
+            fire(panel,NativePanel.class.getMethod("onResume"));
+            ShadowLooper.idleMainLooper();
+            assertEquals(1,((LoadedCommentIndex)field(hook,"index")).size());
+        } finally {activity.finish();}
+    }
+
+    @Test public void repeatedEntrySharesAReadButUpdatesAndRefreshKeepTheirSemantics() throws Throwable {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().visible().get();
+        try(LoadedCommentSearchHook hook=LoadedCommentSearchHook.install(api,TYPES::get,null)){
+            hook.setOptions(true,false);
+            LoadedCommentIndex index=(LoadedCommentIndex)field(hook,"index");
+            for(int count:new int[]{50,200,500}){
+                NativePanel panel=new NativePanel(activity);
+                Module module=new Module();module.g=panel;
+                AtomicInteger reads=new AtomicInteger();
+                for(int i=1;i<=count;i++)panel.recycler.rows.data.add(countingCell(i,reads));
+                Cell last=(Cell)panel.recycler.rows.data.get(count-1);
+                last.comment.replyId="1";
+                shown(panel);
+                ShadowLooper.idleMainLooper();
+                fire(panel,NativePanel.class.getMethod("onResume"));
+                ShadowLooper.idleMainLooper();
+                assertEquals(count,reads.get());
+                last.comment.text="same length publication";
+                Method changed=Module.class.getMethod("LJI",Event.class);
+                fire(module,changed,new Event());
+                ShadowLooper.idleMainLooper();
+                assertEquals(1,index.find("same length").size());
+                panel.recycler.rows.data.remove(count-1);
+                fire(module,changed,new Event());
+                ShadowLooper.idleMainLooper();
+                assertEquals(-1,index.find("same length").get(0).position);
+                fire(module,Module.class.getMethod("LJJJJZI",List.class,boolean.class),panel.recycler.rows.data,false);
+                fire(module,changed,new Event());
+                ShadowLooper.idleMainLooper();
+                assertTrue(index.find("same length").isEmpty());
+            }
+        } finally {activity.finish();}
     }
 
     @Test public void repeatedPanelExitReleasesTheIndexAndPendingCallbacks() throws Throwable {

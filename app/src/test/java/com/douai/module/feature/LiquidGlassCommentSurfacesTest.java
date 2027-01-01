@@ -28,6 +28,22 @@ import static org.junit.Assert.assertTrue;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, manifest = Config.NONE)
 public final class LiquidGlassCommentSurfacesTest {
+    @Test public void onlyComposerContainersParticipateInBackgroundReconciliation() {
+        var profile=com.douai.module.scan.HostAdaptation.currentProfile();
+        try {
+            com.douai.module.scan.HostAdaptation.setCurrentProfile(com.douai.module.scan.HostAdaptation.PROFILE_417);
+            FrameLayout frame=new FrameLayout(RuntimeEnvironment.getApplication());
+            for(int id:new int[]{0x7f0a2448,0x7f0a5617}){
+                frame.setId(id);
+                assertTrue(LiquidGlassCommentSurfaces.canContainCoveringRow(frame));
+            }
+            for(int id:new int[]{0x7f0a41d5,0x7f0a24be,0x7f0a3c84}){
+                frame.setId(id);
+                assertFalse(LiquidGlassCommentSurfaces.canContainCoveringRow(frame));
+            }
+        } finally { com.douai.module.scan.HostAdaptation.setCurrentProfile(profile); }
+    }
+
     @Test public void paintsDirectLegacyIdleRowWithoutChangingItsInputView() {
         Composer composer = new Composer(false, false);
 

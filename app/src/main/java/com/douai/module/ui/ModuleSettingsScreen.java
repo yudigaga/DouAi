@@ -152,6 +152,7 @@ public final class ModuleSettingsScreen {
             new SearchEntry("gestures", "长按与双击手势", "界面相关 > 长按事件与双击事件", "手势 长按 双击 悬浮条 工具栏", SearchDestination.GESTURES),
             new SearchEntry("immersive", "沉浸式全屏", "界面相关 > 沉浸式全屏", "隐藏 状态栏 导航栏 系统栏 沉浸 全屏", SearchDestination.GESTURES, "settings.option.沉浸式全屏"),
             new SearchEntry("refresh-confirm", "首页刷新确认", "界面相关 > 首页刷新确认", "刷新 双击首页 防误触", SearchDestination.GESTURES, "settings.toggle.首页刷新确认"),
+            new SearchEntry("hot-updates", "热更新", "基本功能 > 热更新", "热修复 补丁 动态资源 首页栏目 同步 屏蔽 白名单 推送明细 频道 功能 资源更新 Reparo Gecko", SearchDestination.BASIC, "settings.option.热更新"),
             new SearchEntry("update-dialog", "去除更新弹窗", "基本功能 > 去除更新弹窗", "更新 升级 弹窗 提醒", SearchDestination.BASIC, "settings.toggle.去除更新弹窗"),
             new SearchEntry("comment-tools", "评论工具", "评论相关 > 长按操作", "复制评论 评论图片 复制源数据 查看评论数据 评论解析 JSON 语音摘要 彩色评论 后缀 替换语音", SearchDestination.COMMENT),
             new SearchEntry("comment-transcript", "语音转写", "评论相关 > 查看和复制语音转写", "评论转写 语音转文字", SearchDestination.COMMENT, "settings.toggle.查看和复制语音转写"),
@@ -764,6 +765,7 @@ public final class ModuleSettingsScreen {
             case BASIC:
                 addLocalSwitch("去除启动和闪屏广告", "", "remove_splash_ads");
                 addLocalSwitch("去除更新弹窗", "", "remove_update_dialog");
+                addHotUpdates();
                 addLocalSwitch("去除青少年弹窗", "", "remove_teen_dialog");
                 break;
             case INTERFACE:
@@ -1470,6 +1472,13 @@ public final class ModuleSettingsScreen {
         catch (ClassCastException ignored) { gravity = false; }
         return LiquidGlassSettings.read(new LocalOptions(java.util.Map.of(
                 LiquidGlassSettings.STYLE, style, LiquidGlassSettings.GRAVITY, gravity)));
+    }
+
+    private void addHotUpdates() {
+        OptionRow[] row = new OptionRow[1];
+        row[0] = addOption("热更新", "查看推送明细，按功能或版本选择接收", HotUpdateSettingsDialog.summary(repository),
+                true, () -> HotUpdateSettingsDialog.show(context, repository, miuixHome != null,
+                        this::showOptionDialog, row[0]::setValue));
     }
 
     private void addLocalSwitch(String title, String summary, String key) {

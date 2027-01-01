@@ -48,6 +48,8 @@ import com.douai.module.feature.CommentAiAnalysisHook;
 import com.douai.module.feature.DouyinSearch;
 import com.douai.module.feature.HostDouyinSearch;
 import com.douai.module.feature.HostBehaviorHooks;
+import com.douai.module.feature.HotUpdateHook;
+import com.douai.module.config.HotUpdatePolicy;
 import com.douai.module.feature.PlaybackBehaviorHooks;
 import com.douai.module.feature.ProfileSpoofHook;
 import com.douai.module.feature.NativeMessagingHooks;
@@ -110,7 +112,9 @@ public final class DouAiModule extends XposedModule {
     private final Object hostScanStateLock = new Object();
     private HostRuleSet packagedHostRules;
     private HostAdaptation.Profile packagedRulesProfile;
-    private HostScanner.PreparedScan preparedHostScan;
+    private final StartupHostCache.Inventory hostInventory = new StartupHostCache.Inventory();
+    private volatile HostScanner.PreparedScan prewarmedInventory;
+    private volatile boolean earlyInventoryReused;
     private final HostWorkQueue hostWorkQueue = new HostWorkQueue();
     private final Object hostWorkStateLock = new Object();
     private volatile SharedPreferences hostPreferences;
@@ -137,6 +141,7 @@ public final class DouAiModule extends XposedModule {
     }
     private boolean configurationUpdatePending;
     private volatile HostBehaviorHooks hostBehaviorHooks;
+    private volatile HotUpdateHook hotUpdates;
     private volatile PlaybackBehaviorHooks playbackBehaviorHooks;
     private volatile ProfileSpoofHook profileSpoofHook;
     private volatile NativeMessagingHooks nativeMessagingHooks;
@@ -296,14 +301,27 @@ public final class DouAiModule extends XposedModule {
         try {
             File cache = new File(info.dataDir, "no_backup/douai/host-scan-v2.cache");
             if (!cache.isFile()) return;
-            List<File> archives = getApkArchives(info);
+            List<File> archives;
+            android.os.Trace.beginSection("DouAi.startupArchives");
+            try { archives = getApkArchives(info); }
+            finally { android.os.Trace.endSection(); }
             HostRuleSet rules = loadRulesFromModuleApk();
-            HostScanReport report = StartupHostCache.load(cache, prepareHostScan(archives, rules));
+            HostScanner.PreparedScan prepared = prepareHostScan(archives, rules);
+            earlyInventoryReused = prepared == prewarmedInventory;
+            HostScanReport report;
+            android.os.Trace.beginSection("DouAi.startupReadCache");
+            try { report = StartupHostCache.load(cache, prepared); }
+            finally { android.os.Trace.endSection(); }
             if (report == null) return;
             hostScanReport = report;
-            hostBehaviorHooks = HostBehaviorHooks.install(hookFramework(), report, hostClassLoader, null,
-                    localOptions, message -> moduleLog(3, TAG, message));
-            refreshConfigurationBindings();
+            android.os.Trace.beginSection("DouAi.startupHooks");
+            try {
+                hostBehaviorHooks = HostBehaviorHooks.install(hookFramework(), report, hostClassLoader, null,
+                        localOptions, message -> moduleLog(3, TAG, message));
+            } finally { android.os.Trace.endSection(); }
+            android.os.Trace.beginSection("DouAi.startupBindings");
+            try { refreshConfigurationBindings(); }
+            finally { android.os.Trace.endSection(); }
             moduleLog(3, TAG, "Validated startup cache; basic host gates registered before Application.onCreate");
         } catch (Exception failure) {
             moduleLog(5, TAG, "Startup cache unavailable; asynchronous scan retained: " + failure.getClass().getSimpleName());
@@ -325,10 +343,23 @@ public final class DouAiModule extends XposedModule {
         }
     }
 
+    private void prewarmHostInventory(List<File> archives) {
+        ApplicationInfo info = targetApplicationInfo;
+        if (!StartupHostCache.hasEarlyBehavior(hostProfile) || info == null || info.dataDir == null) return;
+        android.os.Trace.beginSection("DouAi.prewarmInventory");
+        try {
+            if (!new File(info.dataDir, "no_backup/douai/host-scan-v2.cache").isFile()) return;
+            prewarmedInventory = prepareHostScan(archives, loadRulesFromModuleApk());
+        } catch (IOException | RuntimeException failure) {
+            moduleLog(5, TAG, "Host inventory prewarm unavailable: " + failure.getClass().getSimpleName());
+        } finally { android.os.Trace.endSection(); }
+    }
+
     private void scanHost(List<File> archives) {
         DouAiLog.Operation operation = DouAiLog.begin("host_scan", "package_loaded");
         android.os.Trace.beginSection("DouAi.hostStartup");
         try {
+            prewarmHostInventory(archives);
             operation.stage("await_context", "archive_count=" + archives.size());
             long waitStarted = android.os.SystemClock.elapsedRealtime();
             Context hostContext;
@@ -336,6 +367,7 @@ public final class DouAiModule extends XposedModule {
             try { hostContext = awaitHostContext(); }
             finally { android.os.Trace.endSection(); }
             long setupStarted = android.os.SystemClock.elapsedRealtime();
+            ensureHotUpdates(hostContext);
             ProviderNetwork.attachHost(hostContext);
             targetContext = hostContext;
             try {
@@ -374,8 +406,9 @@ public final class DouAiModule extends XposedModule {
                     ? ExtendedSettings.readSystemBars(preferences) : extendedSettings);
             long scanStarted = android.os.SystemClock.elapsedRealtime();
             operation.stage("scan", "cache_checked=true;rules=" + rules.getRules().size());
+            HostScanner.PreparedScan prepared = prepareHostScan(archives, rules);
             HostScanReport report = resolveHostScan(
-                    prepareHostScan(archives, rules), new HostScanCache(cacheFile), new HostScanner.ProgressListener() {
+                    prepared, new HostScanCache(cacheFile), new HostScanner.ProgressListener() {
                         @Override
                         public void onCacheHit(int dexCount) {
                             HostUiController controller = hostUiController;
@@ -427,15 +460,33 @@ public final class DouAiModule extends XposedModule {
                     "scan_report=true;feature_results=separate;cache_hit=" + report.isCacheHit()
                             + ";context_wait_ms=" + (setupStarted - waitStarted)
                             + ";setup_ms=" + (scanStarted - setupStarted) + ";scan_ms=" + hostScanMillis
-                            + ";install_wait_ms=" + installWait);
+                            + ";install_wait_ms=" + installWait + ";inventory_builds=" + hostInventory.builds()
+                            + ";early_inventory_reused=" + earlyInventoryReused
+                            + ";zip_enumeration_us=" + prepared.enumerationMicros()
+                            + ";dex_headers_us=" + prepared.headerMicros()
+                            + ";identity_us=" + prepared.identityMicros());
         } catch (Exception exception) {
             operation.error("host_scan", exception);
             operation.finish(DouAiLog.Outcome.FAILED, "scan_failed", "scan_report_published=false");
             moduleLog(6, TAG, "Host scan failed", exception);
             publishDiagnostics(null, exception.getMessage());
+            publishFeatureLogState();
             HostUiController ui = hostUiController;
             if (ui != null) ui.fail(exception.getMessage());
         } finally { android.os.Trace.endSection(); }
+    }
+
+    private synchronized void ensureHotUpdates(Context context) {
+        if (hotUpdates != null || hostProfile == null || hostClassLoader == null
+                || !TARGET_PACKAGE.equals(context.getPackageName())) return;
+        try {
+            SharedPreferences preferences = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
+            String saved = preferences.getString(HotUpdatePolicy.KEY, HotUpdatePolicy.FOLLOW);
+            hotUpdates = HotUpdateHook.install(hookFramework(), hostClassLoader, hostProfile, context, saved,
+                    message -> moduleLog(5, TAG, message));
+        } catch (RuntimeException | LinkageError failure) {
+            DouAiLog.failure("hot_update", "installation", failure);
+        }
     }
 
     private synchronized void installHostApplicationHook() {
@@ -448,6 +499,7 @@ public final class DouAiModule extends XposedModule {
                         .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                         .intercept(chain -> {
                             Object application = chain.getArg(0);
+                            if (application instanceof Application app) ensureHotUpdates(app);
                             if ((hostBehaviorHooks != null || VideoQualityHook.supports(hostProfile))
                                     && application instanceof Application) {
                                 try {
@@ -621,19 +673,23 @@ public final class DouAiModule extends XposedModule {
     private HostRuleSet loadRulesFromModuleApk() throws IOException {
         android.os.Trace.beginSection("DouAi.hostRules");
         try {
+            HostAdaptation.Profile profile = hostProfile;
             synchronized (hostScanStateLock) {
-                HostAdaptation.Profile profile = hostProfile;
                 if (packagedHostRules != null && packagedRulesProfile == profile) return packagedHostRules;
-                HostRuleSet rules = readRulesFromModuleApk();
+            }
+            HostRuleSet rules = readRulesFromModuleApk(profile);
+            synchronized (hostScanStateLock) {
+                if (profile != hostProfile) throw new IOException("Host profile changed while reading rules");
+                if (packagedHostRules != null && packagedRulesProfile == profile) return packagedHostRules;
                 packagedRulesProfile = profile;
                 packagedHostRules = rules;
+                hostRulesFingerprint = rules.getFingerprint();
                 return rules;
             }
         } finally { android.os.Trace.endSection(); }
     }
 
-    private HostRuleSet readRulesFromModuleApk() throws IOException {
-        HostAdaptation.Profile profile = hostProfile;
+    private HostRuleSet readRulesFromModuleApk(HostAdaptation.Profile profile) throws IOException {
         if (profile == null) throw new IOException("The installed host version has no verified profile");
         ApplicationInfo moduleInfo = getModuleApplicationInfo();
         if (moduleInfo == null || moduleInfo.sourceDir == null) {
@@ -647,7 +703,6 @@ public final class DouAiModule extends XposedModule {
                 if (!profile.matchesRules(rules.getFingerprint())) {
                     throw new IOException("The selected host rules do not match the verified profile");
                 }
-                hostRulesFingerprint = rules.getFingerprint();
                 return rules;
             }
         }
@@ -655,14 +710,8 @@ public final class DouAiModule extends XposedModule {
 
     private HostScanner.PreparedScan prepareHostScan(List<File> archives, HostRuleSet rules) throws IOException {
         android.os.Trace.beginSection("DouAi.prepareHostInventory");
-        try {
-            synchronized (hostScanStateLock) {
-                if (preparedHostScan == null || !preparedHostScan.matches(archives, rules)) {
-                    preparedHostScan = new HostScanner().prepare(archives, rules);
-                }
-                return preparedHostScan;
-            }
-        } finally { android.os.Trace.endSection(); }
+        try { return hostInventory.obtain(archives, rules); }
+        finally { android.os.Trace.endSection(); }
     }
 
     private HostScanReport resolveHostScan(HostScanner.PreparedScan prepared, HostScanCache cache,
@@ -909,6 +958,9 @@ public final class DouAiModule extends XposedModule {
                 moduleLog(3, TAG, "Debug logging " + (DebugLog.isEnabled() ? "enabled; comment_json=automatic; message_json=automatic" : "disabled; mode=basic"));
             }
         });
+        HotUpdateHook updates = hotUpdates;
+        if (updates != null) addConfiguration(nodes, "hot_updates", updates,
+                initial || changes.affects(Feature.HOT_UPDATE), false, true, s -> updates.setOptions(s.options));
         addConfiguration(nodes, "configuration_audit", this, initial || !changes.isEmpty(), false, true,
                 s -> { logDebugConfiguration(s.values, changes); publishFeatureLogState(); });
         com.douai.module.feature.LiquidGlassController glass = liquidGlassController;
@@ -1139,14 +1191,32 @@ public final class DouAiModule extends XposedModule {
         finally { android.os.Trace.endSection(); }
     }
 
+    private String installationDependencies() {
+        return "scan=" + (hostScanReport != null) + ";classloader=" + (hostClassLoader != null)
+                + ";context=" + (targetContext != null) + ";configuration=" + configurationReady;
+    }
+
     private void installFeatureHooksIfReadyNow() {
         if (hostScanReport == null || hostClassLoader == null || targetContext == null || !configurationReady) {
-            DouAiLog.event("module_startup", "feature_install_gate", "dependencies_pending",
-                    "scan=" + (hostScanReport != null) + ";classloader=" + (hostClassLoader != null)
-                            + ";context=" + (targetContext != null) + ";configuration=" + configurationReady);
-            publishFeatureLogState();
+            android.os.Trace.beginSection("DouAi.dependenciesPending");
+            try {
+                // Full configuration and installation snapshots follow on their own completion paths.
+                DouAiLog.event("module_startup", "feature_install_gate", "dependencies_pending",
+                        installationDependencies() + ";early_hooks=" + (hostBehaviorHooks != null)
+                                + ";quality_hooks=" + (videoQualityHook != null && videoQualityHook.isActive()));
+            } finally { android.os.Trace.endSection(); }
             return;
         }
+        android.os.Trace.beginSection("DouAi.installServices");
+        try { installHostServices(); }
+        finally { android.os.Trace.endSection(); }
+        android.os.Trace.beginSection("DouAi.installFeedAndActions");
+        try { installFeedAndActions(); }
+        finally { android.os.Trace.endSection(); }
+        if (targetContext != null) installAdditionalHooks();
+    }
+
+    private void installHostServices() {
         if (HostAdaptation.PROFILE_410.equals(HostAdaptation.currentProfile())) {
             try {
                 if (seenWorkHook == null) {
@@ -1227,6 +1297,9 @@ public final class DouAiModule extends XposedModule {
                 DouAiLog.failure("automation_dispatch", "installation", failure);
             }
         }
+    }
+
+    private void installFeedAndActions() {
         HostUiController ui = hostUiController;
         if (ui != null) {
             try {
@@ -1464,10 +1537,22 @@ public final class DouAiModule extends XposedModule {
                 moduleLog(6, TAG, "Home navigation visibility controller installation failed", failure);
             }
         }
-        if (targetContext != null) installAdditionalHooks();
     }
 
     private void installAdditionalHooks() {
+        android.os.Trace.beginSection("DouAi.installSearchAndSidebar");
+        try { installSearchAndSidebar(); }
+        finally { android.os.Trace.endSection(); }
+        android.os.Trace.beginSection("DouAi.installPlaybackAndMessaging");
+        try { installPlaybackAndMessaging(); }
+        finally { android.os.Trace.endSection(); }
+        if (!additionalInitialized) moduleLog(3, TAG, "Host features ready; installation failures are reported separately");
+        additionalInitialized = true;
+        refreshConfigurationBindings();
+        publishFeatureLogState();
+    }
+
+    private void installSearchAndSidebar() {
         ensureLiquidGlassController(targetContext);
         if (downloadActionHook != null && desiredConfigurationSnapshot == null) {
             try {
@@ -1537,6 +1622,9 @@ public final class DouAiModule extends XposedModule {
                 DouAiLog.failure("home_sidebar", "shortcuts_installation", unavailable);
             }
         }
+    }
+
+    private void installPlaybackAndMessaging() {
         ensureVideoQualityHook(hostApplicationCreated);
         // Startup gates can also be installed synchronously before Application.onCreate.
         synchronized (this) {
@@ -1680,15 +1768,12 @@ public final class DouAiModule extends XposedModule {
                 moduleLog(6, TAG, "Hash long-press voice workflow failed: " + hashLongPressVoiceHookFailure);
             }
         }
-        if (!additionalInitialized) moduleLog(3, TAG, "Host features ready; installation failures are reported separately");
-        additionalInitialized = true;
-        refreshConfigurationBindings();
-        publishFeatureLogState();
     }
 
     private void publishFeatureLogState() {
+        android.os.Trace.beginSection("DouAi.publishFeatureState");
         try {
-            Bundle snapshot = diagnosticsSnapshot();
+            Bundle snapshot = featureSnapshot(false);
             Map<String, Object> runtime = new java.util.HashMap<>();
             for (String key : snapshot.keySet()) runtime.put(key, snapshot.get(key));
             runtime.put("follow_lists_installed", nativeFollowLists != null);
@@ -1723,9 +1808,15 @@ public final class DouAiModule extends XposedModule {
                 }
             }
             runtime.put("gesture_enabled", gestures);
-            FeatureLogCatalog.publish(lastConfigurationValues == null ? java.util.Collections.emptyMap()
-                    : lastConfigurationValues, runtime, lastConfigurationValues != null);
+            android.os.Trace.beginSection("DouAi.featureCatalog");
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 29)
+                    android.os.Trace.setCounter("DouAi.featureComparisons", FeatureLogCatalog.entries().size());
+                FeatureLogCatalog.publish(lastConfigurationValues == null ? java.util.Collections.emptyMap()
+                        : lastConfigurationValues, runtime, lastConfigurationValues != null);
+            } finally { android.os.Trace.endSection(); }
         } catch (Throwable unavailable) { /* Observability cannot interrupt feature installation. */ }
+        finally { android.os.Trace.endSection(); }
     }
 
     private synchronized void writeConfigurationDiagnostics(Bundle snapshot) {
@@ -1751,8 +1842,33 @@ public final class DouAiModule extends XposedModule {
     }
 
     private Bundle diagnosticsSnapshot() {
-        Bundle snapshot = new Bundle(scanDiagnostics);
-        writeConfigurationDiagnostics(snapshot);
+        return featureSnapshot(true);
+    }
+
+    private Bundle featureSnapshot(boolean full) {
+        android.os.Trace.beginSection(full ? "DouAi.diagnosticsSnapshot" : "DouAi.featureSnapshot");
+        try {
+            Bundle snapshot = full ? new Bundle(scanDiagnostics) : new Bundle();
+            if (full) {
+                writeConfigurationDiagnostics(snapshot);
+                snapshot.putString("feature_install_dependencies", installationDependencies());
+            }
+            appendFeatureState(snapshot, full);
+            if (full) HostAdaptationDiagnostics.append(snapshot, hostVersionEvidence, hostRulesFingerprint, hostScanReport);
+            if (android.os.Build.VERSION.SDK_INT >= 29)
+                android.os.Trace.setCounter(full ? "DouAi.diagnosticsFields" : "DouAi.featureFields", snapshot.size());
+            return snapshot;
+        } finally { android.os.Trace.endSection(); }
+    }
+
+    private void appendFeatureState(Bundle snapshot, boolean full) {
+        HotUpdateHook updates = hotUpdates;
+        if (updates != null) {
+            snapshot.putBoolean("feature.hot_update.installed", updates.installed());
+            snapshot.putBoolean("feature.hot_update.filtering", updates.filtering());
+            snapshot.putString("feature.hot_update.dependency_state", updates.complete() ? "ready"
+                    : updates.installed() ? "partial" : "missing");
+        }
         snapshot.putBoolean("feature.comment_ai.installed", commentAiAnalysisHook != null && commentAiAnalysisHook.isActive());
         boolean sidebarGestureInstalled = homeSidebarGestureHook != null && homeSidebarGestureHook.isActive();
         boolean sidebarShortcutsInstalled = homeSidebarModuleHook != null && homeSidebarModuleHook.isActive();
@@ -1835,7 +1951,7 @@ public final class DouAiModule extends XposedModule {
         FeatureSettings settings = currentSettings;
         snapshot.putBoolean("feed_hook_installed", hook != null);
         snapshot.putBoolean("feed_filter_enabled", hasActiveFeedFilters(settings));
-        snapshot.putInt("feed_filtered_pages", hook == null ? 0 : hook.getFilteredPages());
+        if (full) snapshot.putInt("feed_filtered_pages", hook == null ? 0 : hook.getFilteredPages());
         if (feedHookFailure != null) snapshot.putString("feed_hook_failure", feedHookFailure);
         snapshot.putBoolean("download_hook_installed", downloadActionHook != null);
         snapshot.putBoolean("download_enabled", settings.downloadEnabled);
@@ -1861,19 +1977,21 @@ public final class DouAiModule extends XposedModule {
         snapshot.putBoolean("component_hide_temporarily_shown", feedUiHideHook != null
                 && feedUiHideHook.areComponentsTemporarilyShown());
         snapshot.putBoolean("home_navigation_hook_installed", homeNavigationHideController != null);
-        FeedUiHideHook feedUiHook = feedUiHideHook;
-        snapshot.putInt("feed_ui_selected_callbacks",
-                feedUiHook == null ? 0 : feedUiHook.getSelectedCallbacks());
-        snapshot.putInt("feed_ui_card_scans", feedUiHook == null ? 0 : feedUiHook.getCardScans());
-        snapshot.putInt("feed_ui_predraw_rechecks",
-                feedUiHook == null ? 0 : feedUiHook.getPreDrawRechecks());
-        snapshot.putInt("feed_ui_view_searches",
-                feedUiHook == null ? 0 : feedUiHook.getViewSearches());
-        snapshot.putInt("feed_ui_resource_mismatches",
-                feedUiHook == null ? 0 : feedUiHook.getResourceMismatchCount());
-        snapshot.putInt("feed_ui_reapplied_views",
-                feedUiHook == null ? 0 : feedUiHook.getHostStateResets());
-        snapshot.putInt("feed_ui_hidden_views", feedUiHook == null ? 0 : feedUiHook.getHiddenViews());
+        if (full) {
+            FeedUiHideHook feedUiHook = feedUiHideHook;
+            snapshot.putInt("feed_ui_selected_callbacks",
+                    feedUiHook == null ? 0 : feedUiHook.getSelectedCallbacks());
+            snapshot.putInt("feed_ui_card_scans", feedUiHook == null ? 0 : feedUiHook.getCardScans());
+            snapshot.putInt("feed_ui_predraw_rechecks",
+                    feedUiHook == null ? 0 : feedUiHook.getPreDrawRechecks());
+            snapshot.putInt("feed_ui_view_searches",
+                    feedUiHook == null ? 0 : feedUiHook.getViewSearches());
+            snapshot.putInt("feed_ui_resource_mismatches",
+                    feedUiHook == null ? 0 : feedUiHook.getResourceMismatchCount());
+            snapshot.putInt("feed_ui_reapplied_views",
+                    feedUiHook == null ? 0 : feedUiHook.getHostStateResets());
+            snapshot.putInt("feed_ui_hidden_views", feedUiHook == null ? 0 : feedUiHook.getHiddenViews());
+        }
         if (feedUiHookFailure != null) snapshot.putString("feed_ui_hook_failure", feedUiHookFailure);
         snapshot.putBoolean("refresh_hook_installed", refreshConfirmHook != null);
         snapshot.putBoolean("refresh_confirm_enabled", extendedSettings != null && extendedSettings.confirmRefresh);
@@ -1885,7 +2003,7 @@ public final class DouAiModule extends XposedModule {
         snapshot.putBoolean("auto_follow_enabled", settings.automationEnabled && settings.autoFollowEnabled);
         if (autoFollowHookFailure != null) snapshot.putString("auto_follow_hook_failure", autoFollowHookFailure);
         snapshot.putBoolean("auto_play_hook_installed", autoPlayHook != null && autoPlayHook.supports("auto_play"));
-        if (autoPlayHook != null) snapshot.putString("auto_play_status", autoPlayHook.diagnostic());
+        if (full && autoPlayHook != null) snapshot.putString("auto_play_status", autoPlayHook.diagnostic());
         snapshot.putBoolean("auto_play_enabled", extendedSettings != null && extendedSettings.autoPlay);
         if (autoPlayHookFailure != null) snapshot.putString("auto_play_hook_failure", autoPlayHookFailure);
         snapshot.putBoolean("auto_comment_hook_installed", autoCommentDraftHook != null);
@@ -1895,18 +2013,18 @@ public final class DouAiModule extends XposedModule {
         snapshot.putBoolean("comment_reply_hook_installed", commentReplyHook != null);
         snapshot.putBoolean("comment_reply_enabled", localOptions.enabled(LocalOptions.COMMENT_REPLY_ENABLED)
                 && localOptions.enabled("native_auto_reply"));
-        if (commentReplyHook != null) snapshot.putString("comment_reply_status", commentReplyHook.diagnostic());
+        if (full && commentReplyHook != null) snapshot.putString("comment_reply_status", commentReplyHook.diagnostic());
         if (commentReplyHookFailure != null) snapshot.putString("comment_reply_hook_failure", commentReplyHookFailure);
         snapshot.putBoolean("danmaku_reply_hook_installed", danmakuReplyHook != null);
         snapshot.putBoolean("danmaku_reply_enabled", hostProfile == HostAdaptation.PROFILE_417
                 && localOptions.enabled(LocalOptions.DANMAKU_REPLY_ENABLED) && localOptions.enabled("native_auto_reply"));
-        if (danmakuReplyHook != null) snapshot.putString("danmaku_reply_status", danmakuReplyHook.diagnostic());
+        if (full && danmakuReplyHook != null) snapshot.putString("danmaku_reply_status", danmakuReplyHook.diagnostic());
         if (danmakuReplyHookFailure != null) snapshot.putString("danmaku_reply_hook_failure", danmakuReplyHookFailure);
         snapshot.putBoolean("short_progress_legacy_installed", feedUiHideHook != null
                 && feedUiHideHook.isShortProgressLegacyInstalled());
         snapshot.putBoolean("short_progress_pro_installed", feedUiHideHook != null
                 && feedUiHideHook.isShortProgressProInstalled());
-        snapshot.putInt("unknown_streak_count",
+        if (full) snapshot.putInt("unknown_streak_count",
                 nativeMessagingHooks == null ? 0 : nativeMessagingHooks.unknownStreakCount());
         if (autoCommentDraftHookFailure != null) {
             snapshot.putString("auto_comment_hook_failure", autoCommentDraftHookFailure);
@@ -1927,8 +2045,6 @@ public final class DouAiModule extends XposedModule {
         snapshot.putBoolean("immersive_enabled", extendedSettings != null
                 && (extendedSettings.removeBlackEdges || extendedSettings.hideNavigationBar));
         if (immersiveModeFailure != null) snapshot.putString("immersive_hook_failure", immersiveModeFailure);
-        HostAdaptationDiagnostics.append(snapshot, hostVersionEvidence, hostRulesFingerprint, hostScanReport);
-        return snapshot;
     }
 
     private java.lang.reflect.Method resolveHookMethod(String ruleId) throws Exception {

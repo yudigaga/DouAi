@@ -18,6 +18,33 @@ import static org.junit.Assert.*;
 /** Actual measure and input dispatch, including the host's already-started forwarded gesture. */
 @RunWith(RobolectricTestRunner.class) @Config(manifest=Config.NONE,sdk={28,35})
 public class NavigationItemVisibilityTest {
+    @Test public void aTemporaryMaskDistinguishesNativeVisibilityWritesFromItsOwn() {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        class NativeCorner extends FrameLayout {
+            NavigationItemVisibility mask;
+            NativeCorner(){super(activity);}
+            @Override public void setVisibility(int visibility) {
+                super.setVisibility(visibility);
+                if(mask!=null)mask.nativeVisibilityChanged();
+            }
+        }
+        NativeCorner corner=new NativeCorner();
+        try {
+            corner.mask=new NavigationItemVisibility(corner);
+            corner.mask.hide(true);
+            corner.setVisibility(View.VISIBLE);
+            corner.mask.hide(true);
+            corner.mask.close();
+            assertEquals(View.VISIBLE,corner.getVisibility());
+            corner.mask=new NavigationItemVisibility(corner);
+            corner.mask.hide(true);
+            corner.setVisibility(View.INVISIBLE);
+            corner.mask.hide(true);
+            corner.mask.close();
+            assertEquals(View.INVISIBLE,corner.getVisibility());
+        } finally {activity.finish();}
+    }
+
     @Test public void goneReflowsTheVerifiedRelativeSiblingRuleWithoutHidingTheBar() {
         Activity activity=Robolectric.buildActivity(Activity.class).setup().get();RelativeLayout bar=new RelativeLayout(activity);
         View first=new View(activity),second=new View(activity);first.setId(View.generateViewId());

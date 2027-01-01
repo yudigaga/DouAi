@@ -132,7 +132,7 @@ public final class BuiltInNavigationIcons {
             case "nav_top:homepage_tablive":path="top/06-live";break;
             case "nav_top:homepage_mall":case "nav_bottom:homepage_mall":case "nav_bottom:MALL":path="top/07-shop";break;
             case "nav_bottom:homepage_publish":case "nav_bottom:PUBLISH":path="bottom/03-create";break;
-            case "nav_top:homepage_playlet_stream":path="top/08-drama";break;
+            case "nav_top:homepage_playlet_stream":case "nav_top:homepage_playlet_cinema":path="top/08-drama";break;
             case "nav_top:homepage_right_search":path="top/09-search";break;
             case "nav_top:homepage_left_sidebar":case "nav_top:homepage_left_sidebar_jx":path="top/10-menu";break;
             case "feed_like":path="feed/01-like";break;

@@ -20,7 +20,7 @@ public final class ConfigurationCatalog {
         PLAYBACK, VIDEO_QUALITY, AUTO_PLAY, GESTURE, MESSAGE_RECALL, SPOOF, FOLLOW_LISTS, AUTOMATION_DISPATCH,
         HOST_BEHAVIOR, DIRECT_MESSAGE_SPEECH, MEDIA_MODEL, COMMENT_ENHANCEMENTS,
         COMMENT_VOICE, NATIVE_COMMENT_SPEECH, AUTO_LIKE, AUTO_FOLLOW, AUTO_MESSAGE, SIDEBAR,
-        COMMENT_TOOLS, IMMERSIVE, VERSION, REFRESH, DIAGNOSTICS, MANUAL_AI, THEME, SHARE_REMINDER
+        COMMENT_TOOLS, IMMERSIVE, VERSION, REFRESH, DIAGNOSTICS, MANUAL_AI, THEME, SHARE_REMINDER, HOT_UPDATE
     }
 
     /** A missing default means the owning domain still resolves a context-dependent/legacy default. */
@@ -96,6 +96,7 @@ public final class ConfigurationCatalog {
         add(keys, "boolean", LiquidGlassSettings.GRAVITY);
         add(keys, "string", HomeUiCustomizationSettings.ICONS);
         add(keys, "string", HomeUiCustomizationSettings.HIDDEN_NAVIGATION);
+        add(keys, "string", HotUpdatePolicy.KEY);
         add(keys, "boolean", HomeUiCustomizationSettings.HIDE_LABELS);
         add(keys, "boolean", LocalOptions.REPLY_RECOGNIZE_IMAGES + " " + LocalOptions.REPLY_RECOGNIZE_VIDEO);
         add(keys, "boolean", LocalOptions.COMMENT_REPLY_ENABLED + " " + LocalOptions.DANMAKU_REPLY_ENABLED
@@ -173,6 +174,7 @@ public final class ConfigurationCatalog {
         depend(Feature.IMMERSIVE, "remove_black_edges hide_navigation_bar", "");
         depend(Feature.VERSION, "spoof_version fake_version_name fake_version_code", "");
         depend(Feature.REFRESH, "confirm_refresh", "");
+        depend(Feature.HOT_UPDATE, HotUpdatePolicy.KEY, "");
 
         depend(Feature.DIAGNOSTICS, LocalOptions.DEBUG_LOGGING, "");
         depend(Feature.MANUAL_AI, CommentAiSettings.TAKEOVER + " " + CommentAiSettings.SEARCH
@@ -206,6 +208,7 @@ public final class ConfigurationCatalog {
         defaults.put(HomeUiCustomizationSettings.ICONS, "{}");
         defaults.put(HomeUiCustomizationSettings.HIDE_LABELS, false);
         defaults.put(HomeUiCustomizationSettings.HIDDEN_NAVIGATION, "[]");
+        defaults.put(HotUpdatePolicy.KEY, HotUpdatePolicy.FOLLOW);
         defaults.put("hide_product_cards", false);
         defaults.put("hide_seen_works", false);
         defaults.put("temporary_feed_rules_enabled", false);
@@ -288,6 +291,10 @@ public final class ConfigurationCatalog {
         if (HomeUiCustomizationSettings.ICONS.equals(key) && !"{}".equals(value)) {
             try { HomeUiCustomizationSettings.normalize((String)value); }
             catch (IllegalArgumentException failure) { throw ConfigJson.invalid(); }
+        }
+        if (HotUpdatePolicy.KEY.equals(key)) {
+            try { HotUpdatePolicy.parse((String) value); }
+            catch (IllegalArgumentException invalid) { throw ConfigJson.invalid(); }
         }
         if (HomeUiCustomizationSettings.HIDDEN_NAVIGATION.equals(key)) {
             try { HomeUiCustomizationSettings.normalizeHiddenNavigation((String)value); }

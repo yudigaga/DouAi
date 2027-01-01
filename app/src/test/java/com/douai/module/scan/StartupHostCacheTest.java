@@ -9,6 +9,10 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import static org.junit.Assert.*;
@@ -108,6 +112,63 @@ public final class StartupHostCacheTest {
         assertEquals(1, startsAndHits[1]);
         assertFalse(scanner.scanCached(Collections.singletonList(apk), emptyRules, cache, listener, "19").isCacheHit());
         assertEquals(2, startsAndHits[0]);
+    }
+
+    @Test public void completedPrewarmSharesTheVerifiedInputButLeavesCacheAndHooksToStartup() throws Exception {
+        File apk = archive("original");
+        File cache = new File(files.getRoot(), "prewarm-cache");
+        HostRuleSet rules = rules("gate");
+        save(cache, apk, rules, "gate");
+        StartupHostCache.Inventory inventory = new StartupHostCache.Inventory();
+        List<File> archives = List.of(apk);
+        HostScanner.PreparedScan prepared = inventory.obtain(archives, rules);
+        assertSame(prepared, inventory.obtain(archives, rules("gate")));
+        assertEquals(1, inventory.builds());
+        assertNotNull(StartupHostCache.load(cache, prepared));
+        assertSame(StartupHostCache.load(cache, prepared),
+                new HostScanner().scanCached(inventory.obtain(archives, rules), null, null));
+        assertEquals(1, inventory.builds());
+    }
+
+    @Test public void startupCanFinishBeforeConcurrentPrewarmAndKeepsItsVerifiedResult() throws Exception {
+        File apk = archive("original");
+        List<File> archives = List.of(apk);
+        HostRuleSet rules = rules("gate");
+        StartupHostCache.Inventory inventory = new StartupHostCache.Inventory();
+        CountDownLatch inspected = new CountDownLatch(1), release = new CountDownLatch(1);
+        HostScanner background = new HostScanner(null, count -> {
+            inspected.countDown();
+            try { assertTrue(release.await(5, TimeUnit.SECONDS)); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+        FutureTask<HostScanner.PreparedScan> slow = new FutureTask<>(() -> inventory.obtain(archives, rules, background));
+        new Thread(slow).start();
+        HostScanner.PreparedScan first;
+        try {
+            assertTrue(inspected.await(5, TimeUnit.SECONDS));
+            first = inventory.obtain(archives, rules);
+            assertFalse(slow.isDone());
+        } finally { release.countDown(); }
+        assertSame(first, slow.get(5, TimeUnit.SECONDS));
+        assertSame(first, inventory.obtain(archives, rules));
+        assertEquals(2, inventory.builds());
+    }
+
+    @Test public void inventoryRevalidatesSplitListRulesAndHostStampsAndCanRecoverAfterFailure() throws Exception {
+        File base = archive("base"), split = archive("split");
+        HostRuleSet rules = rules("gate");
+        StartupHostCache.Inventory inventory = new StartupHostCache.Inventory();
+        assertThrows(java.io.IOException.class, () -> inventory.obtain(List.of(files.getRoot()), rules));
+        HostScanner.PreparedScan one = inventory.obtain(List.of(base), rules);
+        HostScanner.PreparedScan two = inventory.obtain(List.of(base, split), rules);
+        assertNotEquals(one.getIdentity(), two.getIdentity());
+        HostRuleSet changed = rules("other");
+        HostScanner.PreparedScan different = inventory.obtain(List.of(base, split), changed);
+        assertNotEquals(two.getIdentity(), different.getIdentity());
+        overwrite(split, "changed split file");
+        HostScanner.PreparedScan current = inventory.obtain(List.of(base, split), changed);
+        assertNotEquals(different.getIdentity(), current.getIdentity());
+        assertSame(current, inventory.obtain(List.of(base, split), changed));
     }
 
     @Test public void earlyAndBackgroundPathsShareOneInventoryAndOneVerifiedReport() throws Exception {

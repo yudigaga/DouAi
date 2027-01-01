@@ -30,6 +30,58 @@ public final class DouAiLogTest {
         } }
         return result;
     }
+    @Test public void readbackWindowsFlushOnExportAndFenceClearAndLogMode() throws Exception {
+        capture();
+        long epoch = DouAiLog.readbackEpoch();
+        for (int i = 0; i < 40; i++) assertTrue(DouAiLog.repeatFeedReadback(epoch, false, 1f));
+        assertTrue(DouAiLog.awaitIdle(5000));
+        assertTrue(lines.stream().anyMatch(s -> s.contains("repeated_readback") && s.contains("count=40")));
+        assertEquals(0, new JSONObject(DouAiLog.manifest()).getInt("feed_readbacks_pending"));
+        assertTrue(DouAiLog.repeatFeedReadback(epoch, false, 1f));
+        DouAiLog.clearPending();
+        assertFalse(DouAiLog.repeatFeedReadback(epoch, false, 1f));
+        assertTrue(DouAiLog.awaitIdle(3000));
+        assertEquals(1, lines.stream().filter(s -> s.contains("repeated_readback")).count());
+        long current = DouAiLog.readbackEpoch();
+        DebugLog.setEnabled(false);
+        assertFalse(DouAiLog.repeatFeedReadback(current, false, 1f));
+        current = DouAiLog.readbackEpoch();
+        DouAiLog.configRevision("fixture");
+        assertFalse(DouAiLog.repeatFeedReadback(current, false, 1f));
+    }
+
+    @Test public void deferredReadbackNeverMasksANewerFailureOrLeavesAnOlderFailureAsTheLastResult() throws Exception {
+        capture();
+        long epoch = DouAiLog.readbackEpoch();
+        DouAiLog.begin("feed_ui", "test").finish(DouAiLog.Outcome.UNCONFIRMED, "differ", "");
+        assertTrue(DouAiLog.repeatFeedReadback(epoch, false, 1f));
+        JSONObject first = new JSONObject(DouAiLog.manifest()).getJSONObject("last_outcomes").getJSONObject("feed_ui");
+        assertEquals("success", first.getString("outcome"));
+        assertTrue(DouAiLog.repeatFeedReadback(epoch, false, 1f));
+        DouAiLog.begin("feed_ui", "test").finish(DouAiLog.Outcome.UNCONFIRMED, "differ", "");
+        assertTrue(DouAiLog.awaitIdle(3000));
+        JSONObject last = new JSONObject(DouAiLog.manifest()).getJSONObject("last_outcomes").getJSONObject("feed_ui");
+        assertEquals("unconfirmed", last.getString("outcome"));
+        assertTrue(last.getLong("state_order") > first.getLong("state_order"));
+    }
+
+    @Test public void frameworkOutputRoundTripsSupplementaryTextAtFragmentBoundary() throws Exception {
+        String prefix = "{\"seq\":\"89\",\"event_id\":\"frame\",\"body\":\"";
+        String json = prefix + "x".repeat(199 - prefix.length()) + "💬".repeat(600) + "\"}";
+        List<String> parts = new ArrayList<>();
+        DouAiLog.writeFramework((priority, text) -> parts.add(text), 4, json);
+        assertTrue(parts.size() > 1);
+        StringBuilder joined = new StringBuilder();
+        for (String part : parts) {
+            JSONObject record = new JSONObject(part);
+            assertEquals("89", record.getString("seq"));
+            String segment = record.getString("payload");
+            assertFalse(Character.isHighSurrogate(segment.charAt(segment.length() - 1)));
+            joined.append(segment);
+        }
+        assertEquals(json, joined.toString());
+    }
+
     @Test public void concurrentCallbacksProduceExactlyOneTerminalAndExplainLateCallbacks() throws Exception {
         capture(); DouAiLog.Operation op = DouAiLog.begin("test_race", "callback");
         CountDownLatch ready = new CountDownLatch(12), start = new CountDownLatch(1), done = new CountDownLatch(12);

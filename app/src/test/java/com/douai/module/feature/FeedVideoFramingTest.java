@@ -652,6 +652,74 @@ public class FeedVideoFramingTest {
         } finally {HostAdaptation.setCurrentProfile(previous);}
     }
 
+    @Test public void onlyCurrentPanelSignalsCleanUpAndRepeatedSignalsRevalidateTheRenderer() throws Throwable {
+        var previous=HostAdaptation.currentProfile();
+        try{
+            for(var profile:List.of(HostAdaptation.PROFILE_413,HostAdaptation.PROFILE_417)){
+                HostAdaptation.setCurrentProfile(profile);
+                try(FramingFixture f=new FramingFixture(true)){
+                    ViewTreeObserver tree=f.selectFramed();
+                    String method=profile==HostAdaptation.PROFILE_417?"LJJIJIL":"LJJIJIIJIL";
+                    int reads=f.holder.workReads;
+                    f.harness.invoke(Dialog.class.getMethod(method,String.class,boolean.class),new Dialog(),"comment_panel",true);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(reads,f.holder.workReads);
+                    f.comments(true);
+                    tree.dispatchOnPreDraw();
+                    f.resetScale();
+                    f.comments(true);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f,f.surface.getScaleY(),0f);
+                    assertEquals(1L,framingValue(f.framing,"panelMerged"));
+                    f.holder.player=()->f.surface;
+                    f.comments(true);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1L,framingValue(f.framing,"panelMerged"));
+                    f.comments(false);
+                    tree.dispatchOnPreDraw();
+                    assertEquals(1.25f,f.surface.getScaleY(),0f);
+                }
+            }
+        }finally{HostAdaptation.setCurrentProfile(previous);}
+    }
+
+    @Test public void stableTransitionReusesOneListenerUntilLayerOrBindingChanges() throws Throwable {
+        try(FramingFixture f=new FramingFixture(true)){
+            ViewTreeObserver tree=f.selectFramed();
+            f.comments(true);
+            tree.dispatchOnPreDraw();
+            Object held=framingValue(f.framing,"transitionDraw");
+            assertNotNull(held);
+            for(int n=0;n<30;n++){
+                tree.dispatchOnGlobalLayout();
+                tree.dispatchOnPreDraw();
+                assertSame(held,framingValue(f.framing,"transitionDraw"));
+            }
+            assertEquals(1L,framingValue(f.framing,"transitionAdds"));
+            assertEquals(30L,framingValue(f.framing,"transitionReuses"));
+            f.surface.setAnimation(new android.view.animation.ScaleAnimation(.7f,1f,.7f,1f));
+            f.comments(false);
+            tree.dispatchOnPreDraw();
+            Object closing=framingValue(f.framing,"transitionDraw");
+            assertNotSame(held,closing);
+            tree.dispatchOnGlobalLayout();
+            tree.dispatchOnPreDraw();
+            assertSame(closing,framingValue(f.framing,"transitionDraw"));
+            f.bind(f.holder,f.holder.work);
+            assertNull(framingValue(f.framing,"transitionDraw"));
+            tree.dispatchOnPreDraw();
+            assertNotSame(closing,framingValue(f.framing,"transitionDraw"));
+            f.framing.setEnabled(false);
+            assertNull(framingValue(f.framing,"transitionDraw"));
+        }
+    }
+
+    private static Object framingValue(FeedVideoFraming framing,String name)throws Exception{
+        var field=FeedVideoFraming.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(framing);
+    }
+
     @Test public void nativeAnimationBeforeTheCommentSignalKeepsTheWideVideoCrop() throws Throwable {
         HostAdaptation.Profile previous=HostAdaptation.currentProfile();
         try {

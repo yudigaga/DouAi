@@ -7,20 +7,27 @@ import android.view.View;
 /** Owns only the whole native navigation item's visibility and interaction flags. */
 final class NavigationItemVisibility implements AutoCloseable {
     private final View owner;
-    private int visibility,accessibility,focusability;
-    private boolean enabled,clickable,longClickable,contextClickable,applied,closed;
+    private int visibility,appliedVisibility,accessibility,focusability;
+    private boolean enabled,clickable,longClickable,contextClickable,applied,closed,writingVisibility;
 
     NavigationItemVisibility(View owner){this.owner=owner;}
 
-    void hide() {
+    void nativeVisibilityChanged() {
+        // The host can request INVISIBLE while the comment mask already holds that exact value.
+        if(applied && !closed && !writingVisibility)visibility=owner.getVisibility();
+    }
+
+    void hide() { hide(false); }
+
+    void hide(boolean keepSlot) {
         if(closed)return;
-        if(!applied || owner.getVisibility()!=View.GONE) {
+        if(!applied || owner.getVisibility()!=appliedVisibility) {
             // The host may forward the UP of an already-started gesture to this item after it is gone.
             long now=SystemClock.uptimeMillis();MotionEvent cancel=MotionEvent.obtain(now,now,MotionEvent.ACTION_CANCEL,0,0,0);
             try{owner.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
             owner.cancelPendingInputEvents();
         }
-        if(!applied || owner.getVisibility()!=View.GONE)visibility=owner.getVisibility();
+        if(!applied || owner.getVisibility()!=appliedVisibility)visibility=owner.getVisibility();
         if(!applied || owner.isEnabled())enabled=owner.isEnabled();
         if(!applied || owner.isClickable())clickable=owner.isClickable();
         if(!applied || owner.isLongClickable())longClickable=owner.isLongClickable();
@@ -35,7 +42,12 @@ final class NavigationItemVisibility implements AutoCloseable {
         if(owner.getFocusable()!=View.NOT_FOCUSABLE)owner.setFocusable(View.NOT_FOCUSABLE);
         if(owner.getImportantForAccessibility()!=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
             owner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        if(owner.getVisibility()!=View.GONE)owner.setVisibility(View.GONE);
+        // Keep the top bar width stable during comment transitions without reopening a native GONE item.
+        appliedVisibility=keepSlot && visibility!=View.GONE?View.INVISIBLE:View.GONE;
+        if(owner.getVisibility()!=appliedVisibility) {
+            writingVisibility=true;
+            try{owner.setVisibility(appliedVisibility);}finally{writingVisibility=false;}
+        }
         applied=true;
     }
 
@@ -49,6 +61,6 @@ final class NavigationItemVisibility implements AutoCloseable {
         if(owner.getFocusable()==View.NOT_FOCUSABLE)owner.setFocusable(focusability);
         if(owner.getImportantForAccessibility()==View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
             owner.setImportantForAccessibility(accessibility);
-        if(owner.getVisibility()==View.GONE)owner.setVisibility(visibility);
+        if(owner.getVisibility()==appliedVisibility)owner.setVisibility(visibility);
     }
 }

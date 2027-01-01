@@ -16,6 +16,7 @@ import com.douai.module.ui.miuix.MiuixDialogBuilder;
 import com.douai.module.config.ConfigurationApplyAction;
 import com.douai.module.config.LoadedCommentAiSettings;
 import com.douai.module.config.HostSettingsStore;
+import com.douai.module.diagnostics.DebugLog;
 import com.douai.module.diagnostics.DouAiLog;
 import com.douai.module.scan.HostAdaptation;
 import io.github.libxposed.api.XposedInterface;
@@ -63,6 +64,13 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private Panel current;
     private String account="",work="";
     private boolean pending,reset;
+    private enum ReadCause { SHOW, RESUME, LIST, MUTATION, REFRESH, EXPLICIT, BOOKMARK }
+    private ReadCause pendingCause;
+    private long lastReadFrame=-1;
+    private WeakReference<List<?>> sampledList=new WeakReference<>(null);
+    private final int[] samples=new int[ReadCause.values().length];
+    private int scanned,built,coalesced,frameSamples,maxFrameSamples;
+    private long scanNanos;
     private boolean emptyRefresh;
     private final CommentSearchRequest requests=new CommentSearchRequest();
     private Runnable awaiting;
@@ -85,8 +93,9 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private PageState renderedPage;
     private final Runnable drain=() -> { synchronized(this){
         pending=false;
-        if(reading() && sample(reset) && redraw!=null)redraw.run();
+        boolean replace=reset;
         reset=false;
+        if(enabled && sample(replace,replace ? ReadCause.REFRESH : pendingCause) && redraw!=null)redraw.run();
     } };
     private final Runnable checkDialog=new Runnable(){public void run(){synchronized(LoadedCommentSearchHook.this){
         if(dialog==null)return;
@@ -105,7 +114,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             }
             // A result callback may precede the renderer's actual publication. Compare size cheaply;
             // unchanged lists are not reflected over on every tick, including during slow page loads.
-            if(changed)sample(false);
+            if(changed)sample(false,ReadCause.LIST);
             if(loadDeadline!=0){
                 PageState state=lastPageState();
                 if(state==PageState.END || (current.kmp && renderedRequest==pageRequest && state==PageState.MORE)){
@@ -162,7 +171,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(uid.getReturnType()!=String.class) throw new NoSuchMethodException("getCurUserId");
     }
     public synchronized void setOptions(boolean searchEnabled,boolean transcriptEnabled) {
-        if(enabled && !searchEnabled){cancelRequest();clear();}
+        if(enabled && !searchEnabled){cancelRequest();clear(CommentBookmarks.enabled());}
         else if(enabled && transcripts!=transcriptEnabled){
             closeSummary();
             clearResults();
@@ -170,7 +179,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             index.open(account,work);
             if(dialog!=null){AlertDialog d=dialog;dialog=null;main.post(d::dismiss);}
             redraw=null;main.removeCallbacks(checkDialog);
-            schedule(true);
+            schedule(ReadCause.REFRESH);
         }
         enabled=searchEnabled;transcripts=transcriptEnabled;
     }
@@ -186,7 +195,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                     transcriptChange=enabled&&searchEnabled&&transcripts!=transcriptEnabled;
                     if((disable||transcriptChange) && dialog!=null && !configurationDialogs.contains(dialog)) configurationDialogs.addLast(dialog);
                     configurationTranscriptRefresh |= transcriptChange;
-                    if(disable)once(attempt,()->{cancelRequest();clearState();});
+                    if(disable)once(attempt,()->{cancelRequest();clearState(CommentBookmarks.enabled());});
                     else if(transcriptChange)once(attempt,()->{
                         closeSummary();
                         clearResults();
@@ -244,11 +253,13 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         if(h==null)throw new IllegalStateException("Missing comment hook"); handles.add(h);
     }
     private String owner() throws Exception { return (String)uid.invoke(service.invoke(null)); }
-    private void clear() {
-        clearState();
+    private void clear() { clear(false); }
+    private void clear(boolean retainPanel) {
+        clearState(retainPanel);
         if(dialog!=null) {AlertDialog d=dialog;dialog=null;main.post(d::dismiss);}
     }
-    private void clearState() {
+    private void clearState(boolean retainPanel) {
+        reportSamples();
         closeSummary();
         clearResults();
         search=null;loadDeadline=0;pageTimedOut=false;sampledAdapterCount=-1;renderedPage=null;
@@ -256,16 +267,52 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
         emptyRefresh=false;
         main.removeCallbacks(drain);pending=false;reset=false;index.close();
         redraw=null;main.removeCallbacks(checkDialog);
-        current=null;panel.clear();account="";work="";
+        if(retainPanel && current!=null && panel.get()!=null)index.open(account,work);
+        else {current=null;panel.clear();account="";work="";}
     }
     private void clearResults() {
         displayedMatches = Collections.emptyList();
         segmentPosition = null;
         sampledDuration = 0;
     }
-    private void schedule(boolean replace) {
-        reset|=replace;
-        if(!pending){pending=true;main.post(drain);}
+    private long panelFrame() {
+        Activity activity=panelActivity();
+        android.view.View root=activity==null || activity.getWindow()==null?null:activity.getWindow().peekDecorView();
+        return root!=null && root.isAttachedToWindow()?root.getDrawingTime():-1;
+    }
+    private void schedule(ReadCause cause) {
+        if(!enabled)return;
+        boolean entry=cause==ReadCause.SHOW || cause==ReadCause.RESUME;
+        // A lifecycle echo may share a read. Same-size edits still signal a new publication.
+        if(entry && !pending && !reset && lastReadFrame>=0 && lastReadFrame==panelFrame()
+                && sampledAdapterCount>0 && samePublication()){
+            coalesced++;
+            return;
+        }
+        if(!pending || !entry)pendingCause=cause;
+        reset|=cause==ReadCause.REFRESH;
+        if(pending){coalesced++;return;}
+        pending=true;
+        main.post(drain);
+    }
+    private boolean samePublication(){
+        try {
+            Object fragment=panel.get();
+            List<?> previous=sampledList.get();
+            return previous!=null && previous.size()==sampledAdapterCount && fragment!=null
+                    && current.displayed(fragment)==previous;
+        }catch(Exception | LinkageError unavailable){return false;}
+    }
+    private void reportSamples(){
+        if(DebugLog.isEnabled() && (scanNanos>0 || coalesced>0))
+            DouAiLog.event("comment_tools","loaded_comment_sampling","panel_closed",
+                    "show="+samples[0]+";resume="+samples[1]+";list="+samples[2]+";mutation="+samples[3]
+                    +";refresh="+samples[4]+";explicit="+samples[5]+";bookmark="+samples[6]
+                    +";scanned="+scanned+";built="+built+";time_us="+scanNanos/1000
+                    +";max_frame_samples="+maxFrameSamples+";coalesced="+coalesced);
+        Arrays.fill(samples,0);
+        sampledList.clear();
+        lastReadFrame=-1;scanNanos=0;scanned=built=coalesced=frameSamples=maxFrameSamples=0;
     }
     private enum PageState { MORE, BUSY, END, UNAVAILABLE }
     private PageState lastPageState(){
@@ -280,14 +327,14 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private void afterRender(XposedInterface api,Method m,Function<Object,Boolean> emptyResult,After callback) {
         XposedInterface.HookHandle h=api.hook(m).setId("DouAi.ReadComments."+m.getDeclaringClass().getName()+"."+m.getName())
                 .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept(chain->{
-                    if(!reading())return chain.proceed();
+                    if(!enabled)return chain.proceed();
                     long token,request;synchronized(this){token=index.token();request=loadDeadline==0?0:pageRequest;}
                     Object result=chain.proceed();
-                    if(reading()){
+                    if(enabled){
                         Object receiver=chain.getThisObject();
                         Boolean empty=emptyResult==null?null:emptyResult.apply(chain.getArg(0));
                         Runnable read=()->{synchronized(this){try{
-                            if(reading() && token==index.token() && valid())callback.run(receiver,Arrays.asList(empty,request));
+                            if(enabled && token==index.token() && valid())callback.run(receiver,Arrays.asList(empty,request));
                         }catch(Exception|LinkageError ignored){}}};
                         if(Looper.myLooper()==Looper.getMainLooper())read.run();else main.post(read);
                     }
@@ -346,7 +393,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                             PageState completedPage=page(f,false);
                             if(completedPage==PageState.MORE || completedPage==PageState.END){loadDeadline=0;pageTimedOut=false;}
                         }
-                        schedule(false);
+                        schedule(ReadCause.LIST);
                     }
                 });
                 afterRender(api,method(handler,"LIZ",void.class,type("X.0Lzw")),event->{
@@ -368,29 +415,29 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                 Class<?> m=type(C+"commentlist.listcontainer.commentlist.refactor.CommentListRecyclerUiModule");
                 nativeFragment=field(m,"g",type("androidx.fragment.app.Fragment"));
                 afterRender(api,method(m,"LJI",void.class,type("X.13RB")),(o,a)->{
-                    if(current==this && nativeFragment.get(o)==panel.get())schedule(false);
+                    if(current==this && nativeFragment.get(o)==panel.get())schedule(ReadCause.MUTATION);
                 });
                 afterRender(api,method(m,"LJJJJZI",void.class,List.class,boolean.class),
                         rows->rows instanceof List<?> && ((List<?>)rows).isEmpty(),(o,a)->{
                     if(current==this && nativeFragment.get(o)==panel.get()){
                         emptyRefresh=Boolean.TRUE.equals(a.get(0));
                         loadDeadline=0;pageTimedOut=false;
-                        schedule(true);
+                        schedule(ReadCause.REFRESH);
                     }
                 });
                 afterRender(api,method(m,"LJJJJLI",void.class,List.class,boolean.class),(o,a)->{
                     if(current==this && nativeFragment.get(o)==panel.get()){
                         // This is the host's onLoadMoreResult, including all-overlap/empty pages.
                         if(loadDeadline!=0 && Long.valueOf(pageRequest).equals(a.get(1))){loadDeadline=0;pageTimedOut=false;}
-                        schedule(false);
+                        schedule(ReadCause.LIST);
                     }
                 });
                 installNativePaging("X.11gi");
             }
-            after(api,method(fragment,"onShow",void.class),(f,a)->enter(f));
-            after(api,method(fragment,"onResume",void.class),(f,a)->{if(Boolean.TRUE.equals(visible.invoke(f))) enter(f);});
+            after(api,method(fragment,"onShow",void.class),(f,a)->enter(f,ReadCause.SHOW));
+            after(api,method(fragment,"onResume",void.class),(f,a)->{if(Boolean.TRUE.equals(visible.invoke(f))) enter(f,ReadCause.RESUME);});
             after(api,method(fragment,"pk",void.class,type("X.11ue")),(f,a)->{
-                if(panel.get()==f && !work.equals(id.invoke(f))){clear();if(Boolean.TRUE.equals(visible.invoke(f))) enter(f);}
+                if(panel.get()==f && !work.equals(id.invoke(f))){clear();if(Boolean.TRUE.equals(visible.invoke(f))) enter(f,ReadCause.SHOW);}
             });
             After end=(f,a)->{if(panel.get()==f)clear();};
             after(api,method(fragment,"onDismiss",void.class,String.class),end);
@@ -423,7 +470,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             installKmp413Paging(listVm);
 
             afterRender(api,method(listManager,"LJIIIZ",void.class,List.class),(writer,args)->{
-                if (current==this && manager(panel.get())==writer) schedule(false);
+                if (current==this && manager(panel.get())==writer) schedule(ReadCause.LIST);
             });
             Class<?> item=type(host417 ? "X.0cEm" : "X.0fGC");
             for (Method mutation : new Method[]{method(listManager,"LIZ",void.class,int.class,item),
@@ -432,17 +479,17 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                     method(listManager,"LJIIJ",void.class,item),
                     method(listManager,"LJIIJJI",void.class,int.class,item)}) {
                 afterRender(api,mutation,(writer,args)->{
-                    if (current==this && manager(panel.get())==writer) schedule(false);
+                    if (current==this && manager(panel.get())==writer) schedule(ReadCause.MUTATION);
                 });
             }
-            after(api,method(fragment,"onShow",void.class),(f,args)->enter(f));
+            after(api,method(fragment,"onShow",void.class),(f,args)->enter(f,ReadCause.SHOW));
             after(api,method(fragment,"onResume",void.class),(f,args)->{
-                if (Boolean.TRUE.equals(visible.invoke(f))) enter(f);
+                if (Boolean.TRUE.equals(visible.invoke(f))) enter(f,ReadCause.RESUME);
             });
             after(api,method(fragment,host417 ? "oy" : "ut",void.class,type(host417 ? "X.0cdZ" : "X.0fjv")),(f,args)->{
                 if (panel.get()==f && !work.equals(id.invoke(f))) {
                     clear();
-                    if (Boolean.TRUE.equals(visible.invoke(f))) enter(f);
+                    if (Boolean.TRUE.equals(visible.invoke(f))) enter(f,ReadCause.SHOW);
                 }
             });
             After end=(f,args)->{ if (panel.get()==f) clear(); };
@@ -482,7 +529,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                         if (current == this && nativeFragment.get(owner) == panel.get()) {
                             emptyRefresh = Boolean.TRUE.equals(args.get(0));
                             loadDeadline=0;pageTimedOut=false;
-                            schedule(true);
+                            schedule(ReadCause.REFRESH);
                         }
                     });
             afterRender(api, method(renderer, host417 ? "LJJJLIIL" : "LJJJJL", void.class, List.class, boolean.class), (owner, args) -> {
@@ -490,12 +537,12 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
                     if (loadDeadline!=0 && Long.valueOf(pageRequest).equals(args.get(1))) {
                         loadDeadline=0;pageTimedOut=false;
                     }
-                    schedule(false);
+                    schedule(ReadCause.LIST);
                 }
             });
-            after(api, method(fragment, "onShow", void.class), (f, args) -> enter(f));
+            after(api, method(fragment, "onShow", void.class), (f, args) -> enter(f,ReadCause.SHOW));
             after(api, method(fragment, "onResume", void.class), (f, args) -> {
-                if (Boolean.TRUE.equals(visible.invoke(f))) enter(f);
+                if (Boolean.TRUE.equals(visible.invoke(f))) enter(f,ReadCause.RESUME);
             });
             After end = (f, args) -> { if (panel.get() == f) clear(); };
             after(api, method(fragment, "onDismiss", void.class, String.class), end);
@@ -505,7 +552,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             try {
                 for (Method update : DisplayedCommentTranslation.nativeMutations(types, host417)) {
                     afterRender(api, update, (state, args) -> {
-                        if (current == this && dialog != null && enabled) schedule(false);
+                        if (current == this && dialog != null && enabled) schedule(ReadCause.MUTATION);
                     });
                 }
                 nativeTranslation = true;
@@ -529,14 +576,14 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             } catch (Exception | LinkageError unavailable) { abilityForFragment=null; }
         }
 
-        void enter(Object f)throws Exception {
+        void enter(Object f,ReadCause reason)throws Exception {
             String a=owner(), w=(String)id.invoke(f);
             if(!LoadedCommentIndex.id(a)||!LoadedCommentIndex.id(w)){clear();return;}
             if(panel.get()!=f || !account.equals(a)||!work.equals(w)) {
                 clear();panel=new WeakReference<>(f);current=this;account=a;work=w;index.open(a,w);
             }
             if(awaiting!=null) requests.bind(a,w,HostTargets.invoke(f,"getActivity"),f);
-            schedule(false);
+            schedule(reason);
         }
         Object listVm(Object f)throws Exception {
             Object b=bridge.get(f); if(b==null)return null;
@@ -650,20 +697,29 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     private FeedGestureToolsHook.CommentPlayback playback() {
         return enabled && native413 ? FeedGestureToolsHook.commentPlayback(panelActivity(), account, work) : null;
     }
-    private boolean sample(boolean replace) {
+    private boolean sample(boolean replace) { return sample(replace,ReadCause.EXPLICIT); }
+    private boolean sample(boolean replace,ReadCause cause) {
+        long started=DebugLog.isEnabled()?System.nanoTime():0;
         try {
             if(!valid()) {
                 if(current!=null && panel.get()!=null && (!account.equals(owner()) || !work.equals(current.id.invoke(panel.get()))))clear();
                 return false;
             }
             List<?> list=current.displayed(panel.get());if(list==null)return false;
+            long frame=panelFrame();
+            if(started!=0){
+                samples[cause.ordinal()]++;
+                frameSamples=frame<0||lastReadFrame!=frame?1:frameSamples+1;
+                maxFrameSamples=Math.max(maxFrameSamples,frameSamples);
+            }
             FeedGestureToolsHook.CommentPlayback video = playback();
             long duration = video == null ? sampledDuration : video.duration();
             sampledAdapterCount=list.size();
             List<LoadedCommentIndex.Row> result=new ArrayList<>();
             boolean partial=list.size()>LoadedCommentIndex.SCAN_LIMIT;
             for(int i=0,n=Math.min(list.size(),LoadedCommentIndex.SCAN_LIMIT);i<n;i++){
-                Object item=list.get(i);if(!extract.getDeclaringClass().isInstance(item))continue;
+                if(started!=0)scanned++;
+            Object item=list.get(i);if(!extract.getDeclaringClass().isInstance(item))continue;
                 if(current.kmp && native413 && !current.hidden.getDeclaringClass().isInstance(item))continue;
                 if(current.kmp && current.hidden.getDeclaringClass().isInstance(item)
                         && (current.hidden.getBoolean(item) || current.folded.getBoolean(item)))continue;
@@ -699,9 +755,13 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
             if(replace)index.refresh(index.token());
             index.update(index.token(),result,partial);
             sampledDuration = duration;
+            if(started!=0)built+=result.size();
             if(!result.isEmpty())emptyRefresh=false;
+            if(sampledList.get()!=list)sampledList=new WeakReference<>(list);
+            lastReadFrame=frame;
             return true;
         }catch(Exception | LinkageError ignored){return false;}
+        finally{if(started!=0)scanNanos+=System.nanoTime()-started;}
     }
     private static boolean presentList(Object value){return value instanceof List<?> && !((List<?>)value).isEmpty();}
     private static Long number(Object value){return value instanceof Number && ((Number)value).longValue()>=0?((Number)value).longValue():null;}
@@ -714,7 +774,7 @@ public final class LoadedCommentSearchHook implements AutoCloseable {
     static boolean locateBookmark(Context ctx,String uid,String aid,String cid){
         LoadedCommentSearchHook hook=active;if(hook==null)return false;
         synchronized(hook){try{
-            if(!uid.equals(hook.account)||!aid.equals(hook.work)||!hook.sample(false))return false;
+            if(!uid.equals(hook.account)||!aid.equals(hook.work)||!hook.sample(false,ReadCause.BOOKMARK))return false;
             for(LoadedCommentIndex.Row row:hook.index.find(""))if(cid.equals(row.id)&&row.position>=0)
                 return hook.current.jump(hook.panel.get(),row.position);
         }catch(Exception|LinkageError ignored){}return false;}

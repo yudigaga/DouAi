@@ -11,6 +11,7 @@ import com.douai.module.config.HomeUiCustomizationSettings;
 import com.douai.module.config.HomeUiCustomizationSettings.IconState;
 import com.douai.module.config.LocalOptions;
 import com.douai.module.config.LiquidGlassSettings;
+import com.douai.module.scan.HostAdaptation;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.tabstrip.item.HomeTopTabItemViewNew.NativeThemeTop;
 import com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar;
 import java.util.Base64;
@@ -43,6 +44,85 @@ public class HomeNavigationVisibilityTest {
     @After public void restoreProcessMetadataAndNativeWindows() {
         if(windowsBefore==null)System.clearProperty("robolectric.areWindowsMarkedVisible");else System.setProperty("robolectric.areWindowsMarkedVisible",windowsBefore);
         if(registry!=null && namesBefore!=null){Map<String,Object> names=ReflectionHelpers.getField(registry,"observed");synchronized(registry){names.clear();names.putAll(namesBefore);}}
+    }
+
+    @Test public void playletSwitchKeepsTheSingleSavedPositionAndDoesNotMatchUnrelatedTitles() {
+        HostAdaptation.Profile previous=HostAdaptation.currentProfile();
+        HostAdaptation.setCurrentProfile(HostAdaptation.PROFILE_417);
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        String stream="nav_top:homepage_playlet_stream", cinema="nav_top:homepage_playlet_cinema";
+        try {
+            assertTrue(HomeUiCustomization.availableTargets().stream()
+                    .anyMatch(target->target.key.equals(stream) && target.title.equals("上导航 · 短剧")));
+            MainTitleBar bar=new MainTitleBar(activity);
+            TextView nativeLabel=new TextView(activity);nativeLabel.setText("短剧");
+            NativeThemeTop other=new NativeThemeTop(activity,"homepage_theater",nativeLabel);
+            bar.addView(other);activity.setContentView(bar);
+            for(String saved:java.util.List.of(stream,cinema)) {
+                String actual=stream.equals(saved)?cinema:stream;
+                TextView title=new TextView(activity);title.setText("短剧");
+                NativeThemeTop item=new NativeThemeTop(activity,actual.substring("nav_top:".length()),title);
+                item.setClickable(true);bar.addView(item);
+                String art=artwork().replace("nav_top:homepage_hot",saved);
+                String hidden=HomeUiCustomizationSettings.setNavigationHidden("[]",saved,true);
+                try(HomeUiCustomization custom=new HomeUiCustomization(bar,options("{}","[]"),null)) {
+                    assertNull(title.getCompoundDrawables()[1]);
+                    assertEquals(View.VISIBLE,item.getVisibility());
+                    custom.setOptions(options(art,"[]"));
+                    assertNotNull(title.getCompoundDrawables()[1]);
+                    assertNull(nativeLabel.getCompoundDrawables()[1]);
+                    assertTrue(HomeUiCustomization.availableTargets(art).stream().anyMatch(target->
+                            target.key.equals(saved) && target.title.equals("上导航 · 短剧")));
+                    assertFalse(HomeUiCustomization.availableTargets(art).stream().anyMatch(target->target.key.equals(actual)));
+                    custom.setOptions(options(art,hidden));
+                    assertEquals(View.GONE,item.getVisibility());
+                    assertFalse(item.isClickable());
+                    assertEquals(View.VISIBLE,other.getVisibility());
+                    custom.setOptions(options(art,"[]"));
+                    assertEquals(View.VISIBLE,item.getVisibility());
+                    assertTrue(item.isClickable());
+                    item.r.selected=true;custom.sync();
+                    assertEquals(Color.BLUE,((BitmapDrawable)title.getCompoundDrawables()[1]).getBitmap().getPixel(4,4));
+                    custom.setOptions(options("{}",hidden));
+                    assertEquals(View.GONE,item.getVisibility());
+                }
+                assertEquals(View.VISIBLE,item.getVisibility());
+                assertNull(title.getCompoundDrawables()[1]);
+                bar.removeView(item);
+            }
+        } finally {
+            HostAdaptation.setCurrentProfile(previous);
+            activity.finish();ShadowLooper.idleMainLooper();
+        }
+    }
+
+    @Test public void independentlyConfiguredPlayletTabsKeepDistinctArtworkAndVisibility() {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        try {
+            MainTitleBar bar=new MainTitleBar(activity);
+            TextView first=new TextView(activity), second=new TextView(activity);
+            first.setText("短剧");second.setText("短剧");
+            NativeThemeTop stream=new NativeThemeTop(activity,"homepage_playlet_stream",first);
+            NativeThemeTop cinema=new NativeThemeTop(activity,"homepage_playlet_cinema",second);
+            bar.addView(stream);bar.addView(cinema);activity.setContentView(bar);
+            String one="nav_top:homepage_playlet_stream", two="nav_top:homepage_playlet_cinema";
+            String initial=artwork().replace("nav_top:homepage_hot",one);
+            String both=HomeUiCustomizationSettings.putIcon(initial,two,
+                    HomeUiCustomizationSettings.readIcon(initial,one,IconState.DAY_SELECTED));
+            try(HomeUiCustomization custom=new HomeUiCustomization(bar,options(both,"[]"),null)) {
+                assertEquals(Color.RED,((BitmapDrawable)first.getCompoundDrawables()[1]).getBitmap().getPixel(4,4));
+                assertEquals(Color.BLUE,((BitmapDrawable)second.getCompoundDrawables()[1]).getBitmap().getPixel(4,4));
+                String hidden=HomeUiCustomizationSettings.setNavigationHidden("[]",two,true);
+                custom.setOptions(options(both,hidden));
+                assertEquals(View.VISIBLE,stream.getVisibility());assertEquals(View.GONE,cinema.getVisibility());
+                var targets=HomeUiCustomization.availableTargets(both,hidden);
+                assertTrue(targets.stream().anyMatch(target->target.key.equals(one)&&target.title.contains("单列")));
+                assertTrue(targets.stream().anyMatch(target->target.key.equals(two)&&target.title.contains("剧场")));
+                assertEquals(both,ReflectionHelpers.getField(custom,"rawJson"));
+            }
+        } finally {
+            activity.finish();ShadowLooper.idleMainLooper();
+        }
     }
 
     @Test public void hideReleasesModuleArtworkAndShowingUsesTheUnchangedFourNativeStates() {

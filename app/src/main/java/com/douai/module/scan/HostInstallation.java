@@ -22,9 +22,7 @@ public final class HostInstallation {
             List<File> archives = new ArrayList<>(hostArchives);
             archives.sort(Comparator.comparing(File::getAbsolutePath));
             for (File archive : archives) stamp(digest, archive);
-            StringBuilder result = new StringBuilder();
-            for (byte value : digest.digest()) result.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
-            return result.toString();
+            return hex(digest.digest());
         } catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
     }
 
@@ -40,10 +38,19 @@ public final class HostInstallation {
             List<File> archives = new ArrayList<>(hostArchives);
             archives.sort(Comparator.comparing(File::getAbsolutePath));
             for (File archive : archives) stamp(digest, archive);
-            StringBuilder result = new StringBuilder();
-            for (byte value : digest.digest()) result.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
-            return result.toString();
+            return hex(digest.digest());
         } catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+
+    static String hex(byte[] bytes) {
+        String digits = "0123456789abcdef";
+        char[] result = new char[bytes.length * 2];
+        int offset = 0;
+        for (byte value : bytes) {
+            result[offset++] = digits.charAt((value & 255) >>> 4);
+            result[offset++] = digits.charAt(value & 15);
+        }
+        return new String(result);
     }
 
     private static void stamp(MessageDigest digest, File archive) throws IOException {

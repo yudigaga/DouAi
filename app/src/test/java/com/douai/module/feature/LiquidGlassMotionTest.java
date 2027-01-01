@@ -35,6 +35,27 @@ import static org.junit.Assert.*;
 @Config(manifest = Config.NONE, sdk = 35, qualifiers = "mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 public class LiquidGlassMotionTest {
+    @Test public void unchangedAxesAvoidWritesAndHostTakeoverStillWins() {
+        View view = new View(RuntimeEnvironment.getApplication());
+        LiquidGlassCounters counts = new LiquidGlassCounters();
+        LiquidGlassMotion.Transform target = new LiquidGlassMotion.Transform(view, counts);
+        target.applyOffsets(new float[]{6,0,0,1});
+        assertEquals(2,counts.writes);
+        for (int i=0; i<300; i++) target.applyOffsets(new float[]{6,0,0,1});
+        assertEquals(2,counts.writes);
+        target.applyOffsets(new float[]{6,0,0,.5f});
+        assertEquals(3,counts.writes);
+        view.setTranslationY(9);
+        target.applyOffsets(new float[]{6,0,0,.5f});
+        assertTrue(target.yielded);
+        assertEquals(5,counts.writes);
+        assertEquals(0,view.getTranslationX(),0f);
+        assertEquals(9,view.getTranslationY(),0f);
+        assertEquals(0,view.getRotationY(),0f);
+        target.restore();
+        assertEquals(5,counts.writes);
+    }
+
     @Test public void transformPreservesBaselineAndClampsPhysicalMotion() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         View view = new View(activity);

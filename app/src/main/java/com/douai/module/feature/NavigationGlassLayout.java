@@ -36,6 +36,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
     private static final int TOP_STRIP=0x7f0a4f62,TOP_SCROLL=0x7f0a5059,TOP_ROW=0x7f0a9ee0,TOP_MORE=0x7f0ad4ac;
     private static final int MAX_TOP_CAPACITY_NODES=256,MAX_TOP_CAPACITY_DEPTH=8;
     private final View owner;
+    private final LiquidGlassCounters counts;
     private final boolean top;
     private final Value left,up,right,down,minimumHeight;
     private final Map<View,Height> titleHeights=new IdentityHashMap<>();
@@ -51,6 +52,11 @@ public final class NavigationGlassLayout implements AutoCloseable {
     private boolean closed;
 
     public NavigationGlassLayout(View owner,boolean top) {
+        this(owner,top,new LiquidGlassCounters());
+    }
+
+    NavigationGlassLayout(View owner,boolean top,LiquidGlassCounters counts) {
+        this.counts=counts;
         this.owner=java.util.Objects.requireNonNull(owner);this.top=top;
         left=new Value(owner::getPaddingLeft,v->owner.setPadding(v,owner.getPaddingTop(),owner.getPaddingRight(),owner.getPaddingBottom()));
         up=new Value(owner::getPaddingTop,v->owner.setPadding(owner.getPaddingLeft(),v,owner.getPaddingRight(),owner.getPaddingBottom()));
@@ -131,7 +137,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
         changed|=minimumHeight.apply(targetHeight);
         if(top)for(Height height:titleHeights.values()) {
             if(height.view.getVisibility()!=View.GONE && height.value.apply(targetHeight-paddingTop-paddingBottom)) {
-                height.view.requestLayout();changed=true;
+                requestLayout(height.view);changed=true;
             }
         }
         if(titleContainer!=null) {
@@ -140,10 +146,10 @@ public final class NavigationGlassLayout implements AutoCloseable {
                 int margins=Math.max(0,params.raw.topMargin)+Math.max(0,params.raw.bottomMargin);
                 int required=saturatedSum(targetHeight,parent.getPaddingTop(),parent.getPaddingBottom());
                 required=saturatedSum(required,margins,0);
-                if(titleContainer.value.apply(Math.max(originalHeight,required))){parent.requestLayout();changed=true;}
+                if(titleContainer.value.apply(Math.max(originalHeight,required))){requestLayout(parent);changed=true;}
             }
         }
-        if(changed)owner.requestLayout();
+        if(changed)requestLayout(owner);
         return changed;
     }
 
@@ -649,7 +655,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
         changed|=minimumHeight.restore();
         for(Height height:titleHeights.values())changed|=height.close();
         if(titleContainer!=null){changed|=titleContainer.close();titleContainer=null;}
-        titleHeights.clear();if(changed)owner.requestLayout();
+        titleHeights.clear();if(changed)requestLayout(owner);
     }
 
     /** Track each scalar separately: host mutations on the same LayoutParams instance are new baselines. */
@@ -674,13 +680,18 @@ public final class NavigationGlassLayout implements AutoCloseable {
         }
     }
 
-    private static final class Height {
-        final View view;final ViewGroup.LayoutParams raw;final Value value;
-        Height(View view){this.view=view;raw=view.getLayoutParams();value=new Value(()->raw.height,v->raw.height=v);}
-        boolean close(){boolean changed=view.getLayoutParams()==raw && value.restore();if(changed)view.requestLayout();return changed;}
+    private void requestLayout(View view) {
+        counts.layouts++;
+        view.requestLayout();
     }
 
-    private static final class ScrollMargins {
+    private final class Height {
+        final View view;final ViewGroup.LayoutParams raw;final Value value;
+        Height(View view){this.view=view;raw=view.getLayoutParams();value=new Value(()->raw.height,v->raw.height=v);}
+        boolean close(){boolean changed=view.getLayoutParams()==raw && value.restore();if(changed)requestLayout(view);return changed;}
+    }
+
+    private final class ScrollMargins {
         final View view;
         final RelativeLayout.LayoutParams raw;
         final boolean relative;
@@ -739,7 +750,7 @@ public final class NavigationGlassLayout implements AutoCloseable {
                 raw.resolveLayoutDirection(view.getLayoutDirection());
             }
             raw.leftMargin=left;raw.rightMargin=right;
-            view.requestLayout();
+            requestLayout(view);
             return true;
         }
     }

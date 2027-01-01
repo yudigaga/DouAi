@@ -54,6 +54,27 @@ public final class ModuleConfigurationPublicationTest {
     private final List<AutoCloseable> receivers = new ArrayList<>();
     private final List<HostWorkQueue> queues = new ArrayList<>();
 
+    @Test public void pendingInstallationKeepsDependenciesAndFailureEvidenceInTheFullSnapshot() throws Exception {
+        set(module, "videoQualityFailure", "test_failure");
+        invoke("installFeatureHooksIfReady");
+        flushWorker();
+        Bundle full = configurationDiagnostics();
+        assertEquals("scan=false;classloader=false;context=false;configuration=false",
+                full.getString("feature_install_dependencies"));
+        assertTrue(full.containsKey("feature.video_quality.installed"));
+        assertEquals("test_failure", full.getString("feature.video_quality.failure"));
+        assertTrue(full.containsKey("feed_ui_card_scans"));
+        Method sample = DouAiModule.class.getDeclaredMethod("featureSnapshot", boolean.class);
+        sample.setAccessible(true);
+        Bundle compact = (Bundle) sample.invoke(module, false);
+        assertTrue(compact.size() < full.size());
+        for (String key : compact.keySet()) {
+            assertTrue(key, full.containsKey(key));
+            assertEquals(key, full.get(key), compact.get(key));
+        }
+        assertEquals("test_failure", compact.getString("feature.video_quality.failure"));
+    }
+
     @Test public void startupPublishesSettingsWithoutWaitingForTheirDiagnosticDigest() throws Exception {
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         queue().submit(() -> {

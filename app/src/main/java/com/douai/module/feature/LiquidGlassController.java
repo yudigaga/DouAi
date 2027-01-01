@@ -38,10 +38,12 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     private final Consumer<String> log;
     private final Map<View,Monitor> windows=new IdentityHashMap<>();
     private final Map<View,WeakReference<Activity>> known=new WeakHashMap<>();
+    private final Map<ImageView,Boolean> feedLoupes=new WeakHashMap<>();
     private final Set<Activity> resumed=Collections.newSetFromMap(new IdentityHashMap<>());
     private volatile LiquidGlassSettings settings;
     private LocalOptions options;
     private volatile boolean closed;
+    private boolean reportedPageLoupe,reportedFeedLoupe;
     private boolean interacting;
     private long sampleUntil;
     private java.util.function.Supplier<AutoPlayHook> playback;
@@ -119,8 +121,20 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         return monitor==null?requestedPx:monitor.customization.nativeTopTitleSize(title,requestedPx);
     }
 
-    boolean compactRightActions() {
+    boolean glassEnabled() {
         return !closed && settings.enabled;
+    }
+
+    void nativeCommentLoupe(ImageView icon,String scene) {
+        if(closed || Looper.myLooper()!=main.getLooper())return;
+        if(scene==null)feedLoupes.remove(icon);
+        else feedLoupes.put(icon,"feed".equals(scene));
+    }
+
+    void nativeCornerVisibility(View owner) {
+        if(!glassEnabled() || Looper.myLooper()!=main.getLooper())return;
+        Monitor monitor=windows.get(owner.getRootView());
+        if(monitor!=null)monitor.customization.nativeCornerVisibility(owner);
     }
 
     void nativeCollectState(View owner, ImageView image, Boolean value) {
@@ -213,7 +227,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
     }
     @Override public void close() {
         run(()->{if(closed)return;closed=true;main.removeCallbacks(releaseTouch);clearWindows();
-            known.clear();resumed.clear();app.unregisterActivityLifecycleCallbacks(this);});
+            known.clear();feedLoupes.clear();resumed.clear();app.unregisterActivityLifecycleCallbacks(this);});
     }
     private void run(Runnable runnable){if(Looper.myLooper()==main.getLooper())runnable.run();else main.post(runnable);}
     private static Activity activity(Context context) {
@@ -231,6 +245,14 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         final HomeUiCustomization customization;
         final NavigationGlassClearance clearance;
         final Map<View,Binding> bindings=new LinkedHashMap<>();
+        final ArrayList<Binding> commentContainers=new ArrayList<>();
+        final ArrayList<View> commentSheets=new ArrayList<>();
+        final android.graphics.Rect commentBounds=new android.graphics.Rect();
+        final ArrayList<View> visibleLoupes=new ArrayList<>();
+        final Map<View,NavigationItemVisibility> loupeMasks=new IdentityHashMap<>();
+        final LiquidGlassCounters counts=new LiquidGlassCounters();
+        long performanceAt=android.os.SystemClock.uptimeMillis();
+        String lastPerformance;
         final Set<View> rejectedLayouts=Collections.newSetFromMap(new IdentityHashMap<>());
         final Map<View,Long> clearanceRejected=new IdentityHashMap<>();
         final ArrayList<View> navigation=new ArrayList<>();
@@ -285,10 +307,10 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             main.removeCallbacks(capture);
             main.post(capture);
         }
-        Monitor(View root,Activity owner){this.root=root;this.owner=owner;backdrop=new LiquidGlassBackdrop(root,log);
-            motion=new LiquidGlassMotion(root.getContext());customization=new HomeUiCustomization(root,options,log,true);
+        Monitor(View root,Activity owner){this.root=root;this.owner=owner;backdrop=new LiquidGlassBackdrop(root,log,counts);
+            motion=new LiquidGlassMotion(root.getContext(),counts);customization=new HomeUiCustomization(root,options,log,true);
             clearance=new NavigationGlassClearance(root,view->motion.restingBounds(view,root),
-                    (view,depth)->motion.restingBounds(view,root,depth));}
+                    (view,depth)->motion.restingBounds(view,root,depth),counts);}
         void attach() {
             root.addOnAttachStateChangeListener(this);observer=root.getViewTreeObserver();
             observer.addOnGlobalLayoutListener(this);observer.addOnScrollChangedListener(this);
@@ -298,6 +320,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         @Override public void onScrollChanged(){wakeCapture();schedule(false);}
         @Override public boolean onPreDraw() {
             if(disposed)return true;
+            counts.preDraws++;
             try {
                 syncViewport();
                 customization.sync();
@@ -310,12 +333,12 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                             root==owner.getWindow().getDecorView())) {
                         if(binding.floating && root.isLaidOut() && view.isLaidOut() && view.getWidth()>0 && view.getHeight()>0
                                 && rejectedLayouts.add(view))log.accept("liquid_glass: navigation_layout_fallback=viewport_bounds");
-                        binding.close();iterator.remove();changed=true;layoutChanged|=binding.floating;
+                        removeBinding(binding);iterator.remove();changed=true;layoutChanged|=binding.floating;
                     } else if(!binding.floating) {
                         if(!binding.owned()){
                             // Comments and profiles can swap their native backgrounds while changing state.
-                            binding.close();
-                            if(LiquidGlassSurfaces.matches(view))entry.setValue(new Binding(view,false,backdrop));
+                            removeBinding(binding);
+                            if(LiquidGlassSurfaces.matches(view))entry.setValue(createBinding(view,false));
                             else iterator.remove();
                         }
                     } else {
@@ -328,6 +351,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                         binding.syncNavigationBackground();
                     }
                 }
+                customization.commentSheetVisible(syncCommentSheets());
                 syncCommentBackgrounds();
                 if(!bindings.isEmpty())backdrop.prepareForDraw();
                 if(slowCapture && !backdrop.isDecorativeSample()){
@@ -337,7 +361,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 layoutChanged|=syncClearance();
                 updateControlReveal(layoutChanged);
                 if(changed)updateMotion();
-                if(layoutChanged){cancelledDraws++;drawCancelStreak++;}else drawCancelStreak=0;
+                if(layoutChanged){cancelledDraws++;drawCancelStreak++;counts.drawCancels++;}else drawCancelStreak=0;
                 return !layoutChanged;
             } catch(RuntimeException|LinkageError failure) {
                 log.accept("liquid_glass: window_disabled="+failure.getClass().getSimpleName());close();updateMotion();
@@ -441,12 +465,13 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         }
         boolean syncClearance() {
             clearance.setProgressMotionMargin(motionMargin());
+            counts.clearanceChecks++;
             boolean changed=clearance.sync(navigation);
             Set<View> blocked=clearance.blockedViews();
             long revision=clearance.inputRevision();
             if(!changed && clearance.retryReady())for(java.util.Iterator<Map.Entry<View,Long>> iterator=clearanceRejected.entrySet().iterator();iterator.hasNext();) {
                 Map.Entry<View,Long> rejected=iterator.next();
-                if(rejected.getValue()!=revision && !blocked.contains(rejected.getKey())){iterator.remove();schedule();}
+                if(rejected.getValue()!=revision && !blocked.contains(rejected.getKey())){iterator.remove();counts.clearanceRetries++;schedule();}
             }
             boolean restored=false;
             for(View view:blocked) {
@@ -457,13 +482,24 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                     log.accept("liquid_glass: navigation_clearance_fallback=native_geometry;"+clearance.fallbackDetail());
                 }
             }
-            if(restored){changed|=clearance.sync(navigation);updateMotion();}
+            if(restored){counts.clearanceChecks++;changed|=clearance.sync(navigation);updateMotion();}
+            if(changed)counts.clearanceWrites++;
             scheduleClearanceGeometry();
             return changed;
         }
+        void reportPerformance() {
+            String summary=counts.summary();
+            if(!summary.equals(lastPerformance)){
+                lastPerformance=summary;
+                log.accept("liquid_glass: performance;"+summary);
+            }
+        }
         void scheduleClearanceGeometry() {
-            if(disposed || clearance.windowProgressCount()==0)return;
-            long elapsed=android.os.SystemClock.uptimeMillis()-lastClearanceGeometryAt;
+            if(disposed)return;
+            long now=android.os.SystemClock.uptimeMillis();
+            if(now-performanceAt>=10_000){performanceAt=now;reportPerformance();}
+            if(clearance.windowProgressCount()==0)return;
+            long elapsed=now-lastClearanceGeometryAt;
             if(elapsed>=1000) {
                 main.removeCallbacks(reportClearanceGeometry);reportClearanceGeometry.run();
             } else if(!clearanceGeometryScheduled) {
@@ -498,7 +534,12 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                     revealInventoryDirty=true;
                     treeSnapshot=LiquidGlassTargets.snapshot(root);
                     customization.refresh(treeSnapshot);
-                    if(!treeSnapshot.truncated) {
+                    // A cached sheet can reappear before its glass background is bound again.
+                    if(treeSnapshot.truncated)commentSheets.removeIf(view->!withinRoot(view));
+                    else {
+                        commentSheets.clear();
+                        for(View panel:treeSnapshot.panels)
+                            if(LiquidGlassCommentSurfaces.isSheet(panel))commentSheets.add(panel);
                         navigation.clear();
                         for(View node:treeSnapshot.nodes)if(node!=root && LiquidGlassTargets.floating(node))navigation.add(node);
                         previouslyDrawableNavigation.retainAll(navigation);
@@ -531,10 +572,11 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 View next=null;
                 View selectedFeed=null;
                 ProfileSource profile=null;
+                boolean commentVisible=syncCommentSheets();
+                customization.commentSheetVisible(commentVisible);
                 if(!bindings.isEmpty()) {
                     android.graphics.Rect visible=new android.graphics.Rect();
                     long area=0;
-                    boolean commentVisible=!incomplete && hasVisibleCommentSheet(visible);
                     if(!incomplete && !commentVisible)profile=profileBackdrop(visible);
                     if(profile!=null){
                         next=profile.source();
@@ -614,7 +656,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 if(!binding.owned()
                         || (incomplete ? !view.isAttachedToWindow() || !withinRoot(view) : !selection.targets.containsKey(view))
                         || binding.clearanceFallback && !clearanceRejected.containsKey(view)) {
-                    binding.close();it.remove();changed=true;
+                    removeBinding(binding);it.remove();changed=true;
                 }
             }
             int[] remaining=cached?new int[]{MAX_CACHED_NAVIGATION_NODES}:null;
@@ -623,7 +665,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
                 if(bindings.containsKey(view) || rejectedLayouts.contains(view) || clearanceRejected.containsKey(view))continue;
                 if(cached && (!withinRoot(view) || target.getValue()
                         && (!isDrawableNavigation(view) || !navigationSubtreeSafe(view,0,remaining))))continue;
-                bindings.put(view,new Binding(view,target.getValue(),backdrop));changed=true;
+                bindings.put(view,createBinding(view,target.getValue()));changed=true;
                 String observation="class="+view.getClass().getName()+";id="+Integer.toHexString(view.getId())
                         +";size="+view.getWidth()+"x"+view.getHeight()+";floating="+target.getValue();
                 if(loggedTargets.size()<32 && loggedTargets.add(observation))log.accept(observation);
@@ -642,12 +684,22 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             }
             return true;
         }
+        private Binding createBinding(View view,boolean floating){
+            Binding binding=new Binding(view,floating,backdrop);
+            if(!floating && LiquidGlassCommentSurfaces.canContainCoveringRow(view))commentContainers.add(binding);
+            return binding;
+        }
+        private void removeBinding(Binding binding){
+            commentContainers.remove(binding);
+            binding.close();
+        }
         private void syncCommentBackgrounds() {
-            for(Binding binding:bindings.values()){
-                if(binding.floating)continue;
+            for(int i=0;i<commentContainers.size();i++){
+                Binding binding=commentContainers.get(i);
+                counts.commentChecks++;
                 View covering=LiquidGlassCommentSurfaces.coveringRow(binding.view,binding.original);
                 Binding row=bindings.get(covering);
-                binding.setCovered(row!=null && row.view.getBackground()==row.applied);
+                if(binding.setCovered(row!=null && row.view.getBackground()==row.applied))counts.commentWrites++;
             }
         }
         private boolean insideSidebarPanel(View view) {
@@ -660,9 +712,54 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             }
             return false;
         }
-        private boolean hasVisibleCommentSheet(android.graphics.Rect visible) {
-            for(Binding binding:bindings.values())
-                if(binding.commentSheet && visibleBackdrop(binding.view,visible))return true;
+        private boolean syncCommentSheets() {
+            visibleLoupes.clear();
+            boolean visible=false;
+            // The first draw can precede background discovery. A native page can also use its own drawable.
+            if(!feedLoupes.isEmpty())for(var entry:feedLoupes.entrySet()) {
+                ImageView icon=entry.getKey();
+                if(!entry.getValue() || icon==null || icon.getRootView()!=root)continue;
+                View sheet=LiquidGlassCommentSurfaces.loupeSheet(icon);
+                if(sheet==null || !visibleCommentSheet(sheet))continue;
+                visible=true;
+                visibleLoupes.add((View)icon.getParent());
+            }
+            int nativeCount=visibleLoupes.size();
+            for(int i=0;i<commentSheets.size();i++) {
+                View sheet=commentSheets.get(i);
+                if(!visibleCommentSheet(sheet))continue;
+                visible=true;
+                ImageView icon=LiquidGlassCommentSurfaces.pageLoupe(sheet);
+                if(icon!=null && !feedLoupes.containsKey(icon) && customization.ownsSearchDrawable(icon.getDrawable()))
+                    visibleLoupes.add((View)icon.getParent());
+            }
+            if(!loupeMasks.isEmpty())for(var it=loupeMasks.entrySet().iterator();it.hasNext();) {
+                var entry=it.next();
+                if(!visibleLoupes.contains(entry.getKey())) {entry.getValue().close();it.remove();}
+            }
+            for(int i=0;i<visibleLoupes.size();i++) {
+                // Native touch delegates check isShown(). Keep measurements and respect native GONE transitions.
+                loupeMasks.computeIfAbsent(visibleLoupes.get(i),NavigationItemVisibility::new).hide(true);
+            }
+            if(!reportedFeedLoupe && nativeCount>0) {
+                reportedFeedLoupe=true;
+                log.accept("liquid_glass: comment_loupe=masked_feed");
+            }
+            if(!reportedPageLoupe && visibleLoupes.size()>nativeCount) {
+                reportedPageLoupe=true;
+                log.accept("liquid_glass: comment_loupe=masked_shared_icon");
+            }
+            return visible;
+        }
+        private boolean visibleCommentSheet(View sheet) {
+            if(!sheet.isAttachedToWindow())return false;
+            View view=sheet;
+            for(int depth=0;view!=null && depth<=64;depth++){
+                if(view.getVisibility()!=View.VISIBLE || view.getAlpha()<=0f
+                        || Build.VERSION.SDK_INT>=29 && view.getTransitionAlpha()<=0f)return false;
+                if(view==root)return sheet.getGlobalVisibleRect(commentBounds);
+                view=LiquidGlassSurfaces.parent(view);
+            }
             return false;
         }
         private ProfileSource profileBackdrop(android.graphics.Rect visible) {
@@ -716,6 +813,10 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             if(live.isAlive()){live.removeOnGlobalLayoutListener(this);live.removeOnScrollChangedListener(this);
                 live.removeOnWindowFocusChangeListener(this);live.removeOnPreDrawListener(this);}
             motion.close();clearance.close();for(Binding binding:bindings.values())binding.close();bindings.clear();
+            for(NavigationItemVisibility mask:loupeMasks.values())mask.close();
+            loupeMasks.clear();visibleLoupes.clear();
+            commentContainers.clear();commentSheets.clear();
+            if(counts.preDraws>0 || counts.clearanceChecks>0)reportPerformance();
             navigation.clear();previouslyDrawableNavigation.clear();motionCandidates.clear();rejectedLayouts.clear();clearanceRejected.clear();customization.close();backdrop.close();windows.remove(root);
         }
     }
@@ -724,7 +825,7 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
 
     static final class Binding implements AutoCloseable {
         final View view;final Drawable original,applied;final LiquidGlassDrawable glass;
-        final boolean floating,profileAnchor,commentSheet;
+        final boolean floating,profileAnchor;
         final int left,top,right,bottom;final NavigationBackground navigationBackground;
         final NavigationGlassLayout layout;
         private Drawable coveredMarker;
@@ -734,7 +835,6 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
         Binding(View view,boolean floating,LiquidGlassBackdrop backdrop) {
             this.view=view;this.floating=floating;
             profileAnchor=!floating && LiquidGlassProfileSurfaces.foregroundScope(view)!=null;
-            commentSheet=!floating && LiquidGlassCommentSurfaces.isSheet(view);
             original=view.getBackground();left=view.getPaddingLeft();top=view.getPaddingTop();
             right=view.getPaddingRight();bottom=view.getPaddingBottom();
             glass=new LiquidGlassDrawable(view,floating,backdrop);Drawable surface=glass;
@@ -748,21 +848,22 @@ public final class LiquidGlassController implements Application.ActivityLifecycl
             } else if(original!=null && original.isStateful())surface=new LayerDrawable(new Drawable[]{surface,original});
             applied=surface;view.setBackground(applied);view.setPadding(left,top,right,bottom);
             layout=floating?new NavigationGlassLayout(view,LiquidGlassTargets.hasClass(view,
-                    "com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar")):null;
+                    "com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar"),backdrop.counts):null;
             View background=floating && HomeUiHostContract.isBottomNavigation(view)
                     ?HomeUiHostContract.find(view,0x7f0a1435):null;
             navigationBackground=background instanceof ImageView?new NavigationBackground(background):null;
             syncNavigationBackground();
         }
         boolean owned(){return view.getBackground()==applied || coveredMarker!=null && view.getBackground()==coveredMarker;}
-        void setCovered(boolean covered) {
+        boolean setCovered(boolean covered) {
             if(covered){
-                if(view.getBackground()!=applied)return;
+                if(view.getBackground()!=applied)return false;
                 if(coveredMarker==null)coveredMarker=new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT);
                 setBackgroundPreservingPadding(view,coveredMarker);
             }else if(coveredMarker!=null && view.getBackground()==coveredMarker){
                 setBackgroundPreservingPadding(view,applied);
-            }
+            }else return false;
+            return true;
         }
         boolean refreshLayout(java.util.Collection<android.widget.TextView> labels,int edge){return layout!=null && layout.refresh(labels,edge);}
         String topCapacityDiagnostic(){return layout==null?"result=not_top":layout.topCapacityDiagnostic();}

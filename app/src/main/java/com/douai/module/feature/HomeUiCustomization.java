@@ -49,8 +49,10 @@ import java.util.function.Consumer;
 public final class HomeUiCustomization implements AutoCloseable {
     private static final String TOP = "com.ss.android.ugc.aweme.homepage.tab.top.ui.tabstrip.item.HomeTopTabItemViewNew";
     private static final String BOTTOM = "com.ss.android.ugc.aweme.homepage.tab.ui.bottom.BottomTab";
-    private static final String TOP_CORNER = "com.ss.android.ugc.aweme.homepage.topcorner.ui.TopCornerEntranceView";
+    static final String TOP_CORNER = "com.ss.android.ugc.aweme.homepage.topcorner.ui.TopCornerEntranceView";
     private static final String MAIN_TITLE_BAR = "com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar";
+    private static final String PLAYLET_STREAM = "nav_top:homepage_playlet_stream";
+    private static final String PLAYLET_CINEMA = "nav_top:homepage_playlet_cinema";
     private static final HomeNavigationMetadata NAVIGATION_METADATA=new HomeNavigationMetadata();
     private static final HostReflectionCache ACCESS=new HostReflectionCache();
     private final View root;
@@ -62,6 +64,9 @@ public final class HomeUiCustomization implements AutoCloseable {
     private final Map<View,NavigationState> navigation = new IdentityHashMap<>();
     private final Map<ViewGroup,NavigationGroup> navigationGroups = new IdentityHashMap<>();
     private final Map<View,NavigationItemVisibility> hiddenItems = new IdentityHashMap<>();
+    private static final String HOME_SEARCH = "nav_top:homepage_right_search";
+    private final ArrayList<View> searchCorners = new ArrayList<>();
+    private boolean commentsVisible;
     private final Set<String> logged = new HashSet<>();
     private Map<String,Map<IconState,String>> icons = Collections.emptyMap();
     private Set<String> hiddenNavigation = Collections.emptySet();
@@ -152,23 +157,19 @@ public final class HomeUiCustomization implements AutoCloseable {
             Set<View> foundNavigation=Collections.newSetFromMap(new IdentityHashMap<>());
             Set<View> foundHidden=Collections.newSetFromMap(new IdentityHashMap<>());
             Map<TextView,View> currentLabels = new IdentityHashMap<>();
+            if(complete)searchCorners.clear();
+            else searchCorners.removeIf(view->!within(view,root));
             for (View view : nodes) {
                 if(LiquidGlassTargets.opaque(view))continue;
                 if(hasClass(view,TOP_CORNER)) {
                     TopCornerTarget target=topCornerTarget(view);
-                    if(target==null || !hiddenNavigation.contains(target.key)) {
-                        NavigationItemVisibility previousHidden=hiddenItems.remove(view);
-                        if(previousHidden!=null)previousHidden.close();
-                    }
+                    if(target!=null && HOME_SEARCH.equals(target.key) && (complete || !searchCorners.contains(view)))
+                        searchCorners.add(view);
+                    if(syncCornerVisibility(view,target))foundHidden.add(view);
                     if(target!=null) {
-                        NAVIGATION_METADATA.observe(target.key,target.key.equals("nav_top:homepage_right_search")?"搜索":"菜单",
+                        NAVIGATION_METADATA.observe(target.key,target.key.equals(HOME_SEARCH)?"搜索":"菜单",
                                 view.isShown() && view.getWindowVisibility()==View.VISIBLE);
-                        if(hiddenNavigation.contains(target.key)) {
-                            foundHidden.add(view);
-                            NavigationItemVisibility hidden=hiddenItems.get(view);
-                            if(hidden==null){hidden=new NavigationItemVisibility(view);hiddenItems.put(view,hidden);}
-                            hidden.hide();
-                        }else if(configured(target.key)) {
+                        if(!hiddenNavigation.contains(target.key) && configured(target.key)) {
                             preload(target.key,wanted);
                             bindImage(target.image,target.key,view,foundImages);
                         }
@@ -184,6 +185,10 @@ public final class HomeUiCustomization implements AutoCloseable {
                             String key = HomeUiCustomizationSettings.canonicalNavigationKey((top ? "nav_top:" : "nav_bottom:") + tab);
                             List<TextView> titles=navigationLabels(view,content,bottom);
                             observeNavigationMetadata(view,titles,content,key);
+                            if (playlet(key)) {
+                                String shared = sharedPlayletPosition(icons.keySet(), hiddenNavigation);
+                                if (shared != null) key = shared;
+                            }
                             if(hiddenNavigation.contains(key)) {
                                 foundHidden.add(view);
                                 NavigationItemVisibility hidden=hiddenItems.get(view);
@@ -270,6 +275,43 @@ public final class HomeUiCustomization implements AutoCloseable {
         } finally { refreshing = false; reportSlowWork("refresh",workStarted); }
     }
 
+    private boolean syncCornerVisibility(View owner,TopCornerTarget target) {
+        boolean explicit=target!=null && hiddenNavigation.contains(target.key);
+        if(!explicit && !(commentsVisible && target!=null && HOME_SEARCH.equals(target.key))) {
+            NavigationItemVisibility old=hiddenItems.remove(owner);
+            if(old!=null)old.close();
+            return false;
+        }
+        NavigationItemVisibility hidden=hiddenItems.get(owner);
+        if(hidden==null){hidden=new NavigationItemVisibility(owner);hiddenItems.put(owner,hidden);}
+        hidden.hide(!explicit);
+        return true;
+    }
+
+    boolean ownsSearchDrawable(Drawable icon) {
+        if(icon==null)return false;
+        for(int i=0;i<searchCorners.size();i++){
+            TopCornerTarget target=topCornerTarget(searchCorners.get(i));
+            if(target!=null && HOME_SEARCH.equals(target.key) && target.image.getDrawable()==icon)return true;
+        }
+        return false;
+    }
+
+    void nativeCornerVisibility(View owner) {
+        NavigationItemVisibility hidden=hiddenItems.get(owner);
+        if(hidden!=null && searchCorners.contains(owner))hidden.nativeVisibilityChanged();
+    }
+
+    void commentSheetVisible(boolean visible) {
+        if(closed || !visible && !commentsVisible)return;
+        commentsVisible=visible;
+        for(int i=0;i<searchCorners.size();i++){
+            View owner=searchCorners.get(i);
+            if(visible && hiddenItems.containsKey(owner))continue;
+            syncCornerVisibility(owner,topCornerTarget(owner));
+        }
+    }
+
     /** Pre-draw ownership/state refresh; all discovery and decoding stays in refresh(). */
     public void sync() {
         if (closed || refreshing) return;
@@ -280,10 +322,13 @@ public final class HomeUiCustomization implements AutoCloseable {
             for(Iterator<Map.Entry<View,NavigationItemVisibility>> it=hiddenItems.entrySet().iterator();it.hasNext();) {
                 Map.Entry<View,NavigationItemVisibility> entry=it.next();
                 View owner=entry.getKey();
-                TopCornerTarget target=hasClass(owner,TOP_CORNER)?topCornerTarget(owner):null;
-                if(!within(owner,root) || hasClass(owner,TOP_CORNER) && (target==null || !hiddenNavigation.contains(target.key))) {
+                boolean corner=hasClass(owner,TOP_CORNER);
+                TopCornerTarget target=corner?topCornerTarget(owner):null;
+                boolean temporary=commentsVisible && target!=null && HOME_SEARCH.equals(target.key)
+                        && !hiddenNavigation.contains(target.key);
+                if(!within(owner,root) || corner && !temporary && (target==null || !hiddenNavigation.contains(target.key))) {
                     entry.getValue().close();it.remove();
-                }else entry.getValue().hide();
+                }else entry.getValue().hide(temporary);
             }
             for (Iterator<Map.Entry<ImageView,ImageState>> it=images.entrySet().iterator();it.hasNext();) {
                 Map.Entry<ImageView,ImageState> entry=it.next();
@@ -334,6 +379,17 @@ public final class HomeUiCustomization implements AutoCloseable {
         return (int)state.appliedSize;
     }
 
+    private static boolean playlet(String key) {
+        return PLAYLET_STREAM.equals(key) || PLAYLET_CINEMA.equals(key);
+    }
+
+    // The host can switch between two playlet tabs. Keep each independently configured slot intact.
+    private static String sharedPlayletPosition(Collection<String> saved, Collection<String> hidden) {
+        if (!saved.contains(PLAYLET_CINEMA) && !hidden.contains(PLAYLET_CINEMA)) return PLAYLET_STREAM;
+        if (!saved.contains(PLAYLET_STREAM) && !hidden.contains(PLAYLET_STREAM)) return PLAYLET_CINEMA;
+        return null;
+    }
+
     public static List<Target> availableTargets() { return availableTargets(null); }
 
     /** Recent host metadata survives window close; a separate process only has defaults and saved keys. */
@@ -360,7 +416,15 @@ public final class HomeUiCustomization implements AutoCloseable {
         }
         try{savedKeys.addAll(HomeUiCustomizationSettings.readHiddenNavigation(hiddenJson));}
         catch(IllegalArgumentException ignored){ }
-        for(var entry:NAVIGATION_METADATA.titles(savedKeys).entrySet())add(targets,entry.getKey(),entry.getValue(),true);
+        String shared = sharedPlayletPosition(savedKeys, Collections.emptySet());
+        if (shared != null && HostAdaptation.currentProfile() == HostAdaptation.PROFILE_417)
+            add(targets, shared, "上导航 · 短剧", true);
+        for (var entry : NAVIGATION_METADATA.titles(savedKeys).entrySet()) {
+            String key = entry.getKey();
+            if (!playlet(key)) add(targets, key, entry.getValue(), true);
+            else if (shared != null) add(targets, shared, "上导航 · 短剧", true);
+            else add(targets, key, PLAYLET_STREAM.equals(key) ? "上导航 · 短剧（单列）" : "上导航 · 短剧（剧场）", true);
+        }
         return Collections.unmodifiableList(new ArrayList<>(targets.values()));
     }
 
@@ -372,6 +436,7 @@ public final class HomeUiCustomization implements AutoCloseable {
         for(NavigationGroup group:navigationGroups.values())group.close();navigationGroups.clear();
         for(NavigationState state:navigation.values())state.close();navigation.clear();
         for(NavigationItemVisibility hidden:hiddenItems.values())hidden.close();hiddenItems.clear();
+        searchCorners.clear();
         images.clear(); nativeCollection.clear(); labels.clear(); foundLabels = Collections.emptyMap();
         for (Asset asset : assets.values()) asset.close();
         assets.clear();

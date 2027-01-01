@@ -132,7 +132,7 @@ public final class ModuleSettingsReferenceTest {
     @Test
     public void referenceSubpagesHaveExactItemOrderAndNoExtraInlineInputRows() {
         String[][] references = {
-                {"BASIC", "去除启动和闪屏广告", "去除更新弹窗", "去除青少年弹窗"},
+                {"BASIC", "去除启动和闪屏广告", "去除更新弹窗", "热更新", "去除青少年弹窗"},
                 {"INTERFACE", "界面主题", "重力感应", "隐藏导航文字", "首页图标", "悬浮条", "隐藏拍摄+号图标", "隐藏上下黑边", "禁用双击点赞",
                         "不允许系统跳过已隐藏视频", "不允许中途插入视频", "拦截长按倍数启用场景",
                         "拦截系统长按手势", "长按事件", "双击事件", "沉浸式全屏",
@@ -250,6 +250,7 @@ public final class ModuleSettingsReferenceTest {
                 "message-voice-replace", "请先开启“替换私聊语音”");
         searchSetting("沉浸式全屏", "immersive", "settings.option.沉浸式全屏", "immersive", null);
         searchSetting("首页刷新确认", "refresh-confirm", "settings.toggle.首页刷新确认", "refresh-confirm", null);
+        searchSetting("热更新", "hot-updates", "settings.option.热更新", "hot-updates", null);
         searchSetting("去除更新弹窗", "update-dialog", "settings.toggle.去除更新弹窗", "update-dialog", null);
         store.putString(ThirdPartyDownloadSettings.METHOD, ThirdPartyDownloadSettings.THIRD_PARTY);
         searchSetting("文件名模板", "download-name", "settings.option.下载方式", "download-mode", "当前使用第三方下载");

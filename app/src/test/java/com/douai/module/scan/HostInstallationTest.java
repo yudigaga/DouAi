@@ -12,6 +12,17 @@ import static org.junit.Assert.*;
 public final class HostInstallationTest {
     @Rule public TemporaryFolder files = new TemporaryFolder();
 
+    @Test public void cacheIdentityUsesTwoLowercaseDigitsForEveryByte() {
+        byte[] bytes = new byte[256];
+        StringBuilder expected = new StringBuilder();
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte)i;
+            expected.append(String.format(java.util.Locale.ROOT, "%02x", i));
+        }
+        assertEquals(expected.toString(), HostInstallation.hex(bytes));
+        assertEquals("", HostInstallation.hex(new byte[0]));
+    }
+
     @Test public void restartsKeepIdentityAndModuleOrHostUpdatesChangeIt() throws Exception {
         File module = files.newFile("module.apk");
         File host = files.newFile("base.apk");
